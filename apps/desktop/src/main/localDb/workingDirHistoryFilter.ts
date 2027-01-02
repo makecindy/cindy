@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import type { DbClient } from './client/DbClient.js';
@@ -10,11 +11,40 @@ const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:\//;
 const isWindowsDrivePath = (dir: string): boolean =>
   process.platform === 'win32' && WINDOWS_DRIVE_PATH_RE.test(dir);
 
+export const windowsWorkingDirIo = {
+  realpath: (candidate: string): Promise<string> => fs.promises.realpath(candidate),
+};
+
+type WindowsWorkingDirProbe =
+  | { kind: 'existing'; canonical: string }
+  | { kind: 'missing' }
+  | { kind: 'unknown' };
+
+async function probeWindowsWorkingDir(normalized: string): Promise<WindowsWorkingDirProbe> {
+  try {
+    const canonical = normalizeWorkingDirForStorage(await windowsWorkingDirIo.realpath(normalized));
+    return { kind: 'existing', canonical: canonical ?? normalized };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? { kind: 'missing' } : { kind: 'unknown' };
+  }
+}
+
 export function historyWorkingDirKey(raw: string | null | undefined): string | null {
   const normalized = normalizeWorkingDirForStorage(raw);
   return normalized && isWindowsDrivePath(normalized)
     ? normalized.replace(/[^/]+/g, (segment) => `${segment.toLowerCase()}\0${segment.toUpperCase()}`)
     : normalized;
+}
+
+export async function historyWorkingDirGroupKey(raw: string | null | undefined): Promise<string | null> {
+  const normalized = normalizeWorkingDirForStorage(raw);
+  if (!normalized) return null;
+  if (!isWindowsDrivePath(normalized)) return normalized;
+  const probe = await probeWindowsWorkingDir(normalized);
+  return probe.kind === 'existing'
+    ? `existing:${probe.canonical}`
+    : `case-folded:${historyWorkingDirKey(normalized) ?? normalized}`;
 }
 
 export function normalizeHistoryWorkingDir(raw: string | null | undefined): string | null {
@@ -75,11 +105,37 @@ export async function resolveStoredWorkingDirCandidates(
   );
   const targetKey = historyWorkingDirKey(target);
   const out = new Set<string>();
-  for (const row of rows) {
-    const stored = row.workingDir;
-    if (typeof stored === 'string' && historyWorkingDirKey(stored) === targetKey) {
-      out.add(stored);
+  const foldedMatches = rows
+    .map((row) => row.workingDir)
+    .filter((stored): stored is string => typeof stored === 'string' && historyWorkingDirKey(stored) === targetKey);
+  if (!isWindowsDrivePath(target)) {
+    for (const stored of foldedMatches) {
+      if (normalizeWorkingDirForStorage(stored) === target) out.add(stored);
     }
+    return [...out];
+  }
+  const targetProbe = await probeWindowsWorkingDir(target);
+  for (const stored of foldedMatches) {
+    const normalized = normalizeWorkingDirForStorage(stored);
+    if (!normalized) continue;
+    if (normalized === target) {
+      out.add(stored);
+      continue;
+    }
+    if (targetProbe.kind === 'unknown') {
+      out.add(stored);
+      continue;
+    }
+    const storedProbe = await probeWindowsWorkingDir(normalized);
+    if (storedProbe.kind === 'unknown') {
+      out.add(stored);
+      continue;
+    }
+    if (targetProbe.kind === 'existing' && storedProbe.kind === 'existing') {
+      if (storedProbe.canonical === targetProbe.canonical) out.add(stored);
+      continue;
+    }
+    if (targetProbe.kind === 'missing' && storedProbe.kind === 'missing') out.add(stored);
   }
   return [...out];
 }
