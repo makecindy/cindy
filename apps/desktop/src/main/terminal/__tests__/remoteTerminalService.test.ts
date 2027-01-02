@@ -719,4 +719,65 @@ describe('RemoteTerminalHostService', () => {
     expect(replies.map((r) => r.sessionId)).toEqual(['sess-pid0-1', 'sess-pid0-2', 'sess-pid0-3']);
     service.closeAll('closed');
   });
+
+  it('reattaches a concurrent open during PID-0 startup with updated push callback, size, and reconnected flag', async () => {
+    vi.useRealTimers();
+    const harness = createFakePtyHarness();
+    let activePty!: ReturnType<typeof harness.spawn>;
+    const spawn = vi.fn((command: string, args: string[], opts: { cols?: number; rows?: number }) => {
+      const pty = harness.spawn(command, args, opts);
+      (pty as { pid: number }).pid = 0;
+      activePty = pty;
+      return pty;
+    });
+    const service = new RemoteTerminalHostService({
+      terminalService: new HostTerminalService({ spawn }),
+      isEnabled: () => true,
+      getDefaultCwd: () => TEST_CWD,
+    });
+
+    const firstPushes: RemoteTerminalPushPayload[] = [];
+    const secondPushes: RemoteTerminalPushPayload[] = [];
+    const firstPush = vi.fn((_ch: string, payload: unknown) => {
+      firstPushes.push(payload as RemoteTerminalPushPayload);
+    });
+    const secondPush = vi.fn((_ch: string, payload: unknown) => {
+      secondPushes.push(payload as RemoteTerminalPushPayload);
+    });
+    const firstOpen = service.handleInvoke(
+      'phone-a',
+      { op: 'open', sessionId: 'sess-concurrent-ok', cols: 80, rows: 24 },
+      firstPush,
+    ) as Promise<RemoteTerminalOpenReply>;
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+
+    const secondOpen = service.handleInvoke(
+      'phone-a',
+      { op: 'open', sessionId: 'sess-concurrent-ok', cols: 120, rows: 40 },
+      secondPush,
+    ) as Promise<RemoteTerminalOpenReply>;
+
+    (activePty as { pid: number }).pid = 4321;
+    const [firstReply, secondReply] = await Promise.all([firstOpen, secondOpen]);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(firstReply.reattached).toBe(false);
+    expect(secondReply.reattached).toBe(true);
+    expect(secondReply.generation).toBe(firstReply.generation);
+    expect(secondReply.cols).toBe(120);
+    expect(secondReply.rows).toBe(40);
+    expect(activePty.__resizes).toContainEqual({ cols: 120, rows: 40 });
+
+    firstPushes.length = 0;
+    secondPushes.length = 0;
+    activePty.__triggerData('hello-new-callback');
+    await vi.waitFor(() => expect(secondPushes.length).toBeGreaterThan(0));
+    expect(firstPushes).toHaveLength(0);
+    expect(
+      secondPushes
+        .flatMap((p) => (p.event.type === 'data' ? remoteTerminalPushDataChunks(p.event).map((c) => c.data) : []))
+        .join(''),
+    ).toContain('hello-new-callback');
+
+    service.closeAll('closed');
+  });
 });

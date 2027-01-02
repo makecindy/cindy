@@ -308,7 +308,30 @@ export class RemoteTerminalHostService {
             new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found'),
           );
         }
-        return pending.promise;
+        return pending.promise.then((reply) => {
+          const existing = this.sessions.get(req.sessionId!);
+          if (
+            !existing ||
+            existing.controllerDeviceId !== controllerDeviceId ||
+            existing.generation !== reply.generation
+          ) {
+            throw new Error('[REMOTE_TERMINAL_NOT_FOUND] remote terminal session not found');
+          }
+          if (!this.isEnabled()) {
+            throw new Error('[REMOTE_TERMINAL_DISABLED] remote terminal is disabled on this computer');
+          }
+          if (this.isControllerAllowed && !this.isControllerAllowed(controllerDeviceId)) {
+            throw new Error('[ACCESS_REVOKED] remote terminal access revoked');
+          }
+          existing.sendPush = sendPush;
+          existing.lastActivityAt = this.now();
+          if (!existing.exit && req.cols !== undefined && req.rows !== undefined) {
+            this.terminalService.manager.resize(existing.ptyId, req.cols, req.rows);
+            existing.cols = req.cols;
+            existing.rows = req.rows;
+          }
+          return this.toOpenReply(existing, true);
+        });
       }
 
       const existing = this.sessions.get(req.sessionId);
