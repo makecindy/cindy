@@ -120,6 +120,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 const {
   acquirePluginEngineAccount,
   accountOffersSwitchModel,
+  needsPluginAccountModelHandoff,
   readPluginEngineAccountBlocked,
   canSwitchHostedPluginEngineAccount,
   checkBoundPluginAccountForNetworkRecovery,
@@ -3201,21 +3202,29 @@ describe('plugin engine account pool', () => {
 
     nextModel = '';
     nextCaps = { availableModels: [], availableModelsOmitted: true } as never;
-    const omitted = await agent.startSession(resumeOptions);
+    await expect(agent.startSession(resumeOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(closes).toBe(4);
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toEqual(['neon']);
+
+    await writePluginEngineBindings(ENGINE, ['task:cached-resume-omitted', 'native:native-cached-omitted'], A, PROVIDER);
+    const omittedResumeOptions = {
+      providerId: PROVIDER, sessionId: 'cached-resume-omitted', resumeSessionId: 'native-cached-omitted', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions;
+    const omitted = await agent.startSession(omittedResumeOptions);
     expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toEqual(['neon']);
     nextModel = 'auto';
     capsListener?.({ availableModels: [] } as never);
     await expect(omitted.send({ type: 'user', content: 'fallback-mid-session' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
     await omitted.close();
-    expect(readPluginEngineBinding(ENGINE, 'native:native-cached-neon')?.verifiedModel).toBeUndefined();
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cached-omitted')?.verifiedModel).toBeUndefined();
     expect(readPluginEnginePoolModels(PROVIDER)).toEqual([]);
 
     nextModel = 'neon';
     nextCaps = { availableModels: [] } as never;
-    const recovered = await agent.startSession(resumeOptions);
+    const recovered = await agent.startSession(omittedResumeOptions);
     await recovered.send({ type: 'user', content: 'recovered-neon' } as never);
     await recovered.close();
-    expect(readPluginEngineBinding(ENGINE, 'native:native-cached-neon')?.verifiedModel).toBe('neon');
+    expect(readPluginEngineBinding(ENGINE, 'native:native-cached-omitted')?.verifiedModel).toBe('neon');
     expect(sent).toEqual(['recovered-neon']);
   });
 
@@ -3842,6 +3851,133 @@ describe('plugin engine account pool', () => {
     expect(rebuild).toHaveBeenCalledTimes(3);
     expect(readPluginEngineBinding(ENGINE, 'task:explicit-drop')?.accountId).toBe(B);
     expect(sent).toEqual(['reopened-on-a', 'cold-edit-on-a']);
+  });
+
+  it('overrides stale shared-cache support after failed native resume validation until native revalidation succeeds', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    const seedA = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seedA!.observeModels([
+      { id: 'hydrogen', displayName: 'Hydrogen' },
+      { id: 'neon', displayName: 'Neon' },
+    ]);
+    seedA!.release();
+    const seedB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+    seedB!.observeModels([
+      { id: 'hydrogen', displayName: 'Hydrogen' },
+      { id: 'neon', displayName: 'Neon' },
+    ]);
+    seedB!.release();
+
+    let caps: AgentSessionHandle['negotiatedCapabilities'] = {
+      availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }],
+    } as never;
+    let handleModel = 'hydrogen';
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        return {
+          id: options.resumeSessionId ?? `native-${options.sessionId}`,
+          model: handleModel,
+          negotiatedCapabilities: caps,
+          send: async () => {},
+          events: async function* () {},
+          close: async () => {},
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+
+    await writePluginEngineBindings(ENGINE, ['task:cached-fail', 'native:native-cached-fail'], A, PROVIDER);
+    await writePluginEngineBindings(ENGINE, ['task:sibling-cached', 'native:native-sibling-cached'], A, PROVIDER);
+    const failedSession = { sessionId: 'cached-fail', nativeSessionId: 'native-cached-fail' };
+    const siblingSession = { sessionId: 'sibling-cached', nativeSessionId: 'native-sibling-cached' };
+    const failedRow = {
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-cached-fail',
+    };
+    const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
+
+    expect(readPluginEngineAccountBlocked(ENGINE, A, 'neon', undefined, failedSession)).toBe(false);
+    expect(await canSwitchPluginEngineTaskAccount('cached-fail', async () => failedRow)).toBe(false);
+    expect(await preparePluginEngineAccountForSend('cached-fail', {
+      readSession: async () => failedRow, isRunning: () => false, rebuild,
+    })).toBe(false);
+
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'cached-fail', resumeSessionId: 'native-cached-fail', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toContain('neon');
+    expect(readPluginEngineAccountBlocked(ENGINE, A, 'neon', undefined, failedSession)).toBe(true);
+    expect(readPluginEngineAccountBlocked(ENGINE, A, 'neon', undefined, siblingSession)).toBe(false);
+    expect(listPluginEnginePoolSources(PROVIDER, 'neon', { session: failedSession })?.find(entry => entry.id === A)).toMatchObject({
+      admissible: false, usable: false,
+    });
+    expect(listPluginEnginePoolSources(PROVIDER, 'neon', { session: failedSession })?.find(entry => entry.id === B)).toMatchObject({
+      admissible: true, usable: true,
+    });
+    expect(await probeLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', A, { mode: 'cached', session: failedSession }))
+      .toEqual({ available: false, pending: false });
+    expect(await probeLocalPluginEngineCandidateAvailable(PROVIDER, 'neon', B, { mode: 'cached', session: failedSession }))
+      .toEqual({ available: true, pending: false });
+    expect(await needsPluginAccountModelHandoff(PROVIDER, A, 'neon', failedSession)).toBe(true);
+    expect(await canSwitchPluginEngineTaskAccount('cached-fail', async () => failedRow)).toBe(true);
+    expect(await readPluginEngineSessionAccount(PROVIDER, {
+      sessionId: 'cached-fail', nativeSessionId: 'native-cached-fail', model: 'neon',
+    })).toMatchObject({ state: 'bound', account: { blocked: true, switchAvailable: true } });
+    expect(readPluginEngineSessionAccountSnapshot(PROVIDER, {
+      sessionId: 'cached-fail', nativeSessionId: 'native-cached-fail', model: 'neon',
+    })).toMatchObject({ state: 'bound', account: { blocked: true, switchAvailable: true } });
+
+    expect(await preparePluginEngineAccountForSend('cached-fail', {
+      readSession: async () => failedRow, isRunning: () => false, rebuild,
+    })).toBe(true);
+    expect(rebuild).toHaveBeenCalledTimes(1);
+    expect(readPluginEngineBinding(ENGINE, 'task:cached-fail')?.accountId).toBe(B);
+
+    await writePluginEngineBindings(ENGINE, ['task:cached-fail-retry', 'native:native-cached-fail-retry'], A, PROVIDER);
+    const retrySession = { sessionId: 'cached-fail-retry', nativeSessionId: 'native-cached-fail-retry' };
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'cached-fail-retry', resumeSessionId: 'native-cached-fail-retry', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(readPluginEngineAccountBlocked(ENGINE, A, 'neon', undefined, retrySession)).toBe(true);
+
+    caps = { availableModelsOmitted: true } as never;
+    handleModel = '';
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'cached-fail-retry', resumeSessionId: 'native-cached-fail-retry', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(readPluginEngineAccountBlocked(ENGINE, A, 'neon', undefined, retrySession)).toBe(true);
+
+    caps = { availableModels: [{ id: 'neon', displayName: 'Neon' }] } as never;
+    handleModel = 'neon';
+    const revalidated = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'cached-fail-retry', resumeSessionId: 'native-cached-fail-retry', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await revalidated.close();
+    expect(readPluginEngineAccountBlocked(ENGINE, A, 'neon', undefined, retrySession)).toBe(false);
+
+    caps = { availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }] } as never;
+    handleModel = 'hydrogen';
+    await writePluginEngineBindings(ENGINE, ['task:cached-fail-live-heal', 'native:native-cached-fail-live-heal'], A, PROVIDER);
+    const liveHealSession = { sessionId: 'cached-fail-live-heal', nativeSessionId: 'native-cached-fail-live-heal' };
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'cached-fail-live-heal', resumeSessionId: 'native-cached-fail-live-heal', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(readPluginEngineAccountBlocked(ENGINE, A, 'neon', undefined, liveHealSession)).toBe(true);
+
+    caps = {
+      availableModels: [
+        { id: 'hydrogen', displayName: 'Hydrogen' },
+        { id: 'neon', displayName: 'Neon' },
+      ],
+    } as never;
+    handleModel = 'hydrogen';
+    const healedHandle = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'cached-fail-live-heal', resumeSessionId: 'native-cached-fail-live-heal', model: 'hydrogen', workingDir: '/w',
+    } as StartSessionOptions);
+    await healedHandle.close();
+    expect(readPluginEngineAccountBlocked(ENGINE, A, 'neon', undefined, liveHealSession)).toBe(false);
   });
 
   it('honors identity-bound live and closed session model support in Smart Routing probes without leaking across accounts', async () => {

@@ -1558,15 +1558,19 @@ export async function needsPluginAccountModelHandoff(
     await readStatus(state, ref, accountId);
     assertOwner(state);
   }
-  if (accountOffersSwitchModel(providerId, accountId, model, 'bound')) return false;
-  if (!session) return true;
   const latestPool = effectivePluginEnginePool(ref.engineKey);
   const latestAccount = providerAccounts(latestPool, ref.suffix).find(entry => entry.id === accountId);
-  if (!latestAccount || latestAccount.paused || hasActiveLogin(state, ref.engineKey, accountId)) return true;
   const snapshot = state.status.get(accountKey(ref.engineKey, accountId));
-  if (!admissibleFor(snapshot, latestAccount)) return true;
   const requireReport = pluginAccountModelSource(ref.engineKey, model) === 'reported';
-  const liveSupport = inspectLiveSessionModelSupport(state, ref.engineKey, accountId, snapshot, model, session);
+  const liveSupport = session && latestAccount
+    ? inspectLiveSessionModelSupport(state, ref.engineKey, accountId, snapshot, model, session)
+    : 'none';
+  const failedNativeValidation = liveSupport !== 'supported'
+    && failedSessionNativeModelValidation(state, ref.engineKey, accountId, snapshot, session?.nativeSessionId, model, requireReport);
+  if (!failedNativeValidation && accountOffersSwitchModel(providerId, accountId, model, 'bound')) return false;
+  if (!session) return true;
+  if (!latestAccount || latestAccount.paused || hasActiveLogin(state, ref.engineKey, accountId)) return true;
+  if (!admissibleFor(snapshot, latestAccount)) return true;
   if (liveSupport !== 'supported') return true;
   return !offersModel(snapshot, model, requireReport, Date.now(), { engineKey: ref.engineKey, pool: latestPool, account: latestAccount }, model);
 }
@@ -1673,6 +1677,20 @@ function hasFailedResumeModel(
   return Boolean(view.failedResumeModels.get(accountKey(engineKey, accountId))?.has(
     failedResumeModelEntry(catalogKey, nativeSessionId, model),
   ));
+}
+
+function failedSessionNativeModelValidation(
+  view: AccountViewState,
+  engineKey: string,
+  accountId: string,
+  snapshot: StatusSnapshot | undefined,
+  nativeSessionId: string | undefined,
+  model: string | undefined,
+  requireReport: boolean,
+): boolean {
+  return requireReport
+    && snapshot?.status?.models === undefined
+    && hasFailedResumeModel(view, engineKey, accountId, snapshot?.catalogKey, nativeSessionId, model);
 }
 
 function clearFailedResumeModels(
@@ -1810,6 +1828,10 @@ function accountOffersModelForSession(
     || (nativeBinding?.accountId
       ?? (session?.nativeSessionId ? (readPluginEngineTaskAccount(engineKey, session.sessionId)?.accountId ?? 'default') : undefined))
       === account.id;
+  const failedNativeValidation = liveSupport !== 'supported'
+    && ownsNativeSession
+    && failedSessionNativeModelValidation(view, engineKey, account.id, snapshot, session?.nativeSessionId, model, requireReport);
+  if (failedNativeValidation) return false;
   const canRevalidate = liveSupport === 'none'
     && requireReport
     && !provisional
@@ -2187,21 +2209,30 @@ export async function acquirePluginEngineAccount(
     if (pinned) {
       const account = group.find(entry => entry.id === choice)
         ?? latest.accounts.find(entry => entry.id === choice);
-      if (effectivePinnedTarget && requireReportedModel && account && !account.paused && !member.modelSupported) {
+      const sessionId = keys.find(entry => entry.startsWith('task:'))?.slice('task:'.length);
+      const nativeSessionId = keys.find(entry => entry.startsWith('native:'))?.slice('native:'.length);
+      const failedNativeValidation = failedSessionNativeModelValidation(
+        state, engineKey, choice, member.snapshot, nativeSessionId, model, requireReportedModel,
+      );
+      if (effectivePinnedTarget && requireReportedModel && account && !account.paused && (!member.modelSupported || failedNativeValidation)) {
         const report = state.statusFlights.get(accountKey(engineKey, effectivePinnedTarget));
         if (report) return { waitFor: report };
       }
-      const nativeSessionId = keys.find(key => key.startsWith('native:'))?.slice('native:'.length);
-      const canRevalidateResume = !!options.resuming && !member.modelSupported && !bindings.some(entry => entry?.provisional)
+      const canRevalidateResume = !!options.resuming && (!member.modelSupported || failedNativeValidation) && !bindings.some(entry => entry?.provisional)
         && canRevalidateClosedNativeSession(
           state, engineKey, account, member.snapshot, model, now, verifiedBindings, nativeSessionId,
           { allowAfterFailure: true },
         );
       if (!account
-        || (requireReportedModel && ((!member.modelSupported && !canRevalidateResume) || account.paused || !admissibleFor(member.snapshot, account)))
+        || (requireReportedModel && (((!member.modelSupported || failedNativeValidation) && !canRevalidateResume) || account.paused || !admissibleFor(member.snapshot, account)))
         || (options.stayOnProvider && (account.paused || accountSuffix(latest, choice) !== ref.suffix || !offersModel(member.snapshot, model)))
         || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
-          || accountBlocked(state, engineKey, account, model, choice === effectivePinnedTarget ? verifiedBinding : undefined, canRevalidateResume))))
+          || accountBlocked(
+            state, engineKey, account, model,
+            choice === effectivePinnedTarget ? verifiedBinding : undefined,
+            canRevalidateResume,
+            sessionId || nativeSessionId ? { sessionId, nativeSessionId } : undefined,
+          ))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if ([...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === choice))
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
@@ -2216,7 +2247,7 @@ export async function acquirePluginEngineAccount(
           + (usage.resetAtMs && Number.isFinite(usage.resetAtMs) && usage.resetAtMs > now ? `\nresetAtMs=${usage.resetAtMs}` : ''));
       }
       if (options.resuming && requireReportedModel) {
-        verifyResumedModel = member.catalogModelSupported ? 'cached' : 'strict';
+        verifyResumedModel = member.catalogModelSupported && !failedNativeValidation ? 'cached' : 'strict';
       }
     } else if (!member.usable || member.paused) {
       throw new Error('No subscription account is available');
@@ -2285,9 +2316,8 @@ export async function acquirePluginEngineAccount(
     const latestPool = effectivePluginEnginePool(engineKey);
     const account = latestPool.accounts.find(entry => entry.id === selected);
     const snapshot = state.status.get(key);
-    const now = Date.now();
     if (!account || account.paused || !snapshot?.catalogKey || snapshot.status?.models !== undefined
-      || !isStatusFresh(snapshot, now) || !admissibleFor(snapshot, account) || !signedInFor(snapshot, account)
+      || !admissibleFor(snapshot, account) || !signedInFor(snapshot, account)
       || !sameModelCatalog(state.modelCatalogs.get(key), modelCatalog, snapshot)) return;
     const failures = state.failedResumeModels.get(key) ?? new Set<string>();
     const entry = failedResumeModelEntry(snapshot.catalogKey, nativeSessionId, failedModel);
@@ -2340,7 +2370,10 @@ export async function acquirePluginEngineAccount(
       const requireReport = pluginAccountModelSource(engineKey, dispatchModel) === 'reported';
       const sameCatalog = sameModelCatalog(state.modelCatalogs.get(key), modelCatalog, snapshot);
       const context: SessionModelContext = { engineKey, pool: latestPool, account };
-      const modelOffered = offersModel(snapshot, dispatchModel, requireReport, undefined, context, sameCatalog ? verifiedModel : undefined);
+      const failedNativeValidation = !(sameCatalog && verifiedModel === dispatchModel)
+        && failedSessionNativeModelValidation(state, engineKey, selected, snapshot, nativeSessionId, dispatchModel, requireReport);
+      const modelOffered = !failedNativeValidation
+        && offersModel(snapshot, dispatchModel, requireReport, undefined, context, sameCatalog ? verifiedModel : undefined);
       if ((requireReport || (options.stayOnProvider && snapshot && !snapshot.failed))
         && (!modelOffered || needsVerification(snapshot) || (requireReport && !signedInFor(snapshot, account)))) {
         if (requireReport && !modelOffered && dispatchModel && nativeSessionId) {
@@ -2452,6 +2485,14 @@ export async function acquirePluginEngineAccount(
         supportsModel,
         supportedModels: nextModels,
       });
+      if (nativeSessionId && nextModels.length) {
+        const snapshot = state.status.get(key);
+        if (sameModelCatalog(state.modelCatalogs.get(key), modelCatalog, snapshot)) {
+          for (const supportedModel of nextModels) {
+            clearFailedResumeModels(state, key, snapshot?.catalogKey, [`native:${nativeSessionId}`], supportedModel);
+          }
+        }
+      }
       if (!before || prevModels.length !== nextModels.length || prevModels.some((id, index) => id !== nextModels[index])) {
         changed(engineKey, 'load');
       }
