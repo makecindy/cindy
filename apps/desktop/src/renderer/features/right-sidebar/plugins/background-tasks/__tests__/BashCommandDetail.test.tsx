@@ -7,6 +7,7 @@ import type { SessionTaskItem } from '../listSessionTasks';
 
 const h = vi.hoisted(() => ({
   readTail: vi.fn(),
+  copyError: vi.fn(),
   reveal: vi.fn(async () => ({ success: true })),
   openUrl: vi.fn(async (..._args: unknown[]) => {}),
   remote: false,
@@ -27,6 +28,7 @@ vi.mock('@/lib/backgroundTaskStop', () => ({
   stopBackgroundTask: vi.fn(async () => {}),
 }));
 vi.mock('@/lib/backgroundTaskStopFailure', () => ({ reportBackgroundTaskStopFailure: vi.fn() }));
+vi.mock('@/lib/toast', () => ({ toast: { error: h.copyError } }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => false }));
 vi.mock('../../../lib/openInSidebarBrowser', () => ({ openUrlInSidebarBrowser: (...args: unknown[]) => h.openUrl(...args) }));
 vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({ openUrlInSidebarBrowser: (...args: unknown[]) => h.openUrl(...args) }));
@@ -39,7 +41,11 @@ async function flush(ms = 0): Promise<void> {
   });
 }
 
+let originalClipboard: PropertyDescriptor | undefined;
+
 beforeEach(() => {
+  originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  h.copyError.mockClear();
   vi.useFakeTimers({ now: Date.parse('2026-12-07T03:00:00.000Z') });
   h.readTail.mockReset();
   h.reveal.mockClear();
@@ -48,6 +54,8 @@ beforeEach(() => {
   (window as unknown as { electronAPI: unknown }).electronAPI = { showItemInFolder: h.reveal };
 });
 afterEach(() => {
+  if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+  else Reflect.deleteProperty(navigator, 'clipboard');
   vi.useRealTimers();
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
@@ -143,6 +151,64 @@ describe('BashCommandDetail', () => {
     };
   }
   const SITE_OUTPUT = { ok: true, text: '  ➜  Local:   http://localhost:5173/\n', size: 40, ageMs: 1_000, truncated: false };
+
+  it('reports a rejected copy without showing success and allows a retry', async () => {
+    h.readTail.mockResolvedValue(SITE_OUTPUT);
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('Clipboard denied')).mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<BashCommandDetail item={serviceItem()} sessionId="s1" messages={[]} remote={false} visible onBack={() => {}} />);
+    await flush();
+    const copy = screen.getByRole('button', { name: 'chat.backgroundCommands.copyOutput' });
+
+    fireEvent.click(copy);
+    await flush();
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Local:'));
+    expect(h.copyError).toHaveBeenCalledExactlyOnceWith('chat.media.copyFailed');
+    expect(copy.querySelector('svg.lucide-check')).toBeNull();
+
+    fireEvent.click(copy);
+    await flush();
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(copy.querySelector('svg.lucide-check')).toBeTruthy();
+    expect(h.copyError).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an unavailable clipboard without throwing from the copy button', async () => {
+    h.readTail.mockResolvedValue(SITE_OUTPUT);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    const reportWindowError = vi.fn((event: ErrorEvent) => event.preventDefault());
+    window.addEventListener('error', reportWindowError);
+    try {
+      render(<BashCommandDetail item={serviceItem()} sessionId="s1" messages={[]} remote={false} visible onBack={() => {}} />);
+      await flush();
+      fireEvent.click(screen.getByRole('button', { name: 'chat.backgroundCommands.copyOutput' }));
+      await flush();
+      expect(reportWindowError).not.toHaveBeenCalled();
+      expect(h.copyError).toHaveBeenCalledExactlyOnceWith('chat.media.copyFailed');
+    } finally {
+      window.removeEventListener('error', reportWindowError);
+    }
+  });
+
+  it('keeps the newest copy result when an older clipboard attempt fails late', async () => {
+    h.readTail.mockResolvedValue(SITE_OUTPUT);
+    let rejectPrevious!: (reason: Error) => void;
+    const previous = new Promise<void>((_resolve, reject) => { rejectPrevious = reject; });
+    const writeText = vi.fn().mockReturnValueOnce(previous).mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<BashCommandDetail item={serviceItem()} sessionId="s1" messages={[]} remote={false} visible onBack={() => {}} />);
+    await flush();
+    const copy = screen.getByRole('button', { name: 'chat.backgroundCommands.copyOutput' });
+    fireEvent.click(copy);
+    fireEvent.click(copy);
+    await flush();
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(copy.querySelector('svg.lucide-check')).toBeTruthy();
+
+    await act(async () => rejectPrevious(new Error('Older attempt denied')));
+    expect(h.copyError).not.toHaveBeenCalled();
+    expect(copy.querySelector('svg.lucide-check')).toBeTruthy();
+  });
 
   it('stops reading output while the panel is hidden and resumes when it shows again', async () => {
     h.readTail.mockResolvedValue(SITE_OUTPUT);
