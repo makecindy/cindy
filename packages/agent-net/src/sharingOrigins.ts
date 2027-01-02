@@ -1,12 +1,35 @@
 import { AGENT_NET_CLOCK_OFFSET_CLEAR_MS, sharingOriginValid, sharingOriginsPayload, sharingOriginsPolicyValid, type SharingOrigin, type SharingOrigins, type DeviceCertificate } from '@cindy/agent-net-protocol';
 import type { AgentNetSigner } from './portableClient.js';
 interface OriginClient {
+  base?: string;
   certificate: DeviceCertificate; rootPublicKey: string;
   proofNow?(): number;
   clockOffsetMs?(): number;
   request<T>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; retryClockSkew?: boolean }): Promise<T>;
 }
-const lastPublishedIssuedAt = new WeakMap<OriginClient, number>();
+const MAX_PUBLISHED_ORIGIN_FLOORS = 256;
+const lastPublishedByScope = new Map<string, number>();
+const lastPublishedByClient = new WeakMap<OriginClient, number>();
+function originFloorKey(client: OriginClient, certificate: DeviceCertificate): string | null {
+  return typeof client.base === 'string' && client.base.length > 0
+    ? `${client.base}\0${certificate.networkId}\0${certificate.deviceId}`
+    : null;
+}
+function readOriginFloor(client: OriginClient, key: string | null): number {
+  const scoped = key ? (lastPublishedByScope.get(key) ?? 0) : 0;
+  return Math.max(scoped, lastPublishedByClient.get(client) ?? 0);
+}
+function writeOriginFloor(client: OriginClient, key: string | null, issuedAt: number): void {
+  lastPublishedByClient.set(client, Math.max(lastPublishedByClient.get(client) ?? 0, issuedAt));
+  if (!key) return;
+  const next = Math.max(lastPublishedByScope.get(key) ?? 0, issuedAt);
+  if (lastPublishedByScope.has(key)) lastPublishedByScope.delete(key);
+  else if (lastPublishedByScope.size >= MAX_PUBLISHED_ORIGIN_FLOORS) {
+    const oldest = lastPublishedByScope.keys().next().value;
+    if (oldest !== undefined) lastPublishedByScope.delete(oldest);
+  }
+  lastPublishedByScope.set(key, next);
+}
 export async function syncAgentNetSharingOrigins(options: {
   client: OriginClient; signer: AgentNetSigner; origins: SharingOrigin[]; assertCurrent(): void;
   verifyCertificate(root: string, value: unknown, now?: number): value is DeviceCertificate;
@@ -24,10 +47,11 @@ export async function syncAgentNetSharingOrigins(options: {
   }
   const published = [...deduped.values()];
   if (published.length > 128) throw new Error('AGENT_NET_ORIGIN_LIMIT');
+  const floorKey = originFloorKey(client, certificate);
   const computeIssuedAt = (minFloor = 0) => {
     const localNow = Date.now();
     const calibrated = client.proofNow ? Math.min(client.proofNow(), localNow) : localNow;
-    const floor = Math.min(localNow, Math.max(minFloor, lastPublishedIssuedAt.get(client) ?? 0));
+    const floor = Math.min(localNow, Math.max(minFloor, readOriginFloor(client, floorKey)));
     return Math.max(certificate.issuedAt, calibrated, floor);
   };
   const buildSigned = async (minFloor = 0) => {
@@ -64,7 +88,7 @@ export async function syncAgentNetSharingOrigins(options: {
       await client.request('POST', '/sharing-origins', retried.payload, { signal: controller.signal, retryClockSkew: false });
       publishedIssuedAt = retried.issuedAt;
     }
-    lastPublishedIssuedAt.set(client, Math.max(lastPublishedIssuedAt.get(client) ?? 0, publishedIssuedAt));
+    writeOriginFloor(client, floorKey, publishedIssuedAt);
     assertCurrent();
     const result = await client.request<{ origins: SharingOrigins[] }>('GET', '/sharing-origins', undefined, { signal: controller.signal }); assertCurrent();
     if (!Array.isArray(result.origins) || result.origins.length > 256) throw new Error('INVALID_AGENT_NET_ORIGINS');

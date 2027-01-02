@@ -519,8 +519,22 @@ it('keeps sharing origins issuedAt monotonic across HTTP Date truncation and ret
     const freshClient = new AgentNetClient('https://mono-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchImpl });
     freshClient.syncClockOffsetFromDate(new Date(Math.floor((Date.now() + serverSkewMs) / 1_000) * 1_000).toUTCString());
     await syncAgentNetSharingOrigins({ client: freshClient, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
-    expect(postedIssuedAt.at(-1)).toBeGreaterThanOrEqual(storedIssuedAt);
-    expect(postedIssuedAt.at(-1)).toBeLessThanOrEqual(Date.now());
+    expect(postedIssuedAt).toHaveLength(3);
+    expect(postedIssuedAt[2]).toBeGreaterThanOrEqual(storedIssuedAt);
+    expect(postedIssuedAt[2]).toBeLessThanOrEqual(Date.now());
+
+    storedIssuedAt += 500;
+    const retryingClient = new AgentNetClient('https://mono-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchImpl });
+    retryingClient.syncClockOffsetFromDate(new Date(Math.floor((Date.now() + serverSkewMs) / 1_000) * 1_000).toUTCString());
+    await syncAgentNetSharingOrigins({ client: retryingClient, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+    expect(postedIssuedAt).toHaveLength(5);
+    expect(postedIssuedAt[4]).toBeGreaterThanOrEqual(storedIssuedAt);
+
+    const followUpClient = new AgentNetClient('https://mono-relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, { fetch: fetchImpl });
+    followUpClient.syncClockOffsetFromDate(new Date(Math.floor((Date.now() + serverSkewMs) / 1_000) * 1_000).toUTCString());
+    await syncAgentNetSharingOrigins({ client: followUpClient, signer, origins: [origin], assertCurrent() {}, verifyCertificate, verifySignature });
+    expect(postedIssuedAt).toHaveLength(6);
+    expect(postedIssuedAt[5]).toBeGreaterThanOrEqual(storedIssuedAt);
   } finally {
     vi.useRealTimers();
   }
