@@ -152,7 +152,7 @@ function syncOwner(): void {
     }
     if (sequence !== loadSequence) return;
     currentConfig = config;
-    setActiveSelfHostedRelay(config ? routeFromConfig(config, secrets) : null);
+    setActiveSelfHostedRelay(config ? routeFromConfig(config, secrets) : null, { restored: true });
     setSelfHostedRelayLoading(false);
   })();
 }

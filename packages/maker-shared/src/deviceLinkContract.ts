@@ -1,4 +1,5 @@
 import { BRAND_NAME } from './branding.js';
+import { captureRemoteAccess } from './remoteAccessScope.js';
 
 export type SessionDeleteTarget = 'side-chat' | 'task';
 
@@ -37,7 +38,7 @@ export interface MobileUsageWidgetSource {
   id: string;
   kind: 'subscription' | 'balance';
   name: string;
-  logo: 'claude' | 'codex' | 'grok' | 'kimi' | 'cindy' | null;
+  logo: 'claude' | 'codex' | 'grok' | 'kimi' | 'cindy' | 'google' | 'route' | null;
   monogram: string;
   value: string | null;
   unit: string | null;
@@ -45,6 +46,8 @@ export interface MobileUsageWidgetSource {
   level: 'normal' | 'warn' | 'error';
   fill: number;
   cycleFill?: number | null;
+  shortFill?: number | null;
+  weekFill?: number | null;
   reserve: boolean;
   emphasized: boolean;
   when: string;
@@ -52,6 +55,19 @@ export interface MobileUsageWidgetSource {
   stale?: boolean;
   unusedAtReset?: boolean;
   detail?: MobileUsageWidgetDetail;
+  accountCount?: number;
+}
+
+export interface MobileUsageWidgetRoute extends MobileUsageWidgetSource {
+  sourceId?: string;
+  title?: string;
+  children?: MobileUsageWidgetRoute[];
+}
+
+export interface MobileUsageWidgetRouting {
+  defaultScope: string;
+  scopes: { id: string; label: string; sources: MobileUsageWidgetRoute[] }[];
+  allModelsLabel?: string;
 }
 
 export interface MobileUsageWidgetDetail {
@@ -76,18 +92,30 @@ export interface MobileUsageWidgetDay {
   modelTokens?: number[];
 }
 
+export interface MobileUsageWidgetProviderBalance {
+  providerId: string;
+  name: string;
+  fetchedAtMs: number;
+  currency: string;
+  totalBalance: string;
+}
+
 export interface MobileUsageWidgetSnapshot {
+  providerBalances?: MobileUsageWidgetProviderBalance[];
   version: 1;
   generatedAtMs: number;
   updatedAtMs: number | null;
   locale: string;
   moneySymbol: string;
   sources: MobileUsageWidgetSource[];
+  routing?: MobileUsageWidgetRouting;
+  localTokens7d?: number | null;
   usage: {
     scope: 'local' | 'all';
     days: string[];
     daily: MobileUsageWidgetDay[];
     models?: { name: string; harness: 'claude-code' | 'codex' | 'pi' | 'auxiliary' | 'acp' }[];
+    otherModelTokens?: { name: string; tokens: number }[];
   };
   strings: Record<string, string>;
 }
@@ -426,6 +454,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'local-db:messages:view-intent',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'maker:send',
   'maker:list-active',
   'maker:set-model',
@@ -559,7 +588,18 @@ const PERMANENT_REMOTE_ERROR_MARKERS = [
   'DEVICE_UNRESPONSIVE',
 ] as const;
 
+export const PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS = [
+  'CINDY_APP_UPGRADING',
+  'CINDY_UPSTREAM_DISCONNECTED',
+  'CINDY_UPSTREAM_SUPERSEDED',
+  'CINDY_DAEMON_UPGRADING',
+  'REMOTE_DAEMON_STOPPED',
+] as const;
+
+export const PEER_APP_NOT_RUNNING_REMOTE_ERROR_MARKER = 'CINDY_UPSTREAM_DISCONNECTED';
+
 const TRANSIENT_REMOTE_ERROR_MARKERS = [
+  ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   'DbClient not ready',
   'NOT_CONNECTED',
   'LINK_NOT_OPEN',
@@ -760,12 +800,33 @@ export function isTransientRemoteError(error: unknown): boolean {
   return TRANSIENT_REMOTE_ERROR_MARKERS.some((marker) => text.includes(marker));
 }
 
+const PEER_APP_NOT_RUNNING_PATTERN = new RegExp(
+  `(?:^|[\\[\\]:：(（\\n])\\s*${PEER_APP_NOT_RUNNING_REMOTE_ERROR_MARKER}(?![\\w/-]|\\.\\w)`,
+);
+
+export function isPeerAppNotRunningError(error: unknown): boolean {
+  const code = readStringField(error, 'code');
+  const message = readStringField(error, 'message') ?? String(error);
+  const text = code ? `[${code}] ${message}` : message;
+  return PEER_APP_NOT_RUNNING_PATTERN.test(text) && isTransientRemoteError(text);
+}
+
+export const SHARED_TASK_APP_NOT_RUNNING_MARKER = '[SHARED_TASK_CODE_APP_NOT_RUNNING]';
+
+export function appNotRunningTarget(error: unknown): 'peer' | 'agent' | null {
+  const message = readStringField(error, 'message') ?? String(error);
+  if (message.includes(SHARED_TASK_APP_NOT_RUNNING_MARKER)) return 'agent';
+  if (!isPeerAppNotRunningError(error)) return null;
+  return message.includes('[REMOTE_AGENT_') ? 'agent' : 'peer';
+}
+
 export async function withTransientRemoteRetry<T>(
   operation: () => Promise<T>,
   opts: RemoteRetryOptions = {},
 ): Promise<T> {
   const maxAttempts = opts.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
   const sleep = opts.sleep ?? realSleep;
+  const accessContinues = captureRemoteAccess();
   let lastError: unknown;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -775,9 +836,11 @@ export async function withTransientRemoteRetry<T>(
       lastError = err;
       const canRetry = attempt < maxAttempts - 1
         && isTransientRemoteError(err)
+        && accessContinues(err)
         && (opts.shouldRetry ? opts.shouldRetry(err) : true);
       if (!canRetry) throw err;
       await sleep(backoffMs(attempt));
+      if (!accessContinues(err)) throw err;
     }
   }
 

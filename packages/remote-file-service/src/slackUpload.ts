@@ -2,6 +2,10 @@ import { constants, promises as fs } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import path from 'node:path';
 import mime from 'mime';
+import { SLACK_UPLOAD_TIMEOUT_MS } from './protocol.js';
+
+const SLACK_MAX_BYTES = 1_000_000_000n;
+const CHUNK_BYTES = 1024 * 1024;
 
 export type SlackUploadFetch = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -20,7 +24,7 @@ async function identify(root: string, file: string) {
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
     throw new Error('FILE_ACCESS_DENIED');
   const stat = await fs.stat(realPath, { bigint: true });
-  if (!stat.isFile() || !stat.ino || !stat.size || stat.size > 100n * 1024n * 1024n)
+  if (!stat.isFile() || !stat.ino || !stat.size || stat.size > SLACK_MAX_BYTES)
     throw new Error('FILE_EMPTY_OR_TOO_LARGE');
   return { realPath, snapshot: { length: Number(stat.size), revision: revision(stat) } };
 }
@@ -54,38 +58,57 @@ export async function postSlackFile(
     realPath,
     constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
   );
-  let bytes: Buffer<ArrayBuffer>;
   try {
-    if (
-      revision(await handle.stat({ bigint: true })) !== expected.revision ||
-      (await identify(root, file)).realPath !== realPath
-    )
-      throw new Error('FILE_CHANGED');
-    bytes = Buffer.alloc(expected.length);
+    const verifyRevision = async () => {
+      if (revision(await handle.stat({ bigint: true })) !== snapshot.revision) throw new Error('FILE_CHANGED');
+    };
+    await verifyRevision();
+    if ((await identify(root, file)).realPath !== realPath) throw new Error('FILE_CHANGED');
+    const timeout = AbortSignal.timeout(SLACK_UPLOAD_TIMEOUT_MS);
+    const uploadSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (!bytesRead) throw new Error('FILE_CHANGED');
-      offset += bytesRead;
-    }
-    if (revision(await handle.stat({ bigint: true })) !== expected.revision) throw new Error('FILE_CHANGED');
+    const readChunk = async () => {
+      uploadSignal.throwIfAborted();
+      const chunk = Buffer.alloc(Math.min(CHUNK_BYTES, snapshot.length - offset));
+      let filled = 0;
+      while (filled < chunk.length) {
+        const { bytesRead } = await handle.read(chunk, filled, chunk.length - filled, offset + filled);
+        if (!bytesRead) throw new Error('FILE_CHANGED');
+        filled += bytesRead;
+      }
+      await verifyRevision();
+      uploadSignal.throwIfAborted();
+      offset += filled;
+      return chunk;
+    };
+    const streaming = snapshot.length > CHUNK_BYTES;
+    const body = streaming
+      ? new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            await assertCurrent();
+            controller.enqueue(await readChunk());
+            if (offset === snapshot.length) controller.close();
+          },
+        }, { highWaterMark: 0 })
+      : await readChunk();
+    await assertCurrent();
+    const send: SlackUploadFetch = fetchImpl ?? fetch;
+    const response = await send(address, {
+      method: 'POST',
+      redirect: 'error',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': mime.getType(file) ?? 'application/octet-stream',
+        'Content-Length': String(snapshot.length),
+      },
+      body,
+      ...(streaming ? { duplex: 'half' } : {}),
+      signal: uploadSignal,
+    });
+    await response.body?.cancel();
+    if (!response.ok || offset !== snapshot.length) throw new Error('BYTE_UPLOAD_FAILED');
+    await verifyRevision();
   } finally {
     await handle.close();
   }
-  await assertCurrent();
-  const timeout = AbortSignal.timeout(120_000);
-  const send: SlackUploadFetch = fetchImpl ?? fetch;
-  const response = await send(address, {
-    method: 'POST',
-    redirect: 'error',
-    credentials: 'omit',
-    headers: {
-      'Content-Type': mime.getType(file) ?? 'application/octet-stream',
-      'Content-Length': String(bytes.length),
-    },
-    body: bytes,
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
-  await response.body?.cancel();
-  if (!response.ok) throw new Error('BYTE_UPLOAD_FAILED');
 }

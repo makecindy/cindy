@@ -24,6 +24,7 @@ runtime:
   --engine chromium|electron  --browser <path>  --timeout <ms per variant>  --output <dir>
   --json                   print summary.json instead of the text report
 pnpm ui:preview <page and single variant>   keep one window open; rebuilds on source edits
+  Keeps the last 5 successful reload screenshots per preview, including with --output.
   --motion                 preview only: play the page's real motion instead of reduced motion`;
 
 function report(summary) {

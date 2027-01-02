@@ -1,8 +1,8 @@
-import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
+import { REMOTE_DISPLAY_REUSE_MS, peekRemoteCollectionReplies } from '@/device-link/remoteResourceAvailability';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
@@ -50,12 +50,12 @@ function releaseHeldTopics(held: HeldTopicSubscriptions): void {
 
 function scheduleHeldTopicsRelease(held: HeldTopicSubscriptions): void {
   if (held.releases.length === 0) return;
-  if (AppState.currentState !== 'active') {
+  if (getEffectiveAppState() !== 'active') {
     releaseHeldTopics(held);
     return;
   }
   if (held.graceTimer !== null) return;
-  held.graceAppListener = AppState.addEventListener('change', (nextState) => {
+  held.graceAppListener = subscribeAppForegroundState((nextState) => {
     if (nextState !== 'active') releaseHeldTopics(held);
   });
   held.graceTimer = setTimeout(() => {
@@ -80,6 +80,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const owner = `${user?.id ?? ''}:${accountGeneration}`;
   const binding = JSON.stringify([owner, collectionId]);
+  const replyEpochs = useMemo(() => new WeakMap<HostedRemoteCollectionItem, number>(), [binding]);
   const bindingRef = useRef(binding); bindingRef.current = binding;
   const freshHosts = useRef<{ binding: string; ids: Set<string> }>({ binding, ids: new Set() });
   if (freshHosts.current.binding !== binding) freshHosts.current = { binding, ids: new Set() };
@@ -88,9 +89,9 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const [hydrated, setHydrated] = useState('');
   const [state, setState] = useState<{
     binding: string; items: HostedRemoteCollectionItem[]; replies: Record<string, number>;
-    settled: boolean; loading: boolean; refreshing: boolean; error: string | null;
+    settled: boolean; settledEpoch: number | null; loading: boolean; refreshing: boolean; error: string | null;
     deviceErrors: Record<string, string> | null;
-  }>(() => ({ binding, items: localItems(), replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), loading: true, refreshing: false, error: null, deviceErrors: {} }));
+  }>(() => ({ binding, items: localItems(), replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), settledEpoch: null, loading: true, refreshing: false, error: null, deviceErrors: {} }));
   const deviceErrorsRef = useRef<Record<string, string> | null>({});
   const generation = useRef(0);
   const active = useRef(false);
@@ -140,7 +141,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     validatedHosts.current.clear();
     let cancelled = false;
     const cached = localItems();
-    setState({ binding, items: cached, replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), loading: true, refreshing: false, error: null, deviceErrors: {} });
+    setState({ binding, items: cached, replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), settledEpoch: null, loading: true, refreshing: false, error: null, deviceErrors: {} });
     const cacheRead = startBoundedStartupRead(readRemoteResourceSnapshot(user?.id ?? ''), { home: [], items: {}, read: {} });
     const restore = (snapshot: Awaited<ReturnType<typeof readRemoteResourceSnapshot>>) => {
       if (cancelled || bindingRef.current !== binding) return;
@@ -165,11 +166,11 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const timer = setTimeout(() => {
       deviceErrorsRef.current = null;
       setState((old) => old.binding === binding && (!old.settled || old.loading) ? {
-        ...old, settled: true, loading: false, refreshing: false, error: t('devices.resources.hostOffline'), deviceErrors: null,
+        ...old, settled: true, settledEpoch: connectionEpoch, loading: false, refreshing: false, error: t('devices.resources.hostOffline'), deviceErrors: null,
       } : old);
     }, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [binding, enabled, hydrated, state.loading, state.settled, status, t]);
+  }, [binding, connectionEpoch, enabled, hydrated, state.loading, state.settled, status, t]);
 
   const read = useCallback(async (run: RemoteSyncRun) => {
     if (!enabled || !active.current || hydrated !== binding || !collectionId) return;
@@ -179,7 +180,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const subscriptionAtStart = subscriptionStamp();
     const signal = focusController.current.signal;
     const current = () => !run.isStale() && !signal.aborted && generation.current === expected
-      && bindingRef.current === binding && active.current && AppState.currentState === 'active';
+      && bindingRef.current === binding && active.current && getEffectiveAppState() === 'active';
     const retryOnly = run.reasons.every(reason => reason === 'retry');
     const focusOnly = run.reasons.every(reason => reason === 'focus' || reason === 'retry') && settledRef.current;
     const readChangedHosts = run.reasons.includes('changed-host')
@@ -217,6 +218,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
         items: mergeRemoteCollectionHostShards(old.items, [], new Set(), targets),
         replies: Object.fromEntries(Object.entries(old.replies).filter(([id]) => targetIds.has(id))),
         settled: true,
+        settledEpoch: connectionEpoch,
         loading: false,
         refreshing: false,
         error: Object.values(preservedErrors).slice(0, 2).join('\n') || (targets.length ? null : t('devices.resources.noHosts')),
@@ -261,6 +263,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
           if (!response || !Array.isArray(response.items)) throw new Error(t('devices.resources.loadFailed'));
           const next = normalizeRemoteCollectionItems(response, collectionId).map(item => ({ host, item,
             key: JSON.stringify([host.deviceId, item.ref.collectionId, item.ref.kind, item.ref.id]) }));
+          for (const row of next) replyEpochs.set(row, connectionEpoch);
           freshHosts.current.ids.add(host.deviceId);
           validateHost();
           setState(old => ({ ...old,
@@ -286,7 +289,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       return { ...old, binding,
         items: mergeRemoteCollectionHostShards(old.items, [], new Set(), targets),
         replies: Object.fromEntries(Object.entries(old.replies).filter(([id]) => targetIds.has(id))),
-        settled: true, loading: false, refreshing: false,
+        settled: true, settledEpoch: connectionEpoch, loading: false, refreshing: false,
         error: Object.values(deviceErrors).slice(0, 2).join('\n') || (targets.length ? null : t('devices.resources.noHosts')),
         deviceErrors: targets.length ? deviceErrors : null,
       };
@@ -298,7 +301,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       if (!failedHosts.current.size) recovery.current?.succeeded();
     }
     else failures.forEach(({ error }) => recovery.current?.failed(error));
-  }, [binding, collectionId, connectionEpoch, enabled, getPresenceAvailability, hostReadKey, hydrated, i18n.language, invoke, isHostValidated, openLink, presenceKey, readKey, status, t, targets]);
+  }, [binding, collectionId, connectionEpoch, enabled, getPresenceAvailability, hostReadKey, hydrated, i18n.language, invoke, isHostValidated, openLink, presenceKey, readKey, replyEpochs, status, t, targets]);
 
   const requestRefresh = useRemoteSyncCoordinator(
     read, JSON.stringify([binding, connectionEpoch, status, presenceKey, targets, enabled, hydrated]),
@@ -310,28 +313,30 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       if (payload.collectionId !== collectionId || !targets.some(host => host.deviceId === deviceId)) return;
       validatedHosts.current.delete(deviceId);
       changedHosts.current.set(deviceId, Symbol());
-      if (active.current && AppState.currentState === 'active') {
+      if (active.current && getEffectiveAppState() === 'active') {
         void requestRefresh({ reason: 'changed-host' });
       } else {
         changes.current++;
       }
     });
-    const app = AppState.addEventListener('change', next => { if (next !== 'active') changes.current++; });
+    const app = subscribeAppForegroundState(next => { if (next !== 'active') changes.current++; });
     return () => { off(); app.remove(); };
   }, [collectionId, onRemoteResourceChanged, requestRefresh, targets]);
 
   useEffect(() => {
-    if (state.binding !== binding || (!state.settled && Object.keys(state.replies).length === 0) || hydrated !== binding) return;
-    writeRemoteCollectionCache(owner, collectionId, state.items);
+    if (!enabled || state.binding !== binding || hydrated !== binding) return;
+    const hasReplies = Object.keys(state.replies).length > 0;
+    if (!hasReplies && state.settledEpoch === null) return;
+    writeRemoteCollectionCache(owner, collectionId, state.items, hasReplies ? replyEpochs : peekRemoteCollectionReplies(owner, collectionId));
     void cacheRemoteResourceItems(user?.id ?? '', collectionId, state.items);
-  }, [binding, collectionId, hydrated, owner, state.items, state.replies, state.settled, state.binding, user?.id]);
+  }, [binding, collectionId, enabled, hydrated, owner, replyEpochs, state.items, state.replies, state.settledEpoch, state.binding, user?.id]);
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
     const start = () => {
-      active.current = AppState.currentState === 'active';
+      active.current = getEffectiveAppState() === 'active';
       focusController.current = new AbortController();
       recovery.current = createRemoteReadRecovery(() => { void requestRefresh({ reason: 'retry' }); },
-        () => active.current && status === 'online' && AppState.currentState === 'active');
+        () => active.current && status === 'online' && getEffectiveAppState() === 'active');
       if (active.current && (
         validatedRead.current !== readKey
         || targets.some(host => changedHosts.current.has(host.deviceId))
@@ -344,7 +349,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const stop = () => { active.current = false; generation.current += 1;
       focusController.current.abort(); recovery.current?.dispose(); };
     start();
-    const foreground = AppState.addEventListener('change', (value) => { stop(); if (value === 'active') start(); });
+    const foreground = subscribeAppForegroundState((value) => { stop(); if (value === 'active') start(); });
     return () => { stop(); foreground.remove(); };
   }, [collectionId, enabled, read, readKey, requestRefresh, status, targets]));
   const sessionsTopicsRef = useRef<HeldTopicSubscriptions>({
@@ -427,7 +432,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     }
     if (held.scopeKey !== targetsScopeKey) releaseHeldTopics(held);
     const sync = () => {
-      if (AppState.currentState === 'active') {
+      if (getEffectiveAppState() === 'active') {
         if (!held.releases.length) {
           held.scopeKey = targetsScopeKey;
           held.releases = targets.map(target => startFocusedTopicSubscription({
@@ -439,7 +444,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     };
     let cancelled = false;
     queueMicrotask(() => { if (!cancelled) sync(); });
-    const foreground = AppState.addEventListener('change', sync);
+    const foreground = subscribeAppForegroundState(sync);
     return () => {
       cancelled = true;
       foreground.remove();
@@ -451,8 +456,21 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const isOnline = useCallback((host: RemoteResourceHostTarget) => ownState && isRemoteResourceHostOnline(
     status, getPresenceAvailability(host.deviceId), state.replies[host.deviceId], connectionEpoch,
   ), [connectionEpoch, getPresenceAvailability, ownState, presenceKey, state.replies, status]);
+  const isHostPending = useCallback((host: RemoteResourceHostTarget) => {
+    if (!ownState || hydrated !== binding) return true;
+    if (status !== 'online' && status !== 'connecting' && status !== 'stopped') return false;
+    if (status === 'online' && getPresenceAvailability(host.deviceId) === false) return false;
+    if (isRemoteResourceHostOnline(status, getPresenceAvailability(host.deviceId), state.replies[host.deviceId], connectionEpoch)) return false;
+    if (state.settledEpoch === connectionEpoch
+      && ((state.deviceErrors === null && Boolean(state.error)) || Boolean(state.deviceErrors?.[host.deviceId]))) {
+      return false;
+    }
+    if (status === 'connecting' || status === 'stopped') return true;
+    return state.loading || !state.settled || state.settledEpoch !== connectionEpoch;
+  }, [binding, connectionEpoch, getPresenceAvailability, hydrated, ownState, presenceKey, state.deviceErrors, state.error, state.loading, state.replies, state.settled, state.settledEpoch, status]);
   return {
     items: ownState ? visibleItems : [],
+    replyEpochs,
     loading: !ownState || (!state.settled && (state.loading || hydrated !== binding)),
     syncing: !ownState || state.loading || hydrated !== binding,
     refreshing: ownState && state.refreshing,
@@ -461,7 +479,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       if (!ownState || !state.error) return null;
       return state.deviceErrors === null ? state.error : state.deviceErrors[deviceId] ?? null;
     },
-    isOnline, refresh,
+    isOnline, isHostPending, refresh,
     connectionState: (host: RemoteResourceHostTarget) => ownState ? remoteResourceConnectionState(status, getPresenceAvailability(host.deviceId)) : null,
   };
 }

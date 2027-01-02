@@ -96,7 +96,7 @@ it('supplies valid demo plugin projections and confirms enable/disable through t
   const link = mock.createVisualMockDeviceLinkContext();
   const host = { deviceId: mock.VISUAL_MOCK_DEVICE_ID, deviceName: mock.VISUAL_MOCK_DEVICE_NAME };
   const items = normalizeRemoteCollectionItems(await listRemoteCollection(link.invoke, host, PLUGIN_COLLECTION), PLUGIN_COLLECTION);
-  expect(items).toHaveLength(36);
+  expect(items).toHaveLength(37);
   expect(items.filter(item => item.display.badges?.length)).toHaveLength(2);
   const ref = items[0].ref;
   await invokePlugin(link.invoke, host.deviceId, ref.id, 'disable');
@@ -448,6 +448,26 @@ it('opens the group advertised in the ordinary mock sidebar', async () => {
   expect(second?.id).not.toBe(group?.id);
   expect(second?.messages.at(-1)?.content).toContain('第二个群');
   expect(second?.messages.some(message => group?.messages.some(first => first.id === message.id))).toBe(false);
+});
+
+it('derives mock project folders from repository URLs and display names', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL } = await import('@cindy/maker-shared/project-alias-sync');
+  type Snapshot = import('@cindy/maker-shared/project-alias-sync').HostProjectAliasesSnapshot;
+  const { ownerStamp, creationRoot } = await link.invoke<Snapshot>(mock.VISUAL_MOCK_DEVICE_ID, PROJECT_ALIASES_GET_CHANNEL, []);
+  const create = async (name: string, repositoryUrl?: string) => {
+    const result = await link.invoke<Snapshot>(mock.VISUAL_MOCK_DEVICE_ID, PROJECT_SETTINGS_SET_CHANNEL, [
+      { create: true, projectKey: 'local:', field: 'profile', value: { name }, repositoryUrl, ...ownerStamp },
+    ]);
+    return result.createdProjectKey;
+  };
+
+  expect(await create('Alias', ' https://example.com/org/--Demo--App.GIT/// ')).toBe(`local:${creationRoot}/Demo--App`);
+  expect(await create('Alias', 'git@example.com:lib_v1.2.git')).toBe(`local:${creationRoot}/lib_v1.2`);
+  expect(await create('---My   Project---')).toBe(`local:${creationRoot}/My-Project`);
+  expect(await create('---')).toBe(`local:${creationRoot}/project-1`);
+  expect(await create('Alias', '///')).toBe(`local:${creationRoot}/project-2`);
 });
 
 it('round-trips project profiles and changes image identity on replacement', async () => {

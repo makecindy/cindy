@@ -8,6 +8,7 @@ import { DesktopViewerController, type ViewerSnapshot } from '../viewerControlle
 
 const runtime = vi.hoisted(() => ({
   post: null as ((message: Record<string, unknown>) => void) | null,
+  lowLatencyVideo: undefined as unknown,
   receive: vi.fn(),
   logInfo: vi.fn(),
 }));
@@ -22,13 +23,15 @@ vi.mock('@/lib/logger', () => ({
   }),
 }));
 vi.mock('@cindy/maker-shared/remote-desktop-viewer', () => ({
-  mountRemoteDesktopViewer: (_root: HTMLElement, post: typeof runtime.post) => {
+  mountRemoteDesktopViewer: (_root: HTMLElement, post: typeof runtime.post, config: { lowLatencyVideo?: unknown }) => {
     runtime.post = post;
+    runtime.lowLatencyVideo = config.lowLatencyVideo;
     return { receive: runtime.receive, dispose: vi.fn() };
   },
 }));
 
 type Options = {
+  spare?: boolean;
   linkDirect?: boolean | (() => Promise<boolean>);
   route?: RemoteDesktopConnectionRoute;
   routeAware?: boolean;
@@ -44,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   controller?.dispose();
   controller = null;
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -58,8 +62,8 @@ async function mount(options: Options = {}) {
   const api: RemoteDesktopViewerApi = {
     state: async () => ({
       generation: 1,
-      active: true,
-      target: { deviceId: 'host', name: 'Computer' },
+      active: !options.spare,
+      target: options.spare ? null : { deviceId: 'host', name: 'Computer' },
     }),
     onActive: () => () => {},
     onLocale: () => () => {},
@@ -125,6 +129,35 @@ async function mount(options: Options = {}) {
   };
   return { controller: controller!, offers, ice, receive, offerRoute, state: () => snapshot };
 }
+
+it.each([
+  ['darwin', 'after-idle'],
+  ['win32', true],
+  ['linux', false],
+] as const)('selects the canvas policy for the local %s viewer', async (platform, policy) => {
+  vi.stubGlobal('window', { electronAPI: { platform } });
+  await mount();
+  expect(runtime.lowLatencyVideo).toBe(policy);
+});
+
+it.each([
+  ['win32', true, 1],
+  ['win32', false, 0],
+  ['darwin', true, 0],
+] as const)('only primes a spare Windows viewer (%s, spare=%s)', async (platform, spare, count) => {
+  vi.stubGlobal('window', { electronAPI: { platform } });
+  const close = vi.fn();
+  const rtc = vi.fn(function () { return { close }; });
+  vi.stubGlobal('RTCPeerConnection', rtc);
+  const viewer = await mount({ spare });
+  expect(rtc).toHaveBeenCalledTimes(count);
+  expect(close).toHaveBeenCalledTimes(count);
+  if (count) expect(rtc).toHaveBeenCalledWith({ iceServers: [] });
+  if (spare) {
+    expect(viewer.ice).not.toHaveBeenCalled();
+    expect(runtime.receive).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'init' }));
+  }
+});
 
 it('tries direct first while the device link is direct and lets the service choose after it fails', async () => {
   const h = await mount();

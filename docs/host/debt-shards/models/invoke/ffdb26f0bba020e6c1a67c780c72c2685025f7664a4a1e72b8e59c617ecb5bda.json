@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:provider:oauth:logout",
+  "row": "| `maker:provider:oauth:logout` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

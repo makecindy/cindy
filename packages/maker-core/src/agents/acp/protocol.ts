@@ -1,5 +1,12 @@
 import { isIP } from 'node:net';
+import {
+  readAcpActionRequiredDetails,
+  sanitizeAcpActionRequiredText,
+  type AcpActionRequiredDetails,
+} from '@cindy/maker-shared/error-redaction';
+import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import type { GenerationTrace } from '@cindy/maker-shared/usage-format';
+import { readAcpMcpInvocationId } from './mcp-tool-result.js';
 
 export const ACP_PROTOCOL_VERSION = 1;
 
@@ -20,16 +27,23 @@ export type AcpElicitationResult =
 
 export const ACP_STEERING_METHOD = '_session/steering';
 export const ACP_SET_MCP_SERVERS_METHOD = '_session/set_mcp_servers';
+export const ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD = '_cindy/invalidateSessionPermissions';
+export const ACP_REQUEST_RUNTIME_REFRESH_METHOD = '_cindy/requestRuntimeRefresh';
+
+export type AcpSessionPermissionsInvalidationReason = 'permission_mode_changed' | 'plan_mode_changed';
 
 export const ACP_PERMISSION_GATE_SCOPE = 'all-tool-calls';
 
 export type AcpCindyErrorKind = 'usage-limit' | 'auth-required' | 'overloaded' | 'network-error';
-export interface AcpCindyError {
+export interface AcpCindyClassifiedError {
   kind: AcpCindyErrorKind;
   resetsAt?: number;
   model?: string;
   proxy?: string;
 }
+
+export type AcpCindyError = AcpCindyClassifiedError | AcpCindyActionRequired;
+export type AcpCindyActionRequired = { kind: 'action-required'; userMessage: string } & AcpActionRequiredDetails;
 
 const ACP_PROXY_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 const ACP_PROXY_PORT_RE = /^[1-9]\d{0,4}$/;
@@ -76,6 +90,10 @@ function sanitizeAcpProxy(raw: unknown): string | undefined {
 export function readAcpCindyError(data: unknown): AcpCindyError | null {
   const meta = asRecord(asRecord(asRecord(data)._meta).cindy);
   const kind = meta.kind;
+  if (kind === 'action-required') {
+    const userMessage = sanitizeAcpActionRequiredText(meta.userMessage);
+    return userMessage ? { kind, userMessage, ...readAcpActionRequiredDetails(meta) } : null;
+  }
   if (kind !== 'usage-limit' && kind !== 'auth-required' && kind !== 'overloaded' && kind !== 'network-error') return null;
   const resetsAt = meta.resetsAt;
   const model = meta.model;
@@ -95,6 +113,10 @@ export function acpCindyErrorSignals(error: AcpCindyError): Record<string, unkno
       return { usageLimit: true, ...(error.resetsAt !== undefined ? { usageResetAt: error.resetsAt } : {}) };
     case 'overloaded':
       return { errorStatus: 529 };
+    case 'action-required': {
+      const { action, userMessages } = error;
+      return { actionRequired: { ...(action ? { action } : {}), ...(userMessages ? { userMessages } : {}) } };
+    }
     case 'auth-required':
     case 'network-error':
       return {};
@@ -134,6 +156,20 @@ export interface AcpInitializeResult {
   steering: boolean;
   permissionGate: boolean;
   mcpHotReload: boolean;
+}
+
+export type AcpCindyActor = ExecutionActor;
+
+export interface AcpCindyRefusal {
+  readonly kind: 'policy';
+  readonly message?: string;
+}
+
+export function readAcpCindyRefusal(raw: unknown): AcpCindyRefusal | null {
+  const refusal = asRecord(asRecord(asRecord(asRecord(raw)._meta).cindy).refusal);
+  if (refusal.kind !== 'policy') return null;
+  const message = sanitizeAcpActionRequiredText(refusal.message);
+  return message ? { kind: 'policy', message } : { kind: 'policy' };
 }
 
 export interface AcpReferencePrice {
@@ -177,6 +213,7 @@ export interface AcpConfigOption {
 export type AcpStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled';
 
 export interface AcpTurnUsage {
+  cacheUsageUnavailable?: true;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -205,6 +242,7 @@ export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'faile
 
 export interface AcpToolCallFields {
   toolCallId: string;
+  mcpInvocationId?: string | null;
   title?: string;
   name?: string;
   kind?: string;
@@ -216,11 +254,13 @@ export interface AcpToolCallFields {
 }
 
 export type AcpPermissionOptionKind = 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';
+export type AcpPermissionOptionScope = 'session';
 
 export interface AcpPermissionOption {
   optionId: string;
   name: string;
   kind: AcpPermissionOptionKind | string;
+  scope?: AcpPermissionOptionScope;
 }
 
 export type AcpPermissionOutcome =
@@ -300,6 +340,30 @@ export function normalizeInitializeResult(raw: unknown): AcpInitializeResult {
   };
 }
 
+export interface AcpNativeSessionInfo {
+  sessionId: string;
+  cwd: string;
+  title?: string;
+  updatedAt?: number;
+}
+
+export function normalizeSessionListResult(raw: unknown): { sessions: AcpNativeSessionInfo[]; nextCursor?: string } {
+  const result = asRecord(raw);
+  const nextCursor = asNonEmptyString(result.nextCursor);
+  return {
+    sessions: (Array.isArray(result.sessions) ? result.sessions : []).flatMap((entry) => {
+      const session = asRecord(entry);
+      const sessionId = asNonEmptyString(session.sessionId);
+      const cwd = asNonEmptyString(session.cwd);
+      if (!sessionId || !cwd) return [];
+      const title = asNonEmptyString(session.title)?.trim();
+      const updatedAt = typeof session.updatedAt === 'string' ? Date.parse(session.updatedAt) : NaN;
+      return [{ sessionId, cwd, ...(title ? { title } : {}), ...(Number.isFinite(updatedAt) ? { updatedAt } : {}) }];
+    }),
+    ...(nextCursor ? { nextCursor } : {}),
+  };
+}
+
 function normalizeSelectOption(raw: unknown, group?: string): AcpConfigSelectOption | null {
   const option = asRecord(raw);
   const value = asNonEmptyString(option.value);
@@ -351,6 +415,8 @@ export function normalizeToolCallFields(raw: unknown): AcpToolCallFields | null 
   const toolCallId = asNonEmptyString(record.toolCallId);
   if (!toolCallId) return null;
   const fields: AcpToolCallFields = { toolCallId };
+  const mcpInvocationId = readAcpMcpInvocationId(record._meta);
+  if (mcpInvocationId !== undefined) fields.mcpInvocationId = mcpInvocationId;
   const title = asNonEmptyString(record.title);
   if (title) fields.title = title;
   const name = asNonEmptyString(record.name);
@@ -381,7 +447,9 @@ export function normalizePermissionOptions(raw: unknown): AcpPermissionOption[] 
     const optionId = asNonEmptyString(option.optionId);
     const name = asNonEmptyString(option.name);
     const kind = asNonEmptyString(option.kind);
-    return optionId && name && kind ? [{ optionId, name, kind }] : [];
+    if (!optionId || !name || !kind) return [];
+    const scope = asRecord(asRecord(option._meta).cindy).scope === 'session' ? 'session' as const : undefined;
+    return [{ optionId, name, kind, ...(scope ? { scope } : {}) }];
   });
 }
 
@@ -446,12 +514,15 @@ function classifyAcpUsageAccounting(usage: Record<string, unknown>): {
 }
 
 export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
-  const classified = classifyAcpUsageAccounting(asRecord(asRecord(raw).usage));
+  const usage = asRecord(asRecord(raw).usage);
+  const classified = classifyAcpUsageAccounting(usage);
   if (!classified) return undefined;
   const cached = classified.cacheReadTokens + classified.cacheCreationTokens;
   return {
     inputTokens: classified.inputIncludesCache ? Math.max(0, classified.input - cached) : classified.input,
     outputTokens: classified.outputExcludesThought ? classified.output + classified.thoughtTokens : classified.output,
+    ...(tokenCount(usage.cachedReadTokens) === null || tokenCount(usage.cachedWriteTokens) === null
+      ? { cacheUsageUnavailable: true } : {}),
     cacheReadTokens: classified.cacheReadTokens,
     cacheCreationTokens: classified.cacheCreationTokens,
   };

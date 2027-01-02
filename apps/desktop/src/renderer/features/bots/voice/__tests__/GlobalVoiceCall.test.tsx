@@ -1200,3 +1200,56 @@ it('attaches live audio level to full status updates and isolates standalone lev
   expect(getVoiceCallLevel()).toBe(0);
   unsubscribe();
 });
+
+it('publishes the server-confirmed realtime model with call status and updates it on model changes', async () => {
+  start.mockImplementationOnce(async (input: { callId: string }) => {
+    lastStartedCallId = input.callId;
+    return { callId: input.callId, serverModel: 'gpt-realtime-2-2026-09-01' };
+  });
+  render(<MainWindow />);
+  expect(await begin()).toBe(true);
+  const latestStatus = () =>
+    [...publishCallStatus.mock.calls]
+      .reverse()
+      .find(([payload]) => 'status' in payload && payload.status !== null)?.[0];
+  expect(latestStatus()).toMatchObject({
+    status: { state: { serverModel: 'gpt-realtime-2-2026-09-01' } },
+  });
+  await act(async () => {
+    deliverEvent({
+      callId: lastStartedCallId,
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' },
+    });
+  });
+  expect(latestStatus()).toMatchObject({
+    status: { state: { serverModel: 'gpt-realtime-2-2026-10-01' } },
+  });
+});
+
+it('renders the published server model in a secondary window and clears it when the status omits it', async () => {
+  let receive: (update: unknown) => void = () => {};
+  window.electronAPI.voiceConversation.onCallStatus = (callback) => {
+    receive = callback as typeof receive;
+    return () => {};
+  };
+  render(
+    <MemoryRouter>
+      <VoiceCallFloatingSlot />
+      <RemoteVoiceCallSurface />
+    </MemoryRouter>,
+  );
+  await act(async () => {});
+  await act(async () => {
+    receive({
+      status: {
+        ...remoteStatus,
+        state: { ...remoteStatus.state, serverModel: 'gpt-realtime-2-2026-09-01' },
+      },
+    });
+  });
+  expect(screen.getByText('gpt-realtime-2-2026-09-01')).toBeTruthy();
+  await act(async () => {
+    receive({ status: remoteStatus });
+  });
+  expect(screen.queryByText('gpt-realtime-2-2026-09-01')).toBeNull();
+});

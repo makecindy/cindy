@@ -66,6 +66,20 @@ describe('createNavigationLock', () => {
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
   });
 
+  it('held 只查看不登记,也不续期', () => {
+    const clock = createClock();
+    const lock = createNavigationLock({ now: clock.now });
+    expect(lock.held()).toBe(false);
+    expect(lock.shouldAllow('/sessions/a')).toBe(true);
+    clock.advance(TRANSITION_WINDOW_MS - 1);
+    expect(lock.held()).toBe(true);
+    clock.advance(1);
+    expect(lock.held()).toBe(false);
+    expect(lock.shouldAllow('/sessions/b')).toBe(true);
+    lock.reset();
+    expect(lock.held()).toBe(false);
+  });
+
   it('reset 后立即放行', () => {
     const clock = createClock();
     const lock = createNavigationLock({ now: clock.now });
@@ -138,6 +152,20 @@ describe('navigationTargetKey', () => {
 });
 
 describe('useGuardedPush 焦点门(source 契约)', () => {
+  it('only acknowledges accepted navigation after dispatch and ignores rejected duplicate or unfocused taps', () => {
+    forwardNavigationLock.reset();
+    navigation.push.mockClear();
+    const accepted = vi.fn(() => expect(navigation.push).toHaveBeenCalledTimes(1));
+    const push = useGuardedPush();
+    navigation.focused = false;
+    push('/sessions/accepted', accepted);
+    expect(accepted).not.toHaveBeenCalled();
+    navigation.focused = true;
+    push('/sessions/accepted', accepted);
+    push('/sessions/accepted', accepted);
+    expect(accepted).toHaveBeenCalledTimes(1);
+    forwardNavigationLock.reset();
+  });
   it('push 前必须过 isFocused 门:失焦(导航已在路上)的补点一律丢弃', async () => {
     forwardNavigationLock.reset();
     navigation.push.mockClear();

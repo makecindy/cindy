@@ -46,13 +46,14 @@ export interface LiveScreenOpened {
 }
 
 export interface LiveScreenHostDeps {
+  onDispatched?(plugin: string, ghost: InstalledGhost): void;
   plugins(): InstalledGhost[];
   request(
     instanceId: string,
     method: string,
     params: unknown,
     timeoutMs: number,
-    options: { recordActivity: boolean },
+    options: { recordActivity: boolean; onDispatched?: (ghost: InstalledGhost) => void },
   ): Promise<GhostPipeNodeResult>;
   locale(): 'zh-CN' | 'en';
   now?: () => number;
@@ -196,6 +197,7 @@ function providerFingerprint(ghost: InstalledGhost): string {
 }
 
 export class LiveScreenHost {
+  private readonly screenChanges = new Map<string, Map<string, Promise<unknown>>>();
   private readonly openScreens = new Map<string, Set<string>>();
   private readonly inFlightLists = new Map<string, InFlightList>();
   private readonly listBackoffs = new Map<string, ListBackoffState>();
@@ -210,6 +212,7 @@ export class LiveScreenHost {
   }
 
   clearPlugin(plugin: string, options?: { preserveListBackoff?: boolean }): void {
+    this.screenChanges.delete(plugin);
     this.openScreens.delete(plugin);
     const inFlight = this.inFlightLists.get(plugin);
     if (inFlight) {
@@ -228,6 +231,7 @@ export class LiveScreenHost {
   }
 
   clearAll(): void {
+    this.screenChanges.clear();
     this.openScreens.clear();
     for (const inFlight of this.inFlightLists.values()) {
       inFlight.discardResult = true;
@@ -299,7 +303,10 @@ export class LiveScreenHost {
     }
   }
 
-  private listProvider(ghost: InstalledGhost): Promise<RemoteLiveScreen[]> {
+  private listProvider(
+    ghost: InstalledGhost,
+    options?: { bypassBackoff?: boolean },
+  ): Promise<RemoteLiveScreen[]> {
     const plugin = installedGhostStoragePart(ghost);
     const logical = pluginStoragePart(installedGhostLogicalIdentity(ghost));
     const fingerprint = providerFingerprint(ghost);
@@ -309,7 +316,10 @@ export class LiveScreenHost {
     if (backoff) {
       if (backoff.fingerprint !== fingerprint) {
         this.listBackoffs.delete(plugin);
-      } else if (backoff.suspended || (currentNow >= backoff.failedAt && currentNow < backoff.retryAt)) {
+      } else if (
+        !options?.bypassBackoff &&
+        (backoff.suspended || (currentNow >= backoff.failedAt && currentNow < backoff.retryAt))
+      ) {
         return Promise.resolve([]);
       }
     }
@@ -367,7 +377,9 @@ export class LiveScreenHost {
       method,
       { ...params, _locale: this.deps.locale() },
       timeoutMs,
-      { recordActivity },
+      recordActivity && this.deps.onDispatched
+        ? { recordActivity, onDispatched: current => this.deps.onDispatched?.(plugin, current) }
+        : { recordActivity },
     );
     if (pluginStoragePart(installedGhostLogicalIdentity(this.provider(plugin))) !== logical)
       throw new LiveScreenError('DESKTOP_SCREEN_UNAVAILABLE');
@@ -386,34 +398,85 @@ export class LiveScreenHost {
     return result;
   }
 
-  async list(): Promise<RemoteLiveScreen[]> {
+  async list(options?: { bypassBackoffFor?: string }): Promise<RemoteLiveScreen[]> {
     const providers = this.providers();
     const activePlugins = new Set(providers.map((ghost) => installedGhostStoragePart(ghost)));
     for (const plugin of [...this.listBackoffs.keys()]) {
       if (!activePlugins.has(plugin)) this.listBackoffs.delete(plugin);
     }
-    const results = await Promise.all(providers.map((ghost) => this.listProvider(ghost)));
+    const bypassPlugin = options?.bypassBackoffFor;
+    const targets =
+      bypassPlugin !== undefined
+        ? providers.filter((ghost) => installedGhostStoragePart(ghost) === bypassPlugin)
+        : providers;
+    const results = await Promise.all(
+      targets.map((ghost) =>
+        this.listProvider(ghost, {
+          bypassBackoff: bypassPlugin === installedGhostStoragePart(ghost),
+        }),
+      ),
+    );
     return results.flat().slice(0, MAX_SCREENS);
   }
 
-  async open(
+  private async boundedChange<T>(request: Promise<T>, timeoutMs: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new LiveScreenError('DESKTOP_SCREEN_TIMEOUT')), timeoutMs);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([request, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async changeScreen<T>(
+    plugin: string,
+    id: string,
+    change: (current: () => boolean) => Promise<T>,
+  ): Promise<T> {
+    const screens = this.screenChanges.get(plugin) ?? new Map<string, Promise<unknown>>();
+    this.screenChanges.set(plugin, screens);
+    const current = () => this.screenChanges.get(plugin) === screens;
+    const previous = screens.get(id);
+    const run = () => {
+      if (!current()) throw new LiveScreenError('DESKTOP_SCREEN_UNAVAILABLE');
+      return change(current);
+    };
+    const pending = previous ? previous.then(run, run) : run();
+    screens.set(id, pending);
+    try {
+      return await pending;
+    } finally {
+      if (screens.get(id) === pending) screens.delete(id);
+      if (current() && screens.size === 0) this.screenChanges.delete(plugin);
+    }
+  }
+
+  open(
     plugin: string,
     id: string,
     identity?: string,
     options?: { reconnect: boolean },
   ): Promise<LiveScreenOpened> {
-    const interactive = !options?.reconnect;
-    const result = await this.call(
-      plugin, 'liveScreen.open', { id }, OPEN_TIMEOUT_MS, identity, interactive,
-    );
-    const screen = parseLiveScreenDescriptor(result.screen);
-    if (!isLiveScreenFrameUrl(result.url) || !screen)
-      throw new LiveScreenError('DESKTOP_SCREEN_FAILED');
-    if (interactive) this.resetListBackoff(plugin);
-    const active = this.openScreens.get(plugin) ?? new Set<string>();
-    active.add(id);
-    this.openScreens.set(plugin, active);
-    return { url: result.url, screen };
+    return this.changeScreen(plugin, id, async (current) => {
+      const interactive = !options?.reconnect;
+      const result = await this.boundedChange(
+        this.call(plugin, 'liveScreen.open', { id }, OPEN_TIMEOUT_MS, identity, interactive),
+        OPEN_TIMEOUT_MS,
+      );
+      if (!current()) throw new LiveScreenError('DESKTOP_SCREEN_UNAVAILABLE');
+      const screen = parseLiveScreenDescriptor(result.screen);
+      if (!isLiveScreenFrameUrl(result.url) || !screen)
+        throw new LiveScreenError('DESKTOP_SCREEN_FAILED');
+      if (interactive) this.resetListBackoff(plugin);
+      const active = this.openScreens.get(plugin) ?? new Set<string>();
+      active.add(id);
+      this.openScreens.set(plugin, active);
+      return { url: result.url, screen };
+    });
   }
 
   async input(
@@ -437,15 +500,20 @@ export class LiveScreenHost {
     await this.call(plugin, 'liveScreen.control', { id, ...options }, INPUT_TIMEOUT_MS, identity);
   }
 
-  async close(plugin: string, id: string, identity?: string): Promise<void> {
-    try {
-      await this.call(plugin, 'liveScreen.close', { id }, INPUT_TIMEOUT_MS, identity);
-    } finally {
-      const active = this.openScreens.get(plugin);
-      if (active) {
-        active.delete(id);
-        if (active.size === 0) this.openScreens.delete(plugin);
+  close(plugin: string, id: string, identity?: string): Promise<void> {
+    return this.changeScreen(plugin, id, async (current) => {
+      try {
+        await this.boundedChange(
+          this.call(plugin, 'liveScreen.close', { id }, INPUT_TIMEOUT_MS, identity),
+          INPUT_TIMEOUT_MS,
+        );
+      } finally {
+        const active = this.openScreens.get(plugin);
+        if (current() && active) {
+          active.delete(id);
+          if (active.size === 0) this.openScreens.delete(plugin);
+        }
       }
-    }
+    });
   }
 }

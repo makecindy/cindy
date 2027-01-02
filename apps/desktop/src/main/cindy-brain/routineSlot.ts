@@ -90,6 +90,7 @@ export async function handleRoutineRequest(
   ghost: InstalledGhost | undefined,
   payload: unknown,
   isCurrent: () => boolean,
+  onAccepted?: (id: string) => void,
 ): Promise<{
   ok: boolean;
   accepted?: number;
@@ -132,7 +133,12 @@ export async function handleRoutineRequest(
       occurredAt: event.occurredAt,
       ...(event.subject !== undefined ? { subject: event.subject } : {}),
       data: event.data,
+    }, () => {
+      if (!isCurrent()) throw new Error('Routine request retired before persistence');
     });
+    if (accepted > 0 && !duplicate && isCurrent()) {
+      try { onAccepted?.(plugin); } catch { }
+    }
     return { ok: true, accepted, duplicate };
   } catch (error) {
     const publicMessage = error instanceof Error

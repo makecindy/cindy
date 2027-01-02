@@ -21,6 +21,72 @@ const tidyStatus = { type: 'object', properties: {
   cadence, isCustomCadence: flag, running: flag, lastRunAt: nullableNumber, lastOutcome: maybeText,
   lastSummary: text, lastTouchedBots: strings, nextEligibleAt: nullableNumber,
 } } as const;
+const tidyStatusWithRuns = { type: 'object', properties: {
+  ...tidyStatus.properties,
+  recentRuns: { type: 'array', optional: true, maxItems: 20, items: { type: 'object', properties: {
+    trigger: { ...text, enum: ['manual', 'scheduled'] }, startedAt: number, finishedAt: number,
+    outcome: { ...text, enum: ['idle', 'updated', 'error'] },
+    reason: { ...text, optional: true, enum: ['usage-limited', 'timeout', 'not-ready', 'no-model', 'failed'] },
+  } } },
+} } as const;
+const tidyStatusWithChanges = { type: 'object', properties: {
+  ...tidyStatus.properties,
+  undoing: option,
+  recentRuns: { type: 'array', optional: true, maxItems: 20, items: { type: 'object', properties: {
+    id: { ...text, optional: true },
+    trigger: { ...text, enum: ['manual', 'scheduled'] }, startedAt: number, finishedAt: number,
+    outcome: { ...text, enum: ['idle', 'updated', 'error'] },
+    reason: { ...text, optional: true, enum: ['usage-limited', 'timeout', 'not-ready', 'no-model', 'failed'] },
+    changeStatus: { ...text, optional: true, enum: ['recorded', 'unavailable'] },
+    changedFileCount: { ...count, optional: true },
+    undoableFileCount: { ...count, optional: true },
+    undoneAt: { ...number, optional: true },
+  } } },
+} } as const;
+const tidySkipReason = { ...text, enum: [
+  'modified-after-tidy', 'missing-after-tidy', 'exists-after-delete', 'symlink', 'invalid-path',
+  'too-large', 'unrecorded', 'concurrent-activity', 'bot-missing', 'workspace-missing', 'write-failed',
+  'rollback-preserved',
+] } as const;
+const tidySkippedFile = { type: 'object', properties: {
+  botId: text, displayName: text, relativePath: text, reason: tidySkipReason,
+} } as const;
+const tidyUndoRecord = { type: 'object', optional: true, properties: {
+  undoneAt: number, restoredCount: count, skippedCount: count,
+  skippedFiles: { type: 'array', items: tidySkippedFile },
+} } as const;
+const tidyRunChangeDetail = { type: 'object', nullable: true, properties: {
+  runId: text, startedAt: number, finishedAt: number,
+  bots: { type: 'array', items: { type: 'object', properties: {
+    botId: text, displayName: text, concurrentActivity: flag,
+    files: { type: 'array', items: { type: 'object', properties: {
+      relativePath: text,
+      status: { ...text, enum: ['added', 'modified', 'deleted'] },
+      beforeContent: optionalText,
+      afterContent: optionalText,
+      tooLarge: option,
+      unrecorded: option,
+      undoable: flag,
+    } } },
+  } } },
+  undo: tidyUndoRecord,
+} } as const;
+const tidyRunUndoResult = { type: 'object', properties: {
+  runId: text,
+  status: { ...text, enum: ['undone', 'already-undone', 'none-restored', 'not-found', 'not-undoable', 'busy'] },
+  undoneAt: nullableNumber,
+  restoredCount: count,
+  skippedCount: count,
+  skippedFiles: { type: 'array', items: tidySkippedFile },
+  blockedReason: { ...text, optional: true, enum: [
+    'bot-missing', 'workspace-missing', 'concurrent-activity', 'too-large', 'unrecorded', 'tidy-running', 'undo-running',
+  ] },
+} } as const;
+const tidyRunResult = { type: 'object', properties: {
+  outcome: { ...text, enum: ['idle', 'updated', 'skipped', 'error'] },
+  summary: text,
+  touchedBots: strings,
+} } as const;
 
 const policy = { type: 'object', properties: {
   enabled: flag, idleDays: number, deleteMergedBranches: flag, customized: flag,
@@ -77,14 +143,36 @@ const migrationStatus = { type: 'object', properties: {
   canSchedule: { ...flag, literal: false },
 } } as const;
 
+const recycleStatus = { type: 'object', properties: {
+  id: text, generation: text, name: text, path: text,
+  state: { ...text, enum: ['retrying', 'waiting', 'paused', 'kept'] },
+  failures: count,
+  reason: { ...text, enum: [
+    'in-use', 'pi-subagent-reference', 'changed', 'kept', 'integrity', 'storage',
+    'identity', 'conflict', 'submodule', 'missing', 'locked', 'failed', 'pending',
+  ] },
+} } as const;
+const recycleControl = { type: 'object', properties: {
+  id: { ...text, nonBlank: true, maxLength: 64 },
+  generation: { ...text, nonBlank: true, maxLength: 512 },
+  action: { ...text, enum: ['retry', 'keep'] },
+} } as const;
+
 export const WAVE4_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'local-db:bots:workspace-migration:cancel', params: [buddyId], result: migrationStatus },
   { ...read, channel: 'local-db:bots:workspace-migration:status', params: [buddyId], result: migrationStatus },
   { ...read, channel: 'local-db:maintenance:last-result', params: [], result: lastResult },
+  { ...write, channel: 'maker:memory:tidy-run', timeoutMs: 780_000, params: [], result: tidyRunResult },
+  { ...read, channel: 'maker:memory:tidy-run-detail', params: [id], result: tidyRunChangeDetail },
+  { ...write, channel: 'maker:memory:tidy-run-undo', params: [id], result: tidyRunUndoResult },
   { ...write, channel: 'maker:memory:tidy-set-cadence', params: [{ ...cadence, nullable: true }], result: tidyStatus },
   { ...read, channel: 'maker:memory:tidy-status', params: [], result: tidyStatus },
+  { ...read, channel: 'maker:memory:tidy-status:v2', params: [], result: tidyStatusWithRuns },
+  { ...read, channel: 'maker:memory:tidy-status:v3', params: [], result: tidyStatusWithChanges },
   { ...write, channel: 'maker:turn-change-set:apply', params: [id, id, action],
     result: { type: 'object', properties: { action, changed: flag, summary: changeSummary } } },
+  { ...write, channel: 'worktree-recycle:control', params: [recycleControl], result: { type: 'void' } },
+  { ...read, channel: 'worktree-recycle:list', params: [], result: { type: 'array', items: recycleStatus } },
   { ...write, channel: 'worktree:cleanup-idle', params: [cleanup], result: cleaned },
   { ...read, channel: 'worktree:get-auto-cleanup-policy', params: [], result: policy },
   { ...write, channel: 'worktree:set-auto-cleanup-policy', params: [policyPatch], result: policy },

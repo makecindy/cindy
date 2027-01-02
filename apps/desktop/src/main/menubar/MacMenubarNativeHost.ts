@@ -14,6 +14,7 @@ import {
   type MenubarView,
 } from '../../shared/menubarQuota.js';
 import { createLogger } from '../logger.js';
+import { encodeNativeJsonLine } from '../utils/nativeJson.js';
 import { CURRENT_APP_ID } from '../../shared/brandRegion.js';
 
 const log = createLogger('menubar:native');
@@ -46,7 +47,6 @@ export class MacMenubarNativeHost {
   private child: NativeProcess | null = null;
   private starting: Promise<boolean> | null = null;
   private ready = false;
-  private stdoutBuffer = '';
   private pendingView: MenubarView | null = null;
   private pendingOpen = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -115,14 +115,13 @@ export class MacMenubarNativeHost {
     this.restartAttempts = 0;
     this.pendingView = null;
     this.pendingOpen = false;
-    this.stdoutBuffer = '';
     const child = this.child;
     this.child = null;
     this.ready = false;
     this.starting = null;
     if (!child || child.killed) return;
     try {
-      child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
+      child.stdin.write(encodeNativeJsonLine({ type: 'shutdown' }));
     } catch {
     }
     child.kill();
@@ -131,7 +130,7 @@ export class MacMenubarNativeHost {
   private write(payload: Record<string, unknown>): void {
     if (!this.child) return;
     try {
-      this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(payload));
     } catch (error) {
       log.warn('failed to write to menu bar helper', { type: payload.type, error: errorMessage(error) });
     }
@@ -174,7 +173,7 @@ export class MacMenubarNativeHost {
       }
       this.child = child;
       this.ready = false;
-      this.stdoutBuffer = '';
+      let stdoutBuffer = '';
 
       let startTimer: ReturnType<typeof setTimeout> | null = null;
       const settle = (ok: boolean): void => {
@@ -203,13 +202,14 @@ export class MacMenubarNativeHost {
 
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk: string) => {
-        this.stdoutBuffer += chunk;
-        let newlineIndex = this.stdoutBuffer.indexOf('\n');
-        while (newlineIndex >= 0) {
-          const line = this.stdoutBuffer.slice(0, newlineIndex).trim();
-          this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
+        if (this.child !== child) return;
+        stdoutBuffer += chunk;
+        let newlineIndex = stdoutBuffer.indexOf('\n');
+        while (newlineIndex >= 0 && this.child === child) {
+          const line = stdoutBuffer.slice(0, newlineIndex).trim();
+          stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
           if (line) this.handleLine(line, child, settle);
-          newlineIndex = this.stdoutBuffer.indexOf('\n');
+          newlineIndex = stdoutBuffer.indexOf('\n');
         }
       });
 

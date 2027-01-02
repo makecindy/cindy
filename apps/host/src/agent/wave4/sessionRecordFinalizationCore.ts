@@ -34,8 +34,49 @@ export interface SessionRecordFinalizationGeneration {
   readonly originalLease: SessionRecordFinalizationWriteLease;
 }
 
+type SharedTaskDeletion = Pick<Awaited<ReturnType<typeof startHostSharedTasks>>, 'withSessionDeletion'>;
+
+const OPEN_SHARED_TASK_SQL = `SELECT 1 AS open FROM shared_task_events AS source
+  WHERE source.session_id = ? AND NOT EXISTS (
+    SELECT 1 FROM shared_task_events AS closed WHERE closed.shared_task_id = source.shared_task_id AND closed.terminal = 1
+  ) LIMIT 1`;
+
+export function createSessionSharedClosure(
+  database: SessionRecordFinalizationGeneration['database'],
+  live: () => SharedTaskDeletion | null | undefined,
+): SharedTaskDeletion & { assertClosable(id: string, check: () => void): Promise<void> } {
+  async function assertNoOpenShare(id: string, check: () => void) {
+    check();
+    let rows: readonly unknown[];
+    try {
+      rows = await database.client.query<{ open: number }>(OPEN_SHARED_TASK_SQL, [id]);
+    } catch {
+      throwIpcError('PRECONDITION_FAILED', 'Shared task state unavailable');
+    }
+    check();
+    if (rows.length > 0) throwIpcError('PRECONDITION_FAILED', 'Shared task service unavailable for this task');
+  }
+  return Object.freeze({
+    async assertClosable(id: string, check: () => void) {
+      if (live()) return;
+      await assertNoOpenShare(id, check);
+    },
+    async withSessionDeletion<T>(
+      caller: Parameters<SharedTaskDeletion['withSessionDeletion']>[0],
+      id: string,
+      remove: (check: () => void) => Promise<T>,
+    ): Promise<T> {
+      const writer = live();
+      if (writer) return writer.withSessionDeletion(caller, id, remove);
+      const check = () => caller.assertCurrent();
+      await assertNoOpenShare(id, check);
+      return remove(check);
+    },
+  });
+}
+
 export interface SessionRecordFinalizationCentralPorts {
-  readonly sharedTasks: Pick<Awaited<ReturnType<typeof startHostSharedTasks>>, 'withSessionDeletion'>;
+  readonly sharedTasks: SharedTaskDeletion;
   readonly worktrees: Pick<ReturnType<typeof createHostWorktreeLifecycle>, 'captureRecordRecycle'>;
   readonly orca: Pick<ReturnType<typeof createHostOrca>, 'endTeam'>;
   readonly acknowledgeSessionRead: (id: string, intent: 'explicit') => Promise<unknown> | void;
@@ -53,7 +94,6 @@ export type SessionRecordFinalizationMissingCapability =
   | 'disposeSession'
   | 'pinned'
   | 'markManuallyRenamed'
-  | 'withSessionDeletion'
   | 'worktrees.captureRecordRecycle'
   | 'orca.endTeam'
   | 'acknowledgeSessionRead'
@@ -78,6 +118,30 @@ export type SessionRecordFinalizationServices = Pick<
   ) => Partial<SessionRecordFinalizationCentralPorts> | null | undefined;
   readonly recordFinalizationFactory?: typeof createRecordFinalization;
 };
+
+export type SessionRecordFinalizationPortsResolver = (
+  generation: SessionRecordFinalizationGeneration,
+) => Partial<SessionRecordFinalizationCentralPorts> | null | undefined;
+
+const generations = new WeakMap<SessionRecordFinalizationGeneration['database'], SessionRecordFinalizationPortsResolver>();
+
+export function publishSessionRecordFinalizationPorts(
+  database: SessionRecordFinalizationGeneration['database'],
+  resolve: SessionRecordFinalizationPortsResolver,
+): () => void {
+  generations.set(database, resolve);
+  return () => {
+    if (generations.get(database) === resolve) generations.delete(database);
+  };
+}
+
+export function resolveSessionRecordFinalizationPorts(generation: SessionRecordFinalizationGeneration) {
+  return generations.get(generation.database)?.(generation) ?? null;
+}
+
+function resolverOf(ports: SessionRecordFinalizationServices): SessionRecordFinalizationPortsResolver {
+  return ports.resolveFinalizationPorts ?? resolveSessionRecordFinalizationPorts;
+}
 
 export interface SessionRecordFinalizationReadiness {
   readonly ready: boolean;
@@ -111,12 +175,9 @@ export function inspectSessionRecordFinalizationReadiness(
   if (typeof ports.hostTaskSummary?.pinned !== 'function') missing.push('pinned');
   if (typeof ports.hostAutoTitle?.markManuallyRenamed !== 'function') missing.push('markManuallyRenamed');
 
-  const resolved = generation && typeof ports.resolveFinalizationPorts === 'function'
-    ? ports.resolveFinalizationPorts(generation)
-    : undefined;
+  const resolved = generation ? resolverOf(ports)(generation) : undefined;
   const busyForArchive = resolved?.busyForArchive ?? ports.hostSessionStop?.busy?.forArchive;
   if (typeof busyForArchive !== 'function') missing.push('busy.forArchive');
-  if (typeof resolved?.sharedTasks?.withSessionDeletion !== 'function') missing.push('withSessionDeletion');
   if (typeof resolved?.worktrees?.captureRecordRecycle !== 'function') missing.push('worktrees.captureRecordRecycle');
   if (typeof resolved?.orca?.endTeam !== 'function') missing.push('orca.endTeam');
   if (typeof resolved?.acknowledgeSessionRead !== 'function') missing.push('acknowledgeSessionRead');
@@ -137,10 +198,7 @@ export function createSessionRecordFinalizationExecutor(ports: SessionRecordFina
     if (request.caller !== 'local' || !request.callerDocument || !request.registerReplyCheck || !request.assertCallerAuthorized) {
       throwIpcError('PERMISSION_DENIED', 'Native document required');
     }
-    if (typeof ports.resolveFinalizationPorts !== 'function') {
-      const readiness = inspectSessionRecordFinalizationReadiness(ports);
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Missing session record finalization capabilities: ' + readiness.missing.join(', '));
-    }
+    const resolve = resolverOf(ports);
     const authority = ports.taskWriteAdmission;
     const initialOwner = authority.readOwnerStamp();
     const initialLease = readLease(ports);
@@ -164,7 +222,7 @@ export function createSessionRecordFinalizationExecutor(ports: SessionRecordFina
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Missing session record finalization capabilities: ' + readiness.missing.join(', '));
     }
 
-    const central = ports.resolveFinalizationPorts(generation);
+    const central = resolve(generation);
     const hub = ports.eventHub;
     const busyForArchive = central?.busyForArchive ?? ports.hostSessionStop?.busy?.forArchive;
     const drainHistories = ports.inputQueue?.drainHistories;
@@ -172,20 +230,19 @@ export function createSessionRecordFinalizationExecutor(ports: SessionRecordFina
     const disposeSession = ports.inputQueue?.disposeSession;
     const pinned = ports.hostTaskSummary?.pinned;
     const markManuallyRenamed = ports.hostAutoTitle?.markManuallyRenamed;
-    const sharedTasks = central?.sharedTasks;
+    const sharedTasks = createSessionSharedClosure(initialDatabase, () => resolve(generation)?.sharedTasks);
     const worktrees = central?.worktrees;
     const orca = central?.orca;
     const acknowledgeSessionRead = central?.acknowledgeSessionRead;
     const clearSessionIntent = central?.clearSessionIntent;
     if (!hub || !busyForArchive || !drainHistories || !closeRuntime || !disposeSession || !pinned || !markManuallyRenamed ||
-        !sharedTasks || !worktrees || !orca || !acknowledgeSessionRead || !clearSessionIntent) {
+        !worktrees || !orca || !acknowledgeSessionRead || !clearSessionIntent) {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Session record finalization ports unavailable');
     }
 
     const isSharedCurrent = () => {
-      const latest = ports.resolveFinalizationPorts?.(generation);
-      return latest?.sharedTasks === sharedTasks
-        && latest?.worktrees === worktrees
+      const latest = resolve(generation);
+      return latest?.worktrees === worktrees
         && latest?.orca === orca
         && getCurrentDbClientSnapshot() === initialDatabase;
     };

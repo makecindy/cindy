@@ -276,7 +276,7 @@ function countRealMessages(messages: readonly RemoteMessage[]): number {
   return count;
 }
 
-function isHostMessageRow(message: RemoteMessage): boolean {
+export function isHostMessageRow(message: RemoteMessage): boolean {
   if (!message.id || message.id.startsWith('mobile-system-')) return false;
   return !message.id.startsWith('mobile-stream-')
     && !message.clientId.startsWith('mobile-stream-');
@@ -409,8 +409,68 @@ export async function collectCompleteIncrementalMessages(
   return null;
 }
 
+const UTC_MILLISECOND_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+function isUtcMillisecondTimestamp(value: unknown): boolean {
+  return typeof value === 'string' && value.length === 24 && UTC_MILLISECOND_TIMESTAMP.test(value);
+}
+
+export function compareCreatedAt(a: string, b: string): number {
+  if (a === b) return 0;
+  if (isUtcMillisecondTimestamp(a) && isUtcMillisecondTimestamp(b)) return a < b ? -1 : 1;
+  return a.localeCompare(b);
+}
+
+function hasFiniteRowid(message: RemoteMessage): message is RemoteMessage & { rowid: number } {
+  return typeof message.rowid === 'number' && Number.isFinite(message.rowid);
+}
+
+export function messagesAreOrdered(list: readonly RemoteMessage[]): boolean {
+  let previousTime = '';
+  let sameTimeRowid: number | undefined;
+  for (let index = 0; index < list.length; index += 1) {
+    const row = list[index]!;
+    if (!isUtcMillisecondTimestamp(row.createdAt) || row.createdAt < previousTime) return false;
+    if (row.createdAt !== previousTime) sameTimeRowid = undefined;
+    previousTime = row.createdAt;
+    if (!hasFiniteRowid(row)) continue;
+    if (sameTimeRowid !== undefined && row.rowid < sameTimeRowid) return false;
+    sameTimeRowid = row.rowid;
+  }
+  return true;
+}
+
+export function orderMessages(list: readonly RemoteMessage[]): RemoteMessage[] {
+  const copy = [...list];
+  return messagesAreOrdered(copy) ? copy : copy.sort(compareMessageOrder);
+}
+
+export function messageFitsOrderedList(
+  orderedList: readonly RemoteMessage[],
+  index: number,
+  message: RemoteMessage,
+): boolean {
+  if (!isUtcMillisecondTimestamp(message.createdAt)) return false;
+  for (let before = index - 1; before >= 0; before -= 1) {
+    const order = compareMessageOrder(orderedList[before]!, message);
+    if (order > 0) return false;
+    if (order < 0) break;
+  }
+  for (let after = index + 1; after < orderedList.length; after += 1) {
+    const order = compareMessageOrder(message, orderedList[after]!);
+    if (order > 0) return false;
+    if (order < 0) break;
+  }
+  return true;
+}
+
+export function tailOrderKeepsListOrdered(tailOrder: number, message: RemoteMessage): boolean {
+  return isUtcMillisecondTimestamp(message.createdAt)
+    && (tailOrder < 0 || (tailOrder === 0 && !hasFiniteRowid(message)));
+}
+
 export function compareMessageOrder(a: RemoteMessage, b: RemoteMessage): number {
-  const byTime = a.createdAt.localeCompare(b.createdAt);
+  const byTime = compareCreatedAt(a.createdAt, b.createdAt);
   if (byTime !== 0) return byTime;
   if (
     typeof a.rowid === 'number'

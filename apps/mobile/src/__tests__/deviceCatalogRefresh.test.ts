@@ -333,3 +333,52 @@ describe('catalog invalidation under a slow device link', () => {
     }
   });
 });
+
+it('lets an invalidated provider read proceed once and shares its replacement during a push burst', async () => {
+  const caps = await import('@/session/agentCapabilitiesCache');
+  const { createDeviceCatalogRefresh } = await import('@/device-link/deviceCatalogRefresh');
+  const jobs = [deferred<unknown>(), deferred<unknown>(), deferred<unknown>()];
+  let count = 0;
+  const request = () => caps.fetchAgentCapabilities('mobile', 'codex', () => jobs[count++]!.promise);
+  const refresh = createDeviceCatalogRefresh({
+    readProviders: async () => catalog('next'), readCapabilities: async () => null, connectionEpoch: () => 1,
+  });
+  try {
+    const old = request();
+    await vi.advanceTimersByTimeAsync(1);
+    refresh.notify('mobile', 'catalog', 'provider-push');
+    const fresh = request();
+    const shared = request();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(count).toBe(2);
+    refresh.notify('mobile', 'catalog', 'provider-push');
+    const latest = request();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(count).toBe(2);
+    jobs[1]!.resolve('new');
+    await expect(Promise.all([fresh, shared])).resolves.toEqual(['new', 'new']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(count).toBe(3);
+    jobs[2]!.resolve('latest');
+    await expect(latest).resolves.toBe('latest');
+    jobs[0]!.resolve('old');
+    await old;
+  } finally {
+    refresh.dispose();
+  }
+});
+
+it('keeps local-only capability invalidation serialized while the link could share the old call', async () => {
+  const caps = await import('@/session/agentCapabilitiesCache');
+  const pending = deferred<unknown>();
+  const old = caps.fetchAgentCapabilities('local', 'pi', () => pending.promise);
+  await flush();
+  caps.markAgentCapabilitiesStaleForDevice('local');
+  const read = vi.fn(async () => 'new');
+  const latest = caps.fetchAgentCapabilities('local', 'pi', read);
+  await flush();
+  expect(read).not.toHaveBeenCalled();
+  pending.resolve('old');
+  await old;
+  await expect(latest).resolves.toBe('new');
+});

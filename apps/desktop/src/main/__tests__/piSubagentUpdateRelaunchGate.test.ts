@@ -82,13 +82,13 @@ describe('PI Subagent reclaim before an update relaunch', () => {
     expect(macScript).toContain('exitKillAfterSeconds');
     const relaunch = source.slice(source.indexOf('async function executeRelaunch('));
     const gate = relaunch.indexOf('const subagentGate = await reclaimSubagentRunnersForRelaunch(');
-    const attempts = relaunch.indexOf('incrementApplyAttempts();');
+    const attempts = relaunch.indexOf('const applyAttempts = incrementApplyAttempts();');
     const windows = relaunch.indexOf('executeUpdateWindows(readyFilePath, theme);');
-    const mac = relaunch.indexOf('executeUpdateMacOS(readyFilePath);');
+    const mac = relaunch.indexOf('executeUpdateMacOS(readyFilePath, applyAttempts);');
     expect(gate).toBeGreaterThan(-1);
     expect(attempts).toBeGreaterThan(gate);
     expect(windows).toBeGreaterThan(gate);
-    expect(mac).toBeGreaterThan(gate);
+    expect(mac).toBeGreaterThan(attempts);
   });
 
   it('cancels the relaunch instead of exiting when the reclaim is unconfirmed', () => {

@@ -22,9 +22,12 @@ import {
   UI_ACTION_TRIGGER_PREFIX,
 } from '../../shared/interruptedTurn';
 import {
+  findLatestEditableQueuedMessage,
   getPendingQueueRowPresentation,
   resolvePendingQueueEditSubmission,
+  resolvePendingQueueRowAvailability,
 } from '@/components/new-chat/pendingQueueRowPresentation';
+import { EXECUTION_PAUSE_LOCK_ID } from '@cindy/maker-shared/queue';
 import type { QueuedMessage } from '@/lib/makerChatStore';
 
 function queuedMessage(patch: Partial<QueuedMessage> = {}): QueuedMessage {
@@ -190,6 +193,56 @@ describe('PendingQueueBubble after a plugin edit', () => {
     expect(rendered.container.querySelector('[data-pending-queue-message="client-1"]')).toBe(bubble);
     if (withAttachment) expect(rendered.getByText(file.name, { exact: true })).toBeTruthy();
   });
+
+  it('unwraps queued ghostAgent plugin envelopes in PendingQueueBubble without leaking metadata JSON', async () => {
+    const visibleText = 'Approve plan and proceed';
+    const persistedContent = JSON.stringify({
+      text: visibleText,
+      ghostAgent: {
+        schemaVersion: 1,
+        ghostId: 'example-plugin',
+        ghostVersion: '1.0.0',
+        mode: 'continue',
+        trigger: 'user-action',
+        promptTemplate: '{{user_message}}',
+        userMessage: visibleText,
+        eventJson: '{"action":"approve"}',
+      },
+    });
+    const entry = queuedMessage({
+      text: visibleText,
+      persistedContent,
+      chatMessage: { ...queuedMessage().chatMessage, content: persistedContent },
+      sourcePlugin: { pluginId: 'example-plugin', name: 'Example Plugin' },
+    });
+    expect(getPendingQueueRowPresentation(entry)).toMatchObject({
+      isPlugin: true,
+      displayText: visibleText,
+      rangedSourceText: null,
+    });
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry,
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      onEdit: () => {},
+      onSteer: async () => false,
+      onRemove: () => {},
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(rendered.getByText(visibleText, { exact: true })).toBeTruthy();
+    expect(rendered.getByText('Example Plugin', { exact: true })).toBeTruthy();
+    expect(rendered.container.textContent).not.toContain('ghostAgent');
+    expect(rendered.container.textContent).not.toContain('eventJson');
+  });
 });
 
 it('keeps an unsent input and delete visible when only retry is blocked for this route', async () => {
@@ -214,16 +267,51 @@ it('keeps an unsent input and delete visible when only retry is blocked for this
   await act(async () => { view.rerender(createElement(PendingQueueBubble, props)); });
   fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
   expect(onRetryDelivery).toHaveBeenCalledWith('client-1');
+
+  const entry = queuedMessage({ isPendingEnqueue: true, remoteDelivery: { state: 'unconfirmed' } });
+  view.rerender(createElement(PendingQueueBubble, { ...props, entry, retainedUnsent: false }));
+  fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
+  expect(onRetryDelivery).toHaveBeenCalledTimes(2);
+  expect(onRetryDelivery).toHaveBeenLastCalledWith(entry.clientId);
+});
+
+it('shows a missing working directory only on the blocked message and keeps its edit action', async () => {
+  const entry = queuedMessage();
+  const props = {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry, index: 1, count: 2, editingClientId: null, steeringClientIds: [], editLocks: [], interactionLocks: [],
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+  };
+  const row = (missingWorkdirClientId?: string) => createElement(PendingQueueBubble, { ...props, missingWorkdirClientId });
+  const view = render(row('another-message'), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  const queued = i18n.t('newChat.pendingQueue.queued');
+  const blocked = i18n.t('newChat.pendingQueue.workdirMissing');
+  expect(view.getByRole('button', { name: queued })).toBeTruthy();
+  view.rerender(row(entry.clientId));
+  expect(view.getByText(entry.text)).toBeTruthy();
+  expect(view.queryByRole('button', { name: queued })).toBeNull();
+  const trigger = view.getByRole('button', { name: blocked });
+  await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+  const edit = view.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
+  await act(async () => { fireEvent.click(edit); });
+  expect(props.onEdit).toHaveBeenCalledWith(entry);
+  view.rerender(row());
+  expect(view.queryByRole('button', { name: blocked })).toBeNull();
+  expect(view.getByRole('button', { name: queued })).toBeTruthy();
 });
 
 describe('PendingQueueBubble merge actions', () => {
   it.each([
     ['text paste', 0], ['paste text', 1], ['paste paste', 0], ['text paste text', 1],
     ['paste text text', 2], ['text paste text text text', 3], ['text text text', 3], ['text locked text', 1],
+    ['text reply', 0], ['text reply text', 1], ['reply text text', 2],
   ] as const)('limits the menu to the compatible suffix of %s', async (pattern, expected) => {
     const locked = new Set<string>();
     const queue = pattern.split(' ').map((kind, index) => {
-      const row = queuedMessage({ clientId: String(index) });
+      const row = queuedMessage({ clientId: kind === 'reply' ? 'question-reply:q:1' : String(index) });
       row.chatMessage.clientId = row.clientId;
       if (kind === 'locked') locked.add(row.clientId);
       if (kind === 'paste') row.chatMessage.pastedTextRanges = [{ start: 0, end: 6, display: 'paste' }];
@@ -343,6 +431,39 @@ describe('PendingQueueBubble steer action', () => {
 
     await act(async () => { fireEvent.click(cancelItem); });
     expect(onRemove).toHaveBeenCalledWith('continue-1');
+  });
+
+  it('labels a missing-workdir queue head clearly while keeping edit and cancel actions available', async () => {
+    const onRemove = vi.fn();
+    const onEdit = vi.fn();
+    const entry = queuedMessage({ clientId: 'blocked-1', text: 'resend after worktree fix' });
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry,
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      missingWorkdirClientId: 'blocked-1',
+      onEdit,
+      onRemove,
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(rendered.queryByText(i18n.t('newChat.pendingQueue.queued'))).toBeNull();
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.workdirMissing') }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+    const editItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
+    expect(editItem).toBeTruthy();
+    const cancelItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.cancelSend') });
+    await act(async () => { fireEvent.click(cancelItem); });
+    expect(onRemove).toHaveBeenCalledWith('blocked-1');
   });
 });
 
@@ -722,5 +843,144 @@ describe('PendingQueuePanel hidden remote-exec wakeups', () => {
     const firstHandle = container.querySelector('.pending-queue-drag-handle') as HTMLButtonElement;
     fireEvent.keyDown(firstHandle, { key: 'ArrowDown' });
     expect(onReorder).toHaveBeenCalledWith('u1', 3);
+  });
+});
+
+describe('findLatestEditableQueuedMessage and PendingQueueBubble edit shortcut', () => {
+  it('picks the latest editable visible message and skips non-editable trailing entries', () => {
+    const editableOld = queuedMessage({ clientId: 'user-1', text: 'first' });
+    const editableLatest = queuedMessage({ clientId: 'user-2', text: 'second' });
+    const otherTask = queuedMessage({
+      clientId: 'session-3',
+      text: 'from task',
+      origin: { kind: 'session', senderSessionId: 'other', senderSessionTitle: 'Other', displayText: 'from task' },
+    });
+    const scheduled = queuedMessage({
+      clientId: 'sched-4',
+      text: 'scheduled',
+      origin: { kind: 'scheduler', scheduleId: 's1', scheduleName: 'Daily' },
+    });
+    const pluginMsg = queuedMessage({
+      clientId: 'plugin-5',
+      text: 'from plugin',
+      sourcePlugin: { pluginId: 'ext-1', name: 'Ext' },
+    });
+    const orcaMsg = queuedMessage({
+      clientId: 'orca-6',
+      text: 'orca',
+      origin: { kind: 'orca', senderLabel: 'Worker' },
+    });
+    const synthetic = queuedMessage({
+      clientId: 'sys-7',
+      text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+    });
+    const hidden = queuedMessage({
+      clientId: 'remote-exec-bg:mid-8',
+      text: `${UI_ACTION_TRIGGER_PREFIX}wakeup`,
+    });
+    const pendingEnqueue = queuedMessage({
+      clientId: 'pending-9',
+      text: 'sending',
+      isPendingEnqueue: true,
+    });
+    const remoteOutbox = queuedMessage({
+      clientId: 'remote-10',
+      text: 'waiting remote',
+      remoteDelivery: { state: 'waiting' },
+    });
+    const steering = queuedMessage({ clientId: 'steer-11', text: 'steering' });
+    const editLocked = queuedMessage({ clientId: 'locked-12', text: 'locked' });
+
+    const queue = [
+      editableOld,
+      editableLatest,
+      otherTask,
+      scheduled,
+      pluginMsg,
+      orcaMsg,
+      synthetic,
+      hidden,
+      pendingEnqueue,
+      remoteOutbox,
+      steering,
+      editLocked,
+    ];
+
+    const picked = findLatestEditableQueuedMessage(queue, {
+      steeringClientIds: ['steer-11'],
+      editLocks: ['locked-12'],
+      interactionLocks: [EXECUTION_PAUSE_LOCK_ID],
+    });
+    expect(picked?.clientId).toBe('user-2');
+
+    expect(
+      findLatestEditableQueuedMessage(queue, {
+        steeringClientIds: ['steer-11'],
+        editLocks: ['locked-12'],
+        interactionLocks: ['pending-queue-panel'],
+      }),
+    ).toBeNull();
+
+    expect(
+      findLatestEditableQueuedMessage(queue, {
+        steeringClientIds: [],
+        editLocks: [],
+        interactionLocks: [],
+        readOnly: true,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolvePendingQueueRowAvailability({
+        entry: remoteOutbox,
+        index: 0,
+        count: 1,
+        steeringClientIds: [],
+        editLocks: [],
+        interactionLocks: [],
+      }).canEdit,
+    ).toBe(false);
+  });
+
+  it('shows the Up Arrow shortcut hint on the Edit menu item without changing its accessible name', () => {
+    const entry = queuedMessage({
+      clientId: 'shortcut-1',
+      text: 'latest editable',
+      chatMessage: { ...queuedMessage().chatMessage, clientId: 'shortcut-1', content: 'latest editable' },
+    });
+    const rendered = render(
+      createElement(
+        MemoryRouter,
+        null,
+        createElement(
+          Tooltip.Provider,
+          null,
+          createElement(
+            ConfirmDialogProvider,
+            null,
+            createElement(PendingQueueBubble, {
+              pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+              entry,
+              index: 0,
+              count: 1,
+              editingClientId: null,
+              steeringClientIds: [],
+              editLocks: [],
+              interactionLocks: [],
+              editShortcut: '↑',
+              onEdit: vi.fn(),
+              onMove: vi.fn(),
+              onRemove: vi.fn(),
+            }),
+          ),
+        ),
+      ),
+    );
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+    const editItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
+    expect(editItem.getAttribute('aria-keyshortcuts')).toBe('ArrowUp');
+    expect(editItem.textContent).toContain('↑');
   });
 });

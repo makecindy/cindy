@@ -35,6 +35,7 @@ export type MacSpeechTranscriptEvent = {
   settled: string;
   pending: string;
   text: string;
+  submissionText?: string;
   isFinal: boolean;
 };
 
@@ -75,6 +76,7 @@ type HelperMessage = {
   settled?: unknown;
   pending?: unknown;
   text?: unknown;
+  submissionText?: unknown;
   isFinal?: unknown;
   reason?: unknown;
 };
@@ -216,6 +218,7 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
   private readonly pendingRpcs = new Map<string, PendingRpc>();
   private readonly sessions = new Map<string, MacSpeechSessionCallbacks>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private shutdownCount = 0;
 
   constructor(private readonly binaryProvider: () => Promise<string | null>) {}
 
@@ -320,6 +323,7 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
   }
 
   shutdown(): void {
+    this.shutdownCount += 1;
     this.clearIdleTimer();
     const child = this.child;
     this.child = null;
@@ -346,13 +350,17 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
 
   private async ensureProcess(): Promise<HelperProcess> {
     this.clearIdleTimer();
-    if (this.child && !this.child.killed && this.readyPromise) {
+    if (this.readyPromise && !this.child?.killed) {
       return this.readyPromise;
     }
+    const shutdownCount = this.shutdownCount;
     const launch = (async (): Promise<HelperProcess> => {
       const binaryPath = await this.binaryProvider();
       if (!binaryPath) {
         throw new Error('macOS speech recognition helper binary is unavailable.');
+      }
+      if (shutdownCount !== this.shutdownCount) {
+        throw new Error('macOS speech helper shut down');
       }
       return await new Promise<HelperProcess>((resolve, reject) => {
         let settled = false;
@@ -365,6 +373,9 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
         const readyTimer = setTimeout(() => {
           if (settled) return;
           settled = true;
+          if (this.child === child) {
+            this.child = null;
+          }
           try {
             child.kill();
           } catch {
@@ -453,6 +464,7 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
         settled: typeof payload.settled === 'string' ? payload.settled : '',
         pending: typeof payload.pending === 'string' ? payload.pending : '',
         text: typeof payload.text === 'string' ? payload.text : '',
+        submissionText: typeof payload.submissionText === 'string' ? payload.submissionText : undefined,
         isFinal: payload.isFinal === true,
       });
       return;
@@ -595,7 +607,13 @@ export function warmMacOnDeviceSpeechAssets(locale: string): void {
   assetWarmupRequested.add(normalized);
   void checkMacOnDeviceSpeechAvailability(normalized)
     .then((status) => {
-      if (status !== 'needsDownload') return;
+      if (status !== 'needsDownload') {
+        const cached = availabilityCache.get(normalized);
+        if (cached !== 'ready' && cached !== 'unsupported') {
+          assetWarmupRequested.delete(normalized);
+        }
+        return;
+      }
       return transport.prepareAssets(normalized).then((installed) => {
         if (installed) {
           availabilityCache.set(normalized, 'ready');
@@ -697,6 +715,7 @@ export class MacOnDeviceAsrProvider implements AsrProvider {
           this.emit({
             type: event.isFinal ? 'stable' : 'partial',
             text,
+            ...(!event.isFinal && event.submissionText !== undefined ? { submissionText: event.submissionText } : {}),
             at: Date.now(),
           });
         },

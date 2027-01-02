@@ -10,6 +10,7 @@ import { throwIpcError, requireObject, requireString } from '../utils/ipcValidat
 import type { SshHostAgentProxyPref } from '../../shared/agentProxyConfig.js';
 import { normalizeAgentProxyInput } from './sshHostPrefsCore.js';
 import { remoteConnectionFieldsChanged } from './remoteSshReloadCore.js';
+import { withSshDirectoryWriterLock } from './sshDirectoryWriterLockCore.js';
 
 export function captureSshConfigAdmission(current: () => void, host: () => RemoteHost | undefined) {
   current();
@@ -141,6 +142,15 @@ const deviceHostsRequestSchema = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('read') }),
   z.strictObject({ operation: z.literal('restore'), deviceId: z.string().min(1).max(128) }),
 ]);
+
+export function handleLockedSshDeviceHostsRequest(
+  controller: Pick<SshAccessController, 'readState' | 'restoreHost'> | null,
+  raw: unknown,
+  check?: () => void,
+  lock?: Parameters<typeof withSshDirectoryWriterLock>[1],
+): Promise<SshDeviceHostView[]> {
+  return withSshDirectoryWriterLock(() => handleSshDeviceHostsRequest(controller, raw, check), lock);
+}
 
 export async function handleSshDeviceHostsRequest(
   controller: Pick<SshAccessController, 'readState' | 'restoreHost'> | null,

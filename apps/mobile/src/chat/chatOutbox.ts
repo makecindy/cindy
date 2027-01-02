@@ -1,4 +1,4 @@
-import type { BotGroupMessageView, BotGroupQuoteView } from '@cindy/maker-shared/botGroupChat';
+import { botGroupThreadShareOperationId, groupPluginMessage, resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import {
   persistDurableUploadResult,
   type DurableOutboxRecord,
@@ -9,6 +9,7 @@ import {
 import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
 import { durableOutboxUploadUri, removeOutboxFiles } from '@/session/durableOutboxFiles';
 import { cancelAdoptedInFlightUploads, claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from '@/session/inFlightUploadAdoption';
+import { rememberLocalMessageIdentity } from '@/session/localSendMotion';
 import { buildOutboxItem, outboxItemAttachments, type MobileOutboxItem } from '@/session/sessionOutbox';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -21,6 +22,24 @@ const MAX_CONCURRENT_SEND_ROOMS = 4;
 const MAX_CONCURRENT_CHAT_UPLOADS = 3;
 const RETRY_BACKOFF_MS = [500, 1_000, 2_000, 5_000];
 const ACCOUNT_COOLDOWN = Symbol('CHAT_ACCOUNT_COOLDOWN');
+const RECEIPT_ALREADY_HELD = Symbol('CHAT_RECEIPT_ALREADY_HELD');
+const DELIVERY_PAUSED = Symbol('CHAT_DELIVERY_PAUSED');
+
+const pendingProjections = new WeakMap<MobileOutboxItem, Promise<void>>();
+
+function isConfirmingRow(row: DurableOutboxRecord) {
+  return !!row.chat?.messageId && row.chat.shareToMain?.state !== 'pending';
+}
+
+export function isChatSendCandidate(row: DurableOutboxRecord) {
+  return !!row.chat && !isConfirmingRow(row) && !(row.chat.messageId && row.suspended)
+    && !(row.state === 'failed' && !row.suspended && row.enqueueStarted === false && !row.chat.messageId
+      && row.chat.attachmentRejected === true);
+}
+
+export function pendingChatProjection(row: DurableOutboxRecord) {
+  return pendingProjections.get(row.item);
+}
 
 export async function enqueueChatMessage(
   store: DurableOutboxStore,
@@ -31,6 +50,7 @@ export async function enqueueChatMessage(
   quote?: BotGroupQuoteView,
   afterServerSequence?: string,
   retained?: { uploads: DurableUpload[]; item: MobileOutboxItem; beforePublish?: (record: DurableOutboxRecord) => void },
+  slowmodeScope?: BotGroupSlowmodeScope,
 ): Promise<DurableOutboxRecord> {
   if (!accountId || store.getAccountId() !== accountId) throw new Error('OUTBOX_OWNER_CHANGED');
   const record: DurableOutboxRecord = {
@@ -46,6 +66,7 @@ export async function enqueueChatMessage(
       input,
       after,
       afterServerSequence,
+      ...(slowmodeScope ? { slowmodeScope } : {}),
       ...(input.alsoSendToMain && input.threadRootId ? { shareToMain: { state: 'pending' as const } } : {}),
       ...(quote ? { quote } : {}),
     },
@@ -134,7 +155,8 @@ export function pendingChatMessage(record: DurableOutboxRecord): BotGroupMessage
   return { id: `local:${record.item.clientId}`, sequence: record.chat!.after, kind: 'message',
     authorKind: 'user', authorBotId: null, authorName: '', isSelf: true,
     ...(record.chat!.input.title ? { title: record.chat!.input.title } : {}),
-    content: record.chat!.input.text, mentions: record.chat!.input.mentions,
+    content: groupPluginMessage(record.chat!.input.text, record.chat!.input.pluginCard?.fallback),
+    pluginCard: record.chat!.input.pluginCard, mentions: record.chat!.input.mentions,
     quote: record.chat!.quote, threadRootId: record.chat!.input.threadRootId,
     noticeCode: null, planId: null, files: [], attachments, createdAt: record.createdAt };
 }
@@ -162,7 +184,11 @@ export async function suspendChatOutbox(store: DurableOutboxStore, roomId: strin
         break;
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE') throw error;
-        row = store.getSnapshot().find(candidate => candidate.item === initial.item);
+        row = store.getSnapshot().find(candidate =>
+          candidate.accountId === initial.accountId
+          && candidate.deviceId === initial.deviceId
+          && candidate.item.sessionId === initial.item.sessionId
+          && candidate.item.clientId === initial.item.clientId);
       }
     }
   }
@@ -187,6 +213,22 @@ function mergePostedMessage(
     const sa = BigInt(a.seq), sb = BigInt(b.seq);
     return sa > sb ? -1 : sa < sb ? 1 : 0;
   });
+}
+
+interface UnsavedReceipt {
+  messageId: string;
+  attempts: number;
+  nextAttemptAt: number;
+  saving?: Promise<DurableOutboxRecord | undefined>;
+}
+const unsavedReceipts = new WeakMap<MobileOutboxItem, UnsavedReceipt>();
+
+export function hasUnsavedChatReceipt(row: DurableOutboxRecord): boolean {
+  return !row.chat?.messageId && unsavedReceipts.has(row.item);
+}
+
+export function peekUnsavedChatReceiptId(row: DurableOutboxRecord): string | undefined {
+  return unsavedReceipts.get(row.item)?.messageId;
 }
 
 function postedMessageFromReceipt(
@@ -223,25 +265,109 @@ function postedMessageFromReceipt(
   };
 }
 
+function slowmodeScopeFor(row: DurableOutboxRecord, fallbackChatMode?: BotGroupChatMode | null): BotGroupSlowmodeScope {
+  const stored = row.chat?.slowmodeScope;
+  if (stored === 'topic_post' || stored === 'message') return stored;
+  return resolveBotGroupSlowmodeScope({
+    chatMode: fallbackChatMode ?? (row.chat?.input.title ? 'topic' : null),
+    threadRootId: row.chat?.input.threadRootId,
+  });
+}
+
+const UPPER_ERROR_CODE = /^[A-Z][A-Z0-9_]{2,64}$/;
+const GENERIC_HTTP_CODE = /^HTTP_\d+$/;
+const GENERIC_ERROR_CODES = new Set(['INVALID_PARAMS', 'INTERNAL']);
+const REFUSED_OPERATION_CODES = new Set([
+  'TOPIC_POST_FORBIDDEN',
+  'THREAD_SHARE_FORBIDDEN',
+  'ALL_HUMANS_MENTION_FORBIDDEN',
+  'ALL_BOTS_MENTION_DISABLED',
+  'TOPIC_LOCK_FORBIDDEN',
+  'TOPIC_RENAME_FORBIDDEN',
+  'TOPIC_LOCKED',
+  'TOPIC_ROOT_DELETED',
+  'QUOTE_UNAVAILABLE',
+  'MENTION_UNAVAILABLE',
+  'ATTACHMENT_UNAVAILABLE',
+  'MEDIA_NOT_FOUND',
+  'SHARE_UNAVAILABLE',
+]);
+const REFUSED_SEND_CODES = new Set([
+  ...REFUSED_OPERATION_CODES,
+  'SLOWMODE_LIMITED',
+  'TOPIC_TITLE_REQUIRED',
+  'ATTACHMENT_TOO_LARGE',
+]);
+const KNOWN_MESSAGE_ERROR_CODES = new Set([
+  ...REFUSED_SEND_CODES,
+  'NOT_MEMBER',
+  'CONVERSATION_NOT_FOUND',
+  'MESSAGE_NOT_FOUND',
+]);
+
+function isSpecificErrorCode(value: string): boolean {
+  return UPPER_ERROR_CODE.test(value)
+    && !GENERIC_HTTP_CODE.test(value)
+    && !GENERIC_ERROR_CODES.has(value);
+}
+
+function extractErrorCodeFromMessage(message: string): string | undefined {
+  const trimmed = message.trim();
+  if (isSpecificErrorCode(trimmed)) return trimmed;
+  let fallback: string | undefined;
+  for (const match of trimmed.matchAll(/\b([A-Z][A-Z0-9_]{2,64})\b/g)) {
+    const candidate = match[1];
+    if (!candidate || !isSpecificErrorCode(candidate)) continue;
+    if (KNOWN_MESSAGE_ERROR_CODES.has(candidate)) return candidate;
+    if (!fallback && candidate.includes('_')) fallback = candidate;
+  }
+  return fallback;
+}
+
+export function chatErrorCode(error: unknown): string {
+  if (chatRejection(error, 429, 'SLOWMODE_LIMITED')) return 'SLOWMODE_LIMITED';
+  if (chatRejection(error, 409, 'TOPIC_LOCKED')) return 'TOPIC_LOCKED';
+  const rawCode = error && typeof error === 'object' && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+  if (typeof rawCode === 'string' && isSpecificErrorCode(rawCode)) return rawCode;
+  if (error instanceof Error && error.message) {
+    const fromMessage = extractErrorCodeFromMessage(error.message);
+    if (fromMessage) return fromMessage;
+  }
+  if (typeof rawCode === 'string' && UPPER_ERROR_CODE.test(rawCode)) return rawCode;
+  return 'CHAT_SEND_FAILED';
+}
+
 function diagnosticErrorCode(error: unknown): string {
   if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
     return (error as { code: string }).code;
   }
   if (error instanceof Error) {
-    if (/^[A-Z][A-Z0-9_]{2,64}$/.test(error.message)) return error.message;
+    if (UPPER_ERROR_CODE.test(error.message)) return error.message;
     return error.name || 'Error';
   }
   return 'CHAT_SEND_FAILED';
 }
 
 function refusedOperation(error: unknown): string | undefined {
-  const code = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : undefined);
-  return code === 'TOPIC_POST_FORBIDDEN' || code === 'THREAD_SHARE_FORBIDDEN' ? code : undefined;
+  const code = chatErrorCode(error);
+  return REFUSED_OPERATION_CODES.has(code) ? code : undefined;
+}
+
+interface SendBatch {
+  done: Promise<void>;
+  finish(): void;
+  failures: Set<string>;
+  progressed: Set<object>;
+  unsaved: Set<object>;
 }
 
 export function createChatOutboxDelivery(deps: {
   store: DurableOutboxStore; client: ReturnType<typeof createChatServerClient>;
-  signal?: AbortSignal; current(): boolean; canRun(): boolean; accessLost(roomId: string): Promise<void>;
+  signal?: AbortSignal; current(): boolean;
+  canRun(row?: DurableOutboxRecord): boolean;
+  accessLost(roomId: string): Promise<void>;
   upload?: (
     roomId: string,
     upload: DurableUpload,
@@ -262,9 +388,6 @@ export function createChatOutboxDelivery(deps: {
   const settlingReceipts = new Set<string>();
   const roomRetry = new Map<string, { attempts: number; nextRetryAt: number }>();
 
-  const isConfirmingRow = (row: DurableOutboxRecord) =>
-    !!row.chat?.messageId && row.chat.shareToMain?.state !== 'pending';
-
   const handleRoomError = async (
     row: DurableOutboxRecord,
     room: string,
@@ -275,19 +398,23 @@ export function createChatOutboxDelivery(deps: {
   ): Promise<{ stale?: boolean; refused?: boolean }> => {
     if (!current(row)) return { stale: true };
     if (revoking.has(room)) return {};
+    const errorCode = chatErrorCode(error);
     const lost = chatAccessLost(error) && !refusedOperation(error);
     if (lost) revoking.add(room);
     const status = (error as { status?: number })?.status;
-    const message = row.chat?.messageId && row.chat.shareToMain
+    const isShareFailure = Boolean(row.chat?.messageId && row.chat.shareToMain && row.chat.shareToMain.state !== 'sent');
+    const message = isShareFailure
       ? lost ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
-      : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
+      : errorCode !== 'CHAT_SEND_FAILED'
+        ? errorCode
+        : error instanceof Error && error.message ? error.message : 'CHAT_SEND_FAILED';
     const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE'].includes(message);
-    if (message === 'SLOWMODE_LIMITED') {
+      || REFUSED_SEND_CODES.has(errorCode);
+    if (errorCode === 'SLOWMODE_LIMITED') {
       const details = (error as { details?: Record<string, unknown> })?.details;
       const scope = details?.scope === 'topic_post' || details?.scope === 'message'
         ? details.scope
-        : (row.chat?.input.threadRootId ? 'message' : (row.chat?.input.title ? 'topic_post' : 'message'));
+        : slowmodeScopeFor(row, peekChatMessages(room, row.chat?.input.threadRootId)?.page.snapshot.room.chat_mode);
       const rawRetryAt = (error as { retryAt?: number })?.retryAt;
       const detailsRetryAt = typeof details?.retryAt === 'number'
         ? details.retryAt
@@ -321,19 +448,72 @@ export function createChatOutboxDelivery(deps: {
       ...(retryWaitMs !== undefined ? { retryWaitMs } : {}),
       elapsedMs: Date.now() - startedAt,
     });
+    const code = (error as { code?: string })?.code ?? message;
+    const operationConflict = stage === 'post' && status === 409 && code === 'OPERATION_CONFLICT';
+    const attachmentRejected = stage === 'post' && row.enqueueStarted === true && !previouslyStarted
+      && row.chat?.input.conversationKind === undefined && !!row.chat?.input.attachments?.length
+      && (status === 400 || status === 413 || status === 422)
+      && ['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE'].includes(code)
+      && row.chat?.operationConflict !== true;
     try {
       await store.update(row, { state: refused ? 'failed' : 'queued', error: message,
         ...(refused && !previouslyStarted && !row.chat!.messageId
-          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined } } : {}),
+          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined, attachmentRejected: attachmentRejected || undefined,
+            ...(operationConflict ? { operationConflict: true } : {}) } } : {}),
         ...(lost ? { suspended: true } : {}) });
     } catch { }
     try {
       if (lost && deps.current()) {
-        await suspendChatOutbox(store, room);
-        if (deps.current()) await deps.accessLost(room);
+        try { await suspendChatOutbox(store, room); }
+        finally { if (deps.current()) await deps.accessLost(room); }
       }
     } finally { if (lost) revoking.delete(room); }
     return { refused };
+  };
+
+  const writeReceipt = async (sent: DurableOutboxRecord, receipt: UnsavedReceipt): Promise<DurableOutboxRecord | undefined> => {
+    let attempted: DurableOutboxRecord | undefined;
+    for (;;) {
+      if (store.getAccountId() !== sent.accountId) return undefined;
+      const latest = store.getSnapshot().find(candidate => candidate.item === sent.item);
+      if (!latest?.chat || latest.chat.messageId) {
+        unsavedReceipts.delete(sent.item);
+        return latest;
+      }
+      if (latest === attempted) throw new Error('OUTBOX_STALE_WRITE');
+      attempted = latest;
+      try {
+        const saved = await store.update(latest, { ...(latest.suspended ? {} : { state: 'confirming', error: undefined }),
+          chat: { ...latest.chat, messageId: receipt.messageId } });
+        unsavedReceipts.delete(sent.item);
+        return saved;
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE') throw error;
+      }
+    }
+  };
+
+  const notifyRetry = (waitMs: number) => {
+    try { deps.onRetryScheduled?.(waitMs); } catch { }
+  };
+
+  const saveReceipt = async (sent: DurableOutboxRecord): Promise<DurableOutboxRecord | undefined> => {
+    const receipt = unsavedReceipts.get(sent.item);
+    if (!receipt) return undefined;
+    receipt.saving ??= writeReceipt(sent, receipt).catch(error => {
+      const retryWaitMs = RETRY_BACKOFF_MS[Math.min(receipt.attempts, RETRY_BACKOFF_MS.length - 1)]!;
+      receipt.attempts += 1;
+      receipt.nextAttemptAt = Date.now() + retryWaitMs;
+      notifyRetry(retryWaitMs);
+      mobileDebugLog('warn', 'recovery', 'chat-outbox-receipt-save-failed', {
+        client: sent.item.clientId.slice(-8),
+        attempt: receipt.attempts,
+        code: diagnosticErrorCode(error),
+        retryWaitMs,
+      });
+      return undefined;
+    }).finally(() => { receipt.saving = undefined; });
+    return receipt.saving;
   };
 
   const accountWaitMs = () => deps.rateLimitRemainingMs?.() ?? 0;
@@ -347,24 +527,28 @@ export function createChatOutboxDelivery(deps: {
     }
   };
   const sendCandidate = (row: DurableOutboxRecord, progressed: Set<object>) =>
-    !!row.chat && row.accountId === store.getAccountId() && !isConfirmingRow(row)
-    && !progressed.has(row.item)
-    && !(row.chat.messageId && row.chat.shareToMain && (row.suspended || ['failed', 'unavailable'].includes(row.chat.shareToMain.state)));
+    row.accountId === store.getAccountId() && isChatSendCandidate(row) && !progressed.has(row.item);
 
-  const drainSendRoom = async (room: string, failures: Set<string>, progressedItems: Set<object>): Promise<void> => {
+  const drainSendRoom = async (room: string, { failures, progressed: progressedItems, unsaved }: SendBatch): Promise<void> => {
     for (;;) {
-      if (!deps.canRun() || !deps.current()) return;
+      if (!deps.current()) return;
       if (roomWaitMs(room) > 0) return;
       const nextRow = store.getSnapshot().find(row => row.chat?.roomId === room && sendCandidate(row, progressedItems));
-      if (!nextRow || nextRow.suspended || nextRow.state === 'failed' || !current(nextRow)) return;
+      if (!nextRow || nextRow.suspended || nextRow.state === 'failed' || hasUnsavedChatReceipt(nextRow) || !current(nextRow)) return;
+      if (!deps.canRun(nextRow)) return;
       let row = nextRow;
       const authority = chatMessageCacheAuthority(room, row.chat!.input.threadRootId);
-      const previouslyStarted = row.enqueueStarted === true;
+      let previouslyStarted = row.enqueueStarted === true;
       const guard = () => {
-        if (!current(row) || !deps.canRun() || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
+        if (!current(row) || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
+        if (!deps.canRun(row)) throw DELIVERY_PAUSED;
       };
-      const beforePost = () => { guard(); beforeRequest(); };
+      const beforePost = () => {
+        guard();
+        if (hasUnsavedChatReceipt(row)) throw RECEIPT_ALREADY_HELD;
+        beforeRequest();
+      };
       const startedAt = Date.now();
       const queueWaitMs = Math.max(0, startedAt - row.createdAt);
       const attempt = (roomRetry.get(room)?.attempts ?? 0) + 1;
@@ -387,9 +571,11 @@ export function createChatOutboxDelivery(deps: {
             void confirm(true).catch(() => undefined);
           } catch (error) {
             const refused = refusedOperation(error);
-            if (error === ACCOUNT_COOLDOWN || !authority.current() || (chatAccessLost(error) && !refused)) throw error;
+            if (error === ACCOUNT_COOLDOWN || error === DELIVERY_PAUSED || !authority.current() || (chatAccessLost(error) && !refused)) throw error;
             if (!current(row)) continue;
-            const unavailable = !!refused || (error instanceof Error && error.message === 'SHARE_UNAVAILABLE');
+            const code = chatErrorCode(error);
+            const retryableShareRefusal = code === 'TOPIC_LOCKED' || code === 'SLOWMODE_LIMITED';
+            const unavailable = (!retryableShareRefusal && !!refused) || code === 'SHARE_UNAVAILABLE' || code === 'TOPIC_ROOT_DELETED' || code === 'MESSAGE_NOT_FOUND';
             await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!,
               state: unavailable ? 'unavailable' : 'failed', error: unavailable ? 'SHARE_UNAVAILABLE' : 'THREAD_SHARE_FAILED' } } });
             continue;
@@ -403,6 +589,7 @@ export function createChatOutboxDelivery(deps: {
             stage = 'uploads';
             let nextIndex = 0;
             let firstFailure: unknown = null;
+            let interrupted = false;
             let updatingRow = false;
             let writeChain: Promise<void> = Promise.resolve();
             const enqueueWrite = (op: () => Promise<void>): Promise<void> => {
@@ -410,13 +597,17 @@ export function createChatOutboxDelivery(deps: {
               writeChain = next.catch(() => undefined);
               return next;
             };
-            const isUploadCurrent = () => deps.current() && deps.canRun() && authority.current()
+            const isUploadCurrent = () => deps.current() && deps.canRun(row) && authority.current()
               && (updatingRow || current(row)) && !revoking.has(room) && !client.personalList.hidden(room);
             const uploadWorker = async (): Promise<void> => {
               while (true) {
-                if (firstFailure !== null || !isUploadCurrent()) return;
+                if (firstFailure !== null) return;
+                if (nextIndex >= pendingUploads.length) return;
+                if (!isUploadCurrent()) {
+                  interrupted = true;
+                  return;
+                }
                 const index = nextIndex++;
-                if (index >= pendingUploads.length) return;
                 const upload = pendingUploads[index]!;
                 const onPendingTransfer = async (transfer: DurableUploadPendingTransfer | null) => {
                   await enqueueWrite(async () => {
@@ -509,6 +700,10 @@ export function createChatOutboxDelivery(deps: {
             await writeChain;
             if (firstFailure !== null) throw firstFailure;
             guard();
+            if (row.uploads.some((upload) => !row.item.attachmentSlots[upload.slot])) {
+              if (interrupted) continue;
+              throw new Error('ATTACHMENT_UNAVAILABLE');
+            }
           }
         }
         stage = 'prep';
@@ -543,9 +738,24 @@ export function createChatOutboxDelivery(deps: {
             guard(); row = await store.update(row, { chat: { ...row.chat!, body }, enqueueStarted: true }); guard();
           },
         });
-        guard();
+        previouslyStarted = true;
+        const receiptId = receipt && typeof receipt.id === 'string' ? receipt.id : '';
+        if (receiptId) {
+          stage = 'receipt';
+          if (row.item.clientId !== botGroupThreadShareOperationId(receiptId)) {
+            rememberLocalMessageIdentity(receiptId, row.item.clientId);
+          }
+          if (!unsavedReceipts.has(row.item)) unsavedReceipts.set(row.item, { messageId: receiptId, attempts: 0, nextAttemptAt: 0 });
+        }
+        try { guard(); }
+        catch (error) {
+          const saved = receiptId ? await saveReceipt(row) : undefined;
+          if (saved && !deps.current()) notifyRetry(0);
+          if (saved && chatAccessLost(error)) row = saved;
+          throw error;
+        }
         const postMs = Date.now() - postStart;
-        if (!receipt || typeof receipt.id !== 'string' || !receipt.id) throw new Error('INVALID_CHAT_RECEIPT');
+        if (!receiptId) throw new Error('INVALID_CHAT_RECEIPT');
         roomRetry.delete(room);
         const threadRootId = row.chat!.input.threadRootId;
         const previous = peekChatMessages(room, threadRootId);
@@ -555,13 +765,28 @@ export function createChatOutboxDelivery(deps: {
         let directConfirm = false;
         try {
           if (posted && deps.current()) {
-            const sentScope = posted.threadRootId ? 'message' : (posted.entry_mode === 'topic' || row.chat?.input.title ? 'topic_post' : 'message');
+            const entryMode = posted.entry_mode ?? posted.entryMode;
+            const sentScope = entryMode === 'topic' || entryMode === 'standard'
+              ? resolveBotGroupSlowmodeScope({ chatMode: entryMode, threadRootId: posted.threadRootId ?? threadRootId })
+              : slowmodeScopeFor(row, previous?.page.snapshot.room.chat_mode);
             recordMobileBotGroupSlowmodeSent(room, sentScope, Date.parse(posted.createdAt) || Date.now());
-            deps.onPosted?.(room, posted);
           }
-          row = await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
-          if (row.chat!.shareToMain?.state === 'pending') progressedItems.add(row.item);
-          guard();
+          const item = row.item;
+          let finishProjection = () => {};
+          if (posted && deps.onPosted) {
+            pendingProjections.set(item, new Promise<void>(resolve => { finishProjection = resolve; }));
+          }
+          try {
+            const saved = await saveReceipt(row);
+            if (!saved || saved.suspended) throw new Error('CHAT_RECEIPT_NOT_APPLIED');
+            row = saved;
+            if (row.chat!.shareToMain?.state === 'pending') progressedItems.add(row.item);
+            guard();
+            if (posted) deps.onPosted?.(room, posted);
+          } finally {
+            pendingProjections.delete(item);
+            finishProjection();
+          }
           if (canDirectConfirm && posted) {
             const latest = peekChatMessages(room, threadRootId);
             const merged = latest ? mergePostedMessage(latest.page.messages, posted, threadRootId) : null;
@@ -596,7 +821,18 @@ export function createChatOutboxDelivery(deps: {
         });
       } catch (error) {
         if (!authority.current()) { failures.add(room); return; }
-        if (error === ACCOUNT_COOLDOWN) return;
+        if (error === ACCOUNT_COOLDOWN || error === RECEIPT_ALREADY_HELD) return;
+        if (stage === 'receipt' && hasUnsavedChatReceipt(row) && !chatAccessLost(error)) {
+          if (!deps.respectBackoff) unsaved.add(row.item);
+          if (current(row)) await store.update(row, { state: 'queued', error: 'CHAT_RECEIPT_NOT_SAVED' }).catch(() => undefined);
+          return;
+        }
+        if (error === DELIVERY_PAUSED) {
+          if (current(row) && row.state === 'sending' && !row.enqueueStarted) {
+            try { await store.update(row, { state: 'queued' }); } catch { }
+          }
+          return;
+        }
         const outcome = await handleRoomError(row, room, previouslyStarted, stage, startedAt, error);
         if (outcome.stale) continue;
         if (outcome.refused ? current(row) : !deps.respectBackoff) failures.add(room);
@@ -622,8 +858,9 @@ export function createChatOutboxDelivery(deps: {
       if (row.suspended || row.state === 'failed') { blocked.add(room); continue; }
       const authority = chatMessageCacheAuthority(room, row.chat.input.threadRootId);
       const guard = () => {
-        if (!current(row) || !deps.canRun() || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
+        if (!current(row) || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
+        if (!deps.canRun()) throw DELIVERY_PAUSED;
       };
       const startedAt = Date.now();
       try {
@@ -661,6 +898,7 @@ export function createChatOutboxDelivery(deps: {
         }
       } catch (error) {
         if (!authority.current()) continue;
+        if (error === DELIVERY_PAUSED) return;
         const outcome = await handleRoomError(row, room, previouslyStarted, 'confirm', startedAt, error);
         if (outcome.stale) return deps.current() && deps.canRun();
         blocked.add(room);
@@ -670,30 +908,59 @@ export function createChatOutboxDelivery(deps: {
   };
 
   const activeRooms = new Set<string>();
-  let batch: { done: Promise<void>; finish(): void; failures: Set<string>; progressed: Set<object> } | undefined;
+  const savingItems = new Set<object>();
+  let batch: SendBatch | undefined;
+  const startReceiptSaves = (work: SendBatch) => {
+    for (const row of store.getSnapshot()) {
+      if (row.accountId !== store.getAccountId() || !hasUnsavedChatReceipt(row) || !deps.canRun(row)) continue;
+      const receipt = unsavedReceipts.get(row.item)!;
+      const room = row.chat!.roomId;
+      if (savingItems.has(row.item) || work.unsaved.has(row.item) || (receipt.saving && activeRooms.has(room))) continue;
+      const wait = deps.respectBackoff && !receipt.saving ? receipt.nextAttemptAt - Date.now() : 0;
+      if (wait > 0 && wait <= RETRY_BACKOFF_MS.at(-1)!) { notifyRetry(wait); continue; }
+      savingItems.add(row.item);
+      void saveReceipt(row).then(async saved => {
+        if (saved) {
+          work.failures.delete(room);
+          if (saved.chat?.shareToMain?.state === 'pending') work.progressed.add(row.item);
+          else if (deps.current()) void confirm(true).catch(() => undefined);
+        } else {
+          if (!deps.respectBackoff) work.unsaved.add(row.item);
+          if (!row.suspended && client.personalList.hidden(room)) {
+            await handleRoomError(row, room, true, 'receipt', Date.now(),
+              Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 })).catch(() => undefined);
+          }
+        }
+        savingItems.delete(row.item);
+        pump();
+      });
+    }
+  };
   const pump = () => {
     const work = batch;
     if (!work) return;
-    if (deps.current() && deps.canRun()) {
+    if (deps.current()) {
+      startReceiptSaves(work);
       const seen = new Set<string>();
       for (const row of store.getSnapshot()) {
         if (!sendCandidate(row, work.progressed)) continue;
         const room = row.chat!.roomId;
         if (seen.has(room)) continue;
         seen.add(room);
-        if (activeRooms.has(room) || work.failures.has(room) || row.suspended || row.state === 'failed') continue;
+        if (activeRooms.has(room) || work.failures.has(room) || row.suspended || row.state === 'failed' || hasUnsavedChatReceipt(row)) continue;
+        if (!deps.canRun(row)) continue;
         if (activeRooms.size >= MAX_CONCURRENT_SEND_ROOMS) break;
         const wait = roomWaitMs(room);
         if (wait > 0) { deps.onRetryScheduled?.(wait); continue; }
         activeRooms.add(room);
         const done = () => { activeRooms.delete(room); pump(); };
-        void drainSendRoom(room, work.failures, work.progressed).then(done, () => {
+        void drainSendRoom(room, work).then(done, () => {
           work.failures.add(room);
           done();
         });
       }
     }
-    if (activeRooms.size === 0) {
+    if (activeRooms.size === 0 && savingItems.size === 0) {
       batch = undefined;
       work.finish();
     }
@@ -703,7 +970,7 @@ export function createChatOutboxDelivery(deps: {
     if (!batch) {
       let finish!: () => void;
       const done = new Promise<void>(resolve => { finish = resolve; });
-      batch = { done, finish, failures: new Set(), progressed: new Set() };
+      batch = { done, finish, failures: new Set(), progressed: new Set(), unsaved: new Set() };
     }
     const work = batch;
     if (wake) work.progressed.clear();

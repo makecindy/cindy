@@ -4,6 +4,7 @@ import { beginBackgroundWork } from './backgroundWork';
 import Notifications from './nativeNotifications';
 import { ACTION_RESULT_DATA_KEY } from './notificationActionIds';
 import {
+  notificationActionDeadline,
   parseNotificationAction,
   performNotificationAction,
   type NotificationActionOutcome,
@@ -84,7 +85,7 @@ export function handleNotificationActionResponse(
 
 async function runNotificationAction(request: NotificationActionRequest): Promise<NotificationActionOutcome> {
   const work = await beginBackgroundWork(ACTION_BUDGET_MS);
-  const until = Date.now() + work.budgetMs;
+  const until = notificationActionDeadline(request, Date.now() + work.budgetMs);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const current = await transportBy(until);
@@ -93,7 +94,7 @@ async function runNotificationAction(request: NotificationActionRequest): Promis
     try {
       return await Promise.race([
         performNotificationAction(request, current.makerFor(request.deviceId, () => {
-          if (Date.now() >= until) throw new Error('notification action deadline passed');
+          if (transport !== current || Date.now() >= until) throw new Error('notification action deadline passed');
         }), { until }),
         new Promise<NotificationActionOutcome>(resolve => { timer = setTimeout(() => resolve('failed'), Math.max(0, until - Date.now())); }),
       ]);

@@ -201,13 +201,13 @@ function Fixture() {
             switchError: '[DEVICE_LINK_TIMEOUT] Target preparation timed out' }} />}
         {ctx.data.headerStack && <div data-header-goal><GoalIndicator sessionId="fixture-companion" /></div>}
         <ChatInput
-          sessionId={ctx.data.headerNewTask ? undefined : 'fixture-companion'}
+          sessionId={ctx.data.headerNewTask || ctx.data.remoteModelsBusy ? undefined : 'fixture-companion'}
           composerHeaderTarget={ctx.data.headerRuntime ? (useComposerHeaderPortal ? headerTarget : null) : undefined}
           initialWorkingDir="/fixture"
           runtimeAgentKind={ctx.data.switchPreparation ? 'pi' : 'codex'}
           vendorKey={ctx.data.switchPreparation ? 'pi' : 'codex'}
           remoteHostId={remoteHostId}
-          deviceLinkDeviceId={remoteDeviceId}
+          deviceLinkDeviceId={ctx.data.remoteModelsBusy ? 'fixture-host' : remoteDeviceId}
           collaboration={draftControl ? {
             ...draftControl,
             disabledReason: draftControl.disabledReason ? t(draftControl.disabledReason) : undefined,
@@ -329,6 +329,8 @@ void mountPage({
         invoke: async () => ({ success: false }),
         onStatusChanged: subscription('device-link-status'),
         onPresenceChanged: subscription('device-link-presence'),
+      } : ctx.data.remoteModelsBusy ? {
+        invoke: async () => ({ success: true, items: [], skills: [], truncated: false }),
       } : {}),
     },
     ...(ctx.data.headerRemote === 'ssh' ? {
@@ -361,6 +363,6 @@ void mountPage({
     else localStorage.removeItem('chat.sendShortcutPreference');
     (window as unknown as { __pluginActions: string[] }).__pluginActions = pluginActions;
     (window as unknown as { __pluginItemValues: string[] }).__pluginItemValues = pluginItemValues;
-    return <PluginUiContributions.PluginUiProvider>{ctx.case === 'late-attachment' ? <CacheScenario /> : <Fixture />}</PluginUiContributions.PluginUiProvider>;
+    return <PluginUiContributions.PluginUiProvider>{ctx.case === 'late-attachment' || ctx.case === 'pending-image' ? <CacheScenario /> : <Fixture />}</PluginUiContributions.PluginUiProvider>;
   },
 });

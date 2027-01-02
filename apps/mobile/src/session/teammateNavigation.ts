@@ -1,6 +1,8 @@
 import { resolveRemoteText } from '@cindy/device-link';
+import { CLOUD_ROW_REVISION } from '@/chat/cloudCompanion';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { LastTeammateIdentity } from './homeViewPreferenceStore';
+import { teammateLatestAt } from './teammateUnread';
 import type { RemoteSession } from './types';
 
 export function teammateSessionPreview(hosted: HostedRemoteCollectionItem, userId: string, locale: string): RemoteSession | null {
@@ -54,6 +56,28 @@ export function cloudCompanionRoute(hosted: HostedRemoteCollectionItem, actorId:
   };
 }
 
+export function hasTeammateConversation(row: HostedRemoteCollectionItem): boolean {
+  return row.item.links.some(
+    link => link.rel === 'conversation' && link.target.kind === 'session' && Boolean(link.target.sessionId),
+  );
+}
+
+export function shouldOpenCloudCompanionRoute(
+  row: HostedRemoteCollectionItem,
+  options: {
+    cloudSupported: boolean;
+    hasCloudActor: boolean;
+    online: boolean;
+    pending?: boolean;
+  },
+): boolean {
+  if (!options.cloudSupported || !options.hasCloudActor) return false;
+  if (row.item.revision === CLOUD_ROW_REVISION) return true;
+  if (options.online) return false;
+  if (!hasTeammateConversation(row)) return true;
+  return options.pending !== true;
+}
+
 export function staleCompanionChatCount(routes: readonly { name: string; params?: unknown }[], botId: string, deviceId: string): number {
   let count = 0;
   for (let index = routes.length - 2; index >= 0; index--) {
@@ -103,7 +127,7 @@ export function comparePinnedTeammateRows<T extends { row: HostedRemoteCollectio
     const pinnedAtDiff = rightPin.pinnedAt - leftPin.pinnedAt;
     if (pinnedAtDiff !== 0) return pinnedAtDiff;
   }
-  return (right.row.item.display.timestamp ?? 0) - (left.row.item.display.timestamp ?? 0)
+  return (teammateLatestAt(right.row.item.display) ?? 0) - (teammateLatestAt(left.row.item.display) ?? 0)
     || left.row.key.localeCompare(right.row.key);
 }
 

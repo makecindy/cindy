@@ -134,7 +134,7 @@ describe.skipIf(!existsSync(binary))('actual Pi subscription incremental transpo
       await writeFile(join(directory, 'auth.json'), '{}');
       await writeFile(join(directory, 'options.json'), JSON.stringify({ fast: scenario.fast }));
       await writeFile(join(directory, 'settings.json'), JSON.stringify({ transport: 'sse', retry: { enabled: false } }));
-      await writeFile(join(directory, 'adapter.ts'), PI_NATIVE_PROVIDER_ADAPTER_SOURCE + '\n' + fastHookSource + `
+      await writeFile(join(directory, 'adapter.ts'), 'const CINDY_HOSTED = null;\n' + PI_NATIVE_PROVIDER_ADAPTER_SOURCE + '\n' + fastHookSource + `
 import { Type } from '@earendil-works/pi-ai';
 import { readFileSync } from 'node:fs';
 export default async function(pi: any) {

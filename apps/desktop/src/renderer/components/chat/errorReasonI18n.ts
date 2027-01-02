@@ -1,13 +1,30 @@
+import { shouldExplainUnreadableAcpMedia } from '@cindy/maker-shared/message-presentation';
+import { IM_SESSION_SOURCES } from '@cindy/maker-shared/session-list';
+import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
+import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import type { TFunction } from 'i18next';
-import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
+import {
+  CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON,
+  CONTEXT_OVERFLOW_REASON,
+  codexLocalRequestBodyLimit,
+  PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE,
+  PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON,
+  isContextOverflowErrorMessage,
+  isContextOverflowReason,
+} from '@cindy/maker-shared/context-overflow-error';
+import { providerErrorExplanation } from '@/utils/streamInterruptError';
+import { isInputItemLimitError } from '@/utils/upstreamStatusError';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
+  CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
+  isAcpSourceUnavailableError,
+  isAcpSpeedUnavailableError,
   isAcpPluginUpdateInterruption,
   isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
@@ -16,6 +33,7 @@ import {
   isRemoteCompactEncryptedContentError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON,
+  TURN_OUTCOME_UNKNOWN_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
@@ -34,11 +52,13 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   'silent-stop-exhausted': 'logic.errors.silentStopExhausted',
   'unexecuted-tool-markup': 'logic.errors.unexecutedToolMarkup',
   'yield-continuation-incomplete': 'logic.errors.executionResultUnavailable',
+  'pi-tool-result-unknown': 'logic.errors.piToolResultUnknown',
   'output-limit': 'logic.errors.outputLimit',
   tool_use_loop_detected: 'logic.errors.toolUseLoopDetected',
   'permission-tighten-interrupt-failed': 'logic.errors.permissionTightenInterruptFailed',
   'runtime-selection-cancelled': 'newChat.chatInput.switchFailed',
   'codex-auto-review-unavailable': 'logic.errors.codexAutoReviewUnavailable',
+  [WORKTREE_RESERVATION_CONFLICT_REASON]: 'logic.errors.worktreeReservationConflict',
   'host-shell-command-blocked': 'logic.errors.hostShellCommandBlocked',
   upstream_response_idle_timeout: 'logic.errors.upstreamResponseIdleTimeout',
   bridge_upstream_response_idle_timeout: 'logic.errors.upstreamResponseIdleTimeout',
@@ -71,7 +91,15 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
     'chat.errorBanner.claudeSubscriptionOpusPlanMismatch',
   [GATEWAY_PROXY_TOKEN_INVALID_REASON]: 'chat.errorBanner.gatewayProxyTokenInvalidNoRetry',
   [PROVIDER_SAFETY_REFUSAL_REASON]: 'chat.errorBanner.providerSafetyRefusal',
+  [TURN_OUTCOME_UNKNOWN_REASON]: 'chat.errorBanner.turnOutcomeUnknown',
 };
+
+export function localizeSafetyRefusal(t: TFunction, message: string, provider?: string | null): string {
+  if (message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return t('chat.errorBanner.claudeRefusalFallbackUnavailable');
+  return provider
+    ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider })
+    : t('chat.errorBanner.providerSafetyRefusal');
+}
 
 export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff): string {
   const summary = t('logic.errors.codexReconnectStalled');
@@ -80,16 +108,55 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
   return summary;
 }
 
-export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+export function isInputLimitGuidance(key: string | undefined): boolean {
+  return key === 'chat.errorBanner.contextOverflow'
+    || key === 'chat.errorBanner.piContextWindowEstimate'
+    || key === 'chat.errorBanner.inputItemLimit';
+}
+
+export function localizeCodexLocalRequestBodyLimit(t: TFunction, reason: string | null | undefined, message: string): string | undefined {
+  if (reason !== CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON) return;
+  const limit = codexLocalRequestBodyLimit(message);
+  return limit ? t('chat.errorBanner.codexLocalRequestBodyLimit', limit) : undefined;
+}
+
+export function requiresDifferentModel(key: string | undefined): boolean {
+  return key === 'chat.errorBanner.turnPolicyUnsupported' || key === 'chat.errorBanner.modelToolsUnsupported';
+}
+
+function isModelToolsUnsupported(message: string): boolean {
+  if (!/^\s*(?:API Error:\s*)?400(?:\s*:\s*|\s+)\{/i.test(message)) return false;
+  const explanation = providerErrorExplanation(message);
+  return !!explanation && /^(?:model\s+)?\S+ does not support tools[.!]?$/i.test(explanation);
+}
+
+export function errorReasonI18nKey(
+  reason: string | null | undefined,
+  message: string,
+  sessionSource?: string | null,
+): string | undefined {
   if (reason?.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:')) return 'chat.errorBanner.turnPolicyUnsupported';
   if (message === 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable'
     || message === 'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable') {
     return 'newChat.sourceDisconnected.description';
   }
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
+  if (isAcpSpeedUnavailableError(message)) return 'chat.errorBanner.acpSpeedUnavailable';
+  if (isAcpInlineMediaLimit(message, reason)) return 'chat.errorBanner.acpInlineMediaLimit';
+  if (shouldExplainUnreadableAcpMedia(message, reason)) {
+    return sessionSource && IM_SESSION_SOURCES.has(sessionSource)
+      ? 'chat.errorBanner.acpUnreadableMediaNewTask'
+      : 'chat.errorBanner.acpUnreadableMedia';
+  }
   if (isAcpTransientExecutorStepErrorMessage(message, reason)) return 'chat.errorBanner.acpExecutorStepInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';
+  }
+  if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_COMPACTION_NOOP] ')) {
+    return 'chat.errorBanner.piRetryContextCompactionNoop';
+  }
+  if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_UNAVAILABLE] ')) {
+    return 'chat.errorBanner.piRetryContextUnavailable';
   }
   if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_HISTORY_FRAME_TOO_LARGE] ')) {
     return 'chat.errorBanner.piRetryHistoryTooLarge';
@@ -106,6 +173,9 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (message.startsWith('provider-rejected-before-dispatch: Provider rejected the Session send before dispatch: ')) {
     return 'chat.errorBanner.messageNotSent';
   }
+  if (reason === CONTEXT_OVERFLOW_REASON && message === PI_CONTEXT_WINDOW_ESTIMATE_MESSAGE) {
+    return 'chat.errorBanner.piContextWindowEstimate';
+  }
   if ((!reason || isContextOverflowReason(reason)) && isRemoteCompactEncryptedContentError(message, reason)) {
     return 'chat.errorBanner.remoteCompactEncryptedContent';
   }
@@ -121,6 +191,14 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (isAcpAccountLicenseRequiredError(message, reason)) {
     return 'chat.subscriptionAccountError.licenseRequired';
   }
+  if (isAcpSourceUnavailableError(message, reason)) {
+    return 'chat.subscriptionAccountError.sourceUnavailable';
+  }
+  if ((!reason || reason === 'invalid_request' || reason === 'invalid-request') && isInputItemLimitError(message)) {
+    return 'chat.errorBanner.inputItemLimit';
+  }
   if (!reason && isContextOverflowErrorMessage(message)) return 'chat.errorBanner.contextOverflow';
+  if ((!reason || reason === 'turn-failed' || reason === 'invalid_request' || reason === 'invalid-request')
+    && isModelToolsUnsupported(message)) return 'chat.errorBanner.modelToolsUnsupported';
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;
 }

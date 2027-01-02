@@ -99,10 +99,10 @@ export async function countHumanMessagesSince(botId: string, sinceMs: number, un
            AND m.role = 'user'
            AND +m.rewind_at IS NULL
            AND m.created_at > ?
-           AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
+           AND (m.created_at, m.id) < (?, ?)
          ORDER BY m.created_at DESC, m.id DESC
          LIMIT ?`,
-        [botId, sinceMs, cursorCreatedAt, cursorCreatedAt, cursorId, PAGE_SIZE],
+        [botId, sinceMs, cursorCreatedAt, cursorId, PAGE_SIZE],
       );
 
     if (rows.length === 0) break;
@@ -145,4 +145,30 @@ export async function hasConcurrentTeammateActivity(
     [startedAt, finishedAt, tidySessionId ?? null, botId, workspace, workspace, workspacePrefix, workspacePrefix],
   );
   return Boolean(row);
+}
+
+export async function hasRunningTeammateTask(
+  botId: string,
+  workspace: string,
+  isSessionRunning?: ((sessionId: string) => boolean | null) | null,
+  excludeSessionId?: string | null,
+): Promise<boolean> {
+  if (!isSessionRunning) return true;
+  const workspacePrefix = workspace + path.sep;
+  const rows = await getDbClient().query<{ id: string }>(
+    `SELECT DISTINCT session_id AS id
+     FROM (
+       SELECT session_id FROM bot_session_links WHERE bot_id = ?
+       UNION
+       SELECT id AS session_id FROM sessions
+       WHERE working_dir = ? OR project_dir = ? OR substr(working_dir, 1, length(?)) = ?
+     )
+     WHERE session_id IS NOT ?
+       AND session_id NOT LIKE 'global-memory-tidy-%'`,
+    [botId, workspace, workspace, workspacePrefix, workspacePrefix, excludeSessionId ?? null],
+  );
+  for (const row of rows) {
+    if (isSessionRunning(row.id) !== false) return true;
+  }
+  return false;
 }

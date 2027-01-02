@@ -4,7 +4,8 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within }
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AgentKind, CustomProviderConfig, PiModelApi, ProviderPreset } from '@cindy/model-providers';
+import { buildUserProvider, isModelSelectableForNewRoute, type AgentKind, type CustomProviderConfig, type PiModelApi, type ProviderPreset } from '@cindy/model-providers';
+import { collectModelDiscoveryPagesWithStatus } from '../../main/maker-host/model-discovery-pages';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh-TW' }));
 
@@ -59,6 +60,7 @@ vi.mock('@/lib/customProviders', () => ({
 import {
   ProviderConnectionDialog,
 } from '@/components/settings/ProviderConnectionDialog';
+import { toast } from '@/lib/toast';
 import { createCustomProvider, readCustomProviderKey, updateCustomProvider } from '@/lib/customProviders';
 
 const localizedPreset: ProviderPreset = {
@@ -558,6 +560,101 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     return vi.mocked(updateCustomProvider).mock.calls[0];
   }
 
+  it.each(['timeout', 'empty'] as const)('saves the correct chat and image outputs after an editor refresh with an image catalog %s', async phase => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const row = (id: string, output: string[]) => ({ id, architecture: { input_modalities: ['text'], output_modalities: output } });
+    const listing = await collectModelDiscoveryPagesWithStatus({
+      data: [row('fixture/prism', ['text']), row('fixture/plain', ['text'])],
+    }, baseUrl + '/models', async url => {
+      if (phase === 'timeout' && url.endsWith('=image')) throw new Error('image catalog unavailable');
+      return { data: [] };
+    });
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: listing.models!, complete: listing.complete,
+    });
+    await open('pi', { id: 'studio', name: 'Studio', runtimes: { pi: {
+      baseUrl, wireProtocol: 'openai-chat',
+      models: [
+        { id: 'fixture/prism', name: 'Prism', defaultEnabled: false, discoveredMetadata: {
+          mode: 'image_generation', modalities: { input: ['text'], output: ['text', 'image'] },
+        } },
+        { id: 'fixture/plain', name: 'Plain' },
+      ],
+    } } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+    await screen.findByRole('heading', { name: 'settings.providers.custom.fetch.pickerTitle' });
+    fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.custom\.fetch\.confirm/ }));
+    save();
+    const [config] = await saved();
+    const provider = buildUserProvider(config);
+    expect(provider.models.pi!.filter(m => isModelSelectableForNewRoute(m, { userProvider: true })).map(m => m.id))
+      .toEqual(['fixture/prism', 'fixture/plain']);
+    expect((provider.imageModels ?? []).map(m => m.id)).toEqual(phase === 'timeout' ? ['fixture/prism'] : []);
+    const prism = config.runtimes.pi!.models.find(m => m.id === 'fixture/prism')!;
+    expect(prism.defaultEnabled).toBe(false);
+    expect(prism.discoveredMetadata?.mode).toBe(phase === 'timeout' ? 'image_generation' : 'chat');
+    expect(provider.models.pi!.find(model => model.id === prism.id)?.mode)
+      .toBe(phase === 'timeout' ? 'image_generation' : 'chat');
+    expect(prism.discoveredMetadata?.modalities?.output).toEqual(phase === 'timeout' ? ['text', 'image'] : ['text']);
+  });
+
+  it('keeps a mixed model chat-selectable when the API key changes before an incomplete image catalog refresh', async () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const row = { id: 'fixture/prism', architecture: { input_modalities: ['text'], output_modalities: ['text'] } };
+    const listing = await collectModelDiscoveryPagesWithStatus({ data: [row] }, baseUrl + '/models', async url => {
+      if (url.endsWith('=image')) throw new Error('image catalog unavailable');
+      return { data: [] };
+    });
+    vi.mocked(window.electronAPI.maker.fetchProviderModels).mockResolvedValue({
+      ok: true, models: listing.models!, complete: listing.complete,
+    });
+    await open('pi', { id: 'studio', name: 'Studio', runtimes: { pi: {
+      baseUrl, wireProtocol: 'openai-chat',
+      models: [{ id: 'fixture/prism', name: 'Prism', discoveredMetadata: {
+        mode: 'image_generation', modalities: { input: ['text'], output: ['text', 'image'] },
+      } }],
+    } } });
+    fireEvent.change(keyInput(), { target: { value: 'changed-key' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+    await screen.findByRole('heading', { name: 'settings.providers.custom.fetch.pickerTitle' });
+    fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.custom\.fetch\.confirm/ }));
+    save();
+    const [config] = await saved();
+    const provider = buildUserProvider(config);
+    expect(provider.models.pi!.filter(m => isModelSelectableForNewRoute(m, { userProvider: true })).map(m => m.id))
+      .toEqual(['fixture/prism']);
+    expect((provider.imageModels ?? []).map(m => m.id)).toEqual(['fixture/prism']);
+    const prism = config.runtimes.pi!.models.find(m => m.id === 'fixture/prism')!;
+    expect(prism.discoveredMetadata?.mode).toBe('image_generation');
+    expect(prism.discoveredMetadata?.modalities?.output).toEqual(['text', 'image']);
+  });
+
+  it('keeps a late editor catalog from a closed connection out of the next saved connection', async () => {
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const config = (id: string): CustomProviderConfig => ({ id, name: id, runtimes: {
+      pi: { baseUrl, wireProtocol: 'openai-chat', models: [{ id: 'shared-id', name: id }] },
+    } });
+    let release!: () => void;
+    const fetch = vi.mocked(window.electronAPI.maker.fetchProviderModels);
+    fetch.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ok: true, models: [{ id: 'shared-id', name: 'Old discovery', discoveredMetadata: {
+        mode: 'image_generation', modalities: { input: ['text'], output: ['text', 'image'] },
+      } }] });
+    }));
+    await open('pi', config('studio-a'));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    cleanup();
+    await open('pi', config('studio-b'));
+    await act(async () => release());
+    expect(screen.queryByRole('heading', { name: 'settings.providers.custom.fetch.pickerTitle' })).toBeNull();
+    save();
+    const [updated] = await saved();
+    expect(updated.id).toBe('studio-b');
+    expect(updated.runtimes.pi?.models).toEqual([{ id: 'shared-id', name: 'studio-b' }]);
+    expect(buildUserProvider(updated).imageModels ?? []).toEqual([]);
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('updates selected keys from %s without changing runtime configuration', async (source) => {
     await open(source);
     expect(screen.queryByRole('group', { name: scopeLabel })).toBeNull();
@@ -751,5 +848,101 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     expect((within(screen.getByRole('group', { name: scopeLabel })).getAllByRole('checkbox')[0] as HTMLInputElement).checked).toBe(false);
     save();
     expect((await saved())[1]).toEqual({ 'claude-code': 'fake-cc-new-key', codex: 'fake-pi-new-key', pi: 'fake-pi-new-key' });
+  });
+});
+
+describe('ProviderConnectionDialog realtime voice URL guidance', () => {
+  const hint = 'settings.providers.connection.realtimeHttpsRequired';
+  const http = 'http://gateway.example/v1';
+  const modalities = { input: ['audio'], output: ['audio'] };
+
+  async function open(models: NonNullable<CustomProviderConfig['runtimes']['codex']>['models']) {
+    vi.mocked(readCustomProviderKey).mockResolvedValue('fixture-key');
+    await act(async () => {
+      render(<ProviderConnectionDialog
+        initial={{ id: 'gateway', name: 'Example Gateway', runtimes: { codex: { baseUrl: http, models } } }}
+        focusAgent="codex" onSaved={vi.fn()} onClose={vi.fn()}
+      />);
+    });
+    return screen.getByLabelText('settings.providers.custom.fields.baseUrl');
+  }
+
+  it('explains the non-loopback HTTP block and removes the hint for HTTPS and loopback HTTP', async () => {
+    const input = await open([{ id: 'voice', name: 'Voice', mode: 'realtime', modalities }]);
+    expect(input.getAttribute('aria-describedby')).toBe(screen.getByText(hint).id);
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    for (const url of ['https://gateway.example/v1', 'http://localhost:8080/v1', 'http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1']) {
+      fireEvent.change(input, { target: { value: url } });
+      expect(screen.queryByText(hint)).toBeNull();
+    }
+    fireEvent.change(input, { target: { value: http } });
+    expect(screen.getByText(hint)).toBeTruthy();
+  });
+
+  it('does not show realtime voice guidance for unrelated models on the same HTTP connection', async () => {
+    await open([
+      { id: 'chat', name: 'Chat', mode: 'chat' },
+      { id: 'dictation', name: 'Dictation', mode: 'realtime', modalities: { input: ['audio'], output: ['text'] } },
+      { id: 'speech', name: 'Speech', mode: 'audio_speech' },
+    ]);
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+});
+
+describe.each(['add', 'edit'])('ProviderConnectionDialog no-auth URLs (%s)', mode => {
+  const prefix = 'settings.providers.custom.';
+  const local = 'http://127.0.0.1:11434';
+  const click = (action: string) => fireEvent.click(screen.getByRole('button', { name: prefix + action }));
+
+  async function open(baseUrl: string) {
+    const maker = window.electronAPI.maker;
+    maker.testProviderConnection = vi.fn(async () => ({ ok: false, latencyMs: 1, detail: 'unreachable' }));
+    const runtimes = { codex: { baseUrl, models: [{ id: 'model-a', name: 'Model A' }] } };
+    if (mode === 'add') {
+      i18nState.language = 'en';
+      vi.mocked(maker.listProviderPresets).mockResolvedValue({ presets: [{ ...localizedPreset, runtimes }] });
+      renderDialog();
+      fireEvent.click(await findReadyPresetTrigger());
+      fireEvent.click(await screen.findByRole('option', { name: 'English Provider' }));
+    } else {
+      const initial: CustomProviderConfig = {
+        id: 'local', name: 'Local', auth: { method: 'none' },
+        runtimes: { codex: { ...runtimes.codex, baseUrl: 'http://localhost:4000' } },
+      };
+      render(<ProviderConnectionDialog initial={initial} focusAgent="codex" onSaved={vi.fn()} onClose={vi.fn()} />);
+    }
+    fireEvent.click(await screen.findByRole('tab', { name: prefix + 'protocol.codex' }));
+    const input = screen.getByLabelText(prefix + 'fields.baseUrl');
+    if (mode === 'edit') fireEvent.change(input, { target: { value: baseUrl } });
+    expect((input as HTMLInputElement).value).toBe(baseUrl);
+    return maker;
+  }
+
+  it.each([
+    ['http://192.168.1.20:11434', 'noAuthLoopbackOnly'],
+    ['http://', 'baseUrlInvalid'],
+    ['ftp://example.org', 'baseUrlInvalid'],
+  ])('explains why %s is blocked before any request or write', async (baseUrl, reason) => {
+    const maker = await open(baseUrl);
+    const message = prefix + 'errors.' + reason;
+    click('test.button');
+    expect(toast.error).toHaveBeenNthCalledWith(1, message);
+    click('fetch.button');
+    expect(toast.error).toHaveBeenNthCalledWith(2, message);
+    click('save');
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(maker.testProviderConnection).not.toHaveBeenCalled();
+    expect(maker.fetchProviderModels).not.toHaveBeenCalled();
+    expect(createCustomProvider).not.toHaveBeenCalled();
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+  });
+
+  it.each(['test.button', 'fetch.button', 'save'])('allows loopback for %s', async action => {
+    const maker = await open(local);
+    click(action);
+    const save = mode === 'add' ? createCustomProvider : updateCustomProvider;
+    const expected = action === 'save' ? save : action === 'test.button' ? maker.testProviderConnection : maker.fetchProviderModels;
+    await waitFor(() => expect(expected).toHaveBeenCalledTimes(1));
+    expect(toast.error).not.toHaveBeenCalledWith(prefix + 'errors.noAuthLoopbackOnly');
   });
 });

@@ -95,4 +95,35 @@ describe('sharedTask input uses the task Agent authority', () => {
       assertSharedTaskQueueMutation({ ...capture, isCurrent: () => false }, 'task', 'input.withdraw', stamped),
     ).toThrow(/PERMISSION_DENIED/);
   });
+
+  it('rejects reserved question-reply clientIds from guest inputs except explicit live answered replies', () => {
+    const task = { agentKind: 'pi' as const, workingDir: 'host-workdir', model: 'host-model', permissionMode: 'ask' as const };
+    for (const clientId of [
+      'question-reply:followup:q1:1',
+      'question-reply:answered:q1:1',
+      'question-reply:q1:1',
+    ]) {
+      expect(() => stampSharedTaskInput({ ...item, clientId, chatMessage: { clientId, role: 'user', content: 'hello' } }, capture, task))
+        .toThrow(/PERMISSION_DENIED/);
+      expect(() => stampSharedTaskInput({ ...item, chatMessage: { clientId, role: 'user', content: 'hello' } }, capture, task))
+        .toThrow(/PERMISSION_DENIED/);
+    }
+    expect(() => stampSharedTaskInput(
+      { ...item, clientId: 'question-reply:followup:q1:1', chatMessage: { clientId: 'question-reply:followup:q1:1', role: 'user', content: 'hello' } },
+      capture, task, { allowAnsweredQuestionReply: true },
+    )).toThrow(/PERMISSION_DENIED/);
+    expect(() => stampSharedTaskInput(
+      { ...item, clientId: 'question-reply:answered:q1:1', chatMessage: { clientId: 'question-reply:followup:q1:1', role: 'user', content: 'hello' } },
+      capture, task, { allowAnsweredQuestionReply: true },
+    )).toThrow(/PERMISSION_DENIED/);
+    const answered = stampSharedTaskInput(
+      { ...item, clientId: 'question-reply:answered:q1:1', chatMessage: { clientId: 'question-reply:answered:q1:1', role: 'user', content: 'hello' } },
+      capture, task, { allowAnsweredQuestionReply: true },
+    );
+    expect(answered.clientId).toBe('question-reply:answered:q1:1');
+    expect(answered.sharedTaskAuthor).toEqual(author);
+    const plain = stampSharedTaskInput(item, capture, task);
+    expect(plain.clientId).toBe('message');
+    expect(plain.sharedTaskAuthor).toEqual(author);
+  });
 });

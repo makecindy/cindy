@@ -19,6 +19,8 @@ import {
   ghostPanelLoopbackEmbedAllowed,
 } from '../../../shared/ghost.js';
 import { getActiveAppSession, type ActiveAppSession } from '../../appSessionState.js';
+import { isHostClientMode } from '../../host-client-mode.js';
+import { assertEmbeddedPluginPipeOwner } from '../pluginPipeOwnershipCore.js';
 import { ownerScopedGhostPartition, ownerScopedGhostPartitionForInstalledGhost } from '../ghostWebviewPartition.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { GHOST_BOOT_PATH, GHOST_MAIL_SDK_PATH, ghostBootHtml, ghostFileMime, mediaTypeForLibraryPath, resolveGhostFilePath } from './ghostFiles.js';
@@ -63,7 +65,7 @@ export function registerGhostWebContents(id: number): void {
 const logicWebContentsToGhost = new Map<number, string>();
 
 export function ghostIdForLogicWebContents(webContentsId: number): string | null {
-  return logicWebContentsToGhost.get(webContentsId) ?? null;
+  return isHostClientMode() ? null : (logicWebContentsToGhost.get(webContentsId) ?? null);
 }
 
 export function sendToGhostLogic(ghostId: string, payload: unknown): boolean {
@@ -589,8 +591,9 @@ class ElectronSandboxHandle implements SandboxHandle {
     registerGhostProtocol(partition, ghost, ghostProtocolOwnerSnapshot(activeOwner));
     this.win = new BrowserWindow({
       show: false,
-      width: 480,
-      height: 320,
+      frame: false,
+      width: 1,
+      height: 1,
       webPreferences: createSecureWebPreferences({
         partition,
         preload: GHOST_PRELOAD_PATH,
@@ -641,6 +644,7 @@ export function setGhostSandboxDevToolsDisabled(disabled: boolean): void {
 
 export const electronSandboxAdapter: SandboxHostAdapter = {
   create(ghost: InstalledGhost): SandboxHandle {
+    assertEmbeddedPluginPipeOwner(isHostClientMode());
     log.info('spawn ghost sandbox', { id: ghost.manifest.id });
     return new ElectronSandboxHandle(ghost);
   },

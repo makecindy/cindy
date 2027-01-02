@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { promises as fs, statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from 'node:fs';
+import { promises as fs, statSync, unwatchFile, watchFile, type Stats } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -11,7 +11,7 @@ import type {
   PiManagedCommandFailure,
   PiNativePackageEntry,
 } from '@cindy/maker-core';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import {
@@ -24,6 +24,7 @@ import {
   type PiPackageView,
 } from '../../shared/piPackages.js';
 import { createLogger } from '../logger.js';
+import { watchPath, type PathWatcher } from '../pathWatch.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import {
@@ -81,6 +82,8 @@ export interface PiPackageStorePorts {
   assertWritable?: () => void;
   isProfileHeld?: () => boolean;
 }
+
+export const PALETTE_INSPECTION_REUSE_MS = 60_000;
 
 export function createPiPackageStore(ports: PiPackageStorePorts) {
 const { getUserDataDir, getReadyBinaryPath, updateReadyPiBinary, piBinaryUpdateFailureStage, assertWritable, isProfileHeld } = ports;
@@ -146,7 +149,7 @@ let lastNotifiedRuntimeChangeToken: string | null | undefined;
 let lastExternallyNotifiedRuntimeChangeToken: string | null | undefined;
 let changeTokenReadInFlight: Promise<void> | undefined;
 let changeTokenReadQueued = false;
-let changeTokenDirectoryWatcher: FSWatcher | undefined;
+let changeTokenDirectoryWatcher: PathWatcher | undefined;
 let changeTokenDirectoryIdentity: string | undefined;
 const changeTokenWatchListener = () => {
   detachReplacedChangeTokenDirectoryWatcher();
@@ -373,10 +376,10 @@ function stopPiPackageChangeTokenWatcher(): void {
 
 function watchPiPackageChangeTokenDirectory(): void {
   if (!changeTokenWatcherActive || changeTokenDirectoryWatcher) return;
-  let watcher: FSWatcher;
+  let watcher: PathWatcher;
   const directoryName = path.basename(packageHome());
   try {
-    watcher = watch(packageHome(), { persistent: false }, (_event, fileName) => {
+    watcher = watchPath(packageHome(), { persistent: false }, (_event, fileName) => {
       const name = fileName ? String(fileName) : null;
       if (name === directoryName) {
         if (changeTokenDirectoryWatcher === watcher) {
@@ -637,14 +640,26 @@ async function close(): Promise<void> {
   stopPiPackageChangeTokenWatcher();
   await whenMutationsIdle();
 }
-let inspectionPromise: Promise<InspectedPackage[]> | undefined;
+let inspectionPromise: Promise<ServedInspection> | undefined;
+interface PaletteRead {
+  id?: string;
+  kind: 'commands' | 'skills';
+}
+const paletteInspections = new Map<string, {
+  kind: PaletteRead['kind'];
+  identity: string;
+  pending: Promise<ServedInspection>;
+  timer: NodeJS.Timeout;
+}>();
 interface InspectionCacheEntry {
   readonly identity: string;
-  readonly expiresAt: number;
+  readonly computedAt: number;
   readonly value: InspectedPackage[];
 }
 let inspectionCache: InspectionCacheEntry | undefined;
 let inspectionGeneration = 0;
+let inspectionWalkSeq = 0;
+let inspectionSettledSeq = 0;
 const snapshotUnavailablePackages = new Map<string, SnapshotUnavailablePackageProjection>();
 const pendingEnabledSources = new Set<string>();
 
@@ -915,7 +930,8 @@ function emptyState(): PiPackageState {
 
 async function readState(): Promise<PiPackageStateReadResult> {
   try {
-    const parsed = JSON.parse(await fs.readFile(statePath(), 'utf8')) as Record<string, unknown>;
+    const text = await fs.readFile(statePath(), 'utf8');
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as Record<string, unknown>;
     const fingerprints = parseApprovedExtensionFingerprints(
       parsed.approvedExtensionFingerprints,
     );
@@ -1407,8 +1423,9 @@ function parsePiPackageListOutput(output: string): ListedPackage[] {
 }
 
 let inFlightPackageList:
-  | { home: string; binary: string; tokenIdentity: string; promise: Promise<ListedPackage[]> }
+  | { home: string; binary: string; tokenIdentity: string; createdAt: number; promise: Promise<ListedPackage[]> }
   | undefined;
+let packageListFreshAfter = 0;
 
 async function runPiPackageListCommand(
   options: { bypassCoalesce?: boolean; tokenIdentity?: string } = {},
@@ -1439,6 +1456,7 @@ async function runPiPackageListCommand(
     && inFlightPackageList.home === home
     && inFlightPackageList.binary === binary
     && inFlightPackageList.tokenIdentity === tokenIdentity
+    && inFlightPackageList.createdAt >= packageListFreshAfter
   ) {
     return inFlightPackageList.promise;
   }
@@ -1446,6 +1464,7 @@ async function runPiPackageListCommand(
     home,
     binary,
     tokenIdentity,
+    createdAt: Date.now(),
     promise: run().finally(() => {
       if (inFlightPackageList === entry) inFlightPackageList = undefined;
     }),
@@ -1781,7 +1800,7 @@ async function collectSkills(
     let name = path.basename(file, path.extname(file));
     let description: string | undefined;
     try {
-      const parsed = matter(await readInspectionMetadata(file, budget, confinementRoot));
+      const parsed = parseFrontmatterDocument(await readInspectionMetadata(file, budget, confinementRoot));
       if (typeof parsed.data.name === 'string' && parsed.data.name.trim()) name = parsed.data.name.trim();
       if (typeof parsed.data.description === 'string' && parsed.data.description.trim()) {
         description = parsed.data.description.trim();
@@ -1886,7 +1905,7 @@ async function promptCommand(
     MAX_DISPLAY_NAME_BYTES,
   );
   try {
-    const parsed = matter(await readInspectionMetadata(file, budget, confinementRoot));
+    const parsed = parseFrontmatterDocument(await readInspectionMetadata(file, budget, confinementRoot));
     const description = typeof parsed.data.description === 'string'
       ? parsed.data.description.trim()
       : '';
@@ -2177,9 +2196,11 @@ async function inspectPackage(
       ...(staleApproval ? { staleApproval: true } : {}),
     };
   } catch (error) {
+    const limit = inspectionLimitDiagnostic(error);
     log.warn('failed to inspect Pi package', {
       source: displaySource,
-      failureCategory: piPackageMutationFailureCategory(error),
+      failureCategory: limit ? 'inspection-limit' : piPackageMutationFailureCategory(error),
+      ...(limit ? { limit } : {}),
       diagnostic: piPackageCommandDiagnostic(error),
     });
     const deterministicLimit = isDurableInspectionFailure(error);
@@ -2367,9 +2388,24 @@ async function inspectAllPackagesUncached(
 
 function invalidateInspectionCache(): void {
   inspectionGeneration += 1;
+  for (const entry of paletteInspections.values()) clearTimeout(entry.timer);
+  paletteInspections.clear();
   inspectionCache = undefined;
   inspectionPromise = undefined;
   inFlightPackageList = undefined;
+  packageListFreshAfter = Date.now();
+}
+
+function isTransientInspectionWarning(warning: PiPackageView['warning']): boolean {
+  return warning === 'inspection-failed' || warning === 'inspection-limit';
+}
+
+interface ServedInspection {
+  inspected: InspectedPackage[];
+  computedAt: number;
+  identityMismatch?: boolean;
+  superseded?: boolean;
+  incomplete?: boolean;
 }
 
 async function inspectionTokenIdentity(tokenPath: string): Promise<string> {
@@ -2404,52 +2440,119 @@ async function inspectionIdentity(): Promise<string> {
   ]);
 }
 
-async function inspectAllPackages(
+async function inspectAllPackagesServed(
   startupTiming?: PiPackageStartupTiming,
-  options: { bypassListCoalesce?: boolean } = {},
-): Promise<InspectedPackage[]> {
-  if (inspectionPromise) {
+  options: { bypassListCoalesce?: boolean; reuseMs?: number; paletteRead?: PaletteRead } = {},
+): Promise<ServedInspection> {
+  const reuseMs = options.reuseMs ?? INSPECTION_CACHE_MS;
+  const bypassListCoalesce = options.bypassListCoalesce === true || reuseMs === 0;
+  if (bypassListCoalesce) {
+    packageListFreshAfter = Date.now();
+    inFlightPackageList = undefined;
+  }
+  if (inspectionPromise && reuseMs > 0 && !bypassListCoalesce) {
     const pending = inspectionPromise;
-    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    const joined = await measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    if (!joined.superseded && !joined.identityMismatch && Date.now() - joined.computedAt < reuseMs) return joined;
   }
   const identityAtStart = await inspectionIdentity();
+  const read = reuseMs === 0 ? options.paletteRead : undefined;
+  const id = typeof read?.id === 'string' && read.id.length <= 64 ? read.id : undefined;
+  if (read && id) {
+    const pair = paletteInspections.get(id);
+    if (pair) {
+      clearTimeout(pair.timer);
+      paletteInspections.delete(id);
+      if (pair.kind !== read.kind && pair.identity === identityAtStart) {
+        const joined = await pair.pending.catch(() => undefined);
+        if (joined && !joined.incomplete && !joined.superseded && !joined.identityMismatch) return joined;
+        return inspectAllPackagesServed(startupTiming, { ...options, paletteRead: undefined });
+      }
+    }
+  }
   if (inspectionCache && inspectionCache.identity === identityAtStart
-    && inspectionCache.expiresAt > Date.now()) {
-    return inspectionCache.value;
+    && Date.now() - inspectionCache.computedAt < reuseMs) {
+    return { inspected: inspectionCache.value, computedAt: inspectionCache.computedAt };
   }
-  if (inspectionPromise) {
+  if (inspectionPromise && reuseMs > 0) {
     const pending = inspectionPromise;
-    return measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    const joined = await measurePiPackageStartupStage(startupTiming, 'package-inspection', () => pending);
+    if (!joined.superseded && !joined.identityMismatch && Date.now() - joined.computedAt < reuseMs) return joined;
   }
+  const walkSeq = ++inspectionWalkSeq;
+  const capturedAt = Date.now();
+  const settleWalk = (): boolean => {
+    const settledSeqBefore = inspectionSettledSeq;
+    inspectionSettledSeq = Math.max(inspectionSettledSeq, walkSeq);
+    return walkSeq < settledSeqBefore;
+  };
+  const evictStaleSameIdentityCache = (superseded: boolean): void => {
+    if (!superseded && inspectionCache?.identity === identityAtStart && inspectionCache.computedAt <= capturedAt) {
+      inspectionCache = undefined;
+    }
+  };
+  const settleRejectedWalk = (): void => {
+    evictStaleSameIdentityCache(settleWalk());
+  };
   const pending = inspectAllPackagesUncached({
     startupTiming,
     identityAtStart,
-    bypassListCoalesce: options.bypassListCoalesce,
+    bypassListCoalesce,
   }).then(async (value) => {
-    if (await inspectionIdentity() === identityAtStart) {
-      inspectionCache = {
-        identity: identityAtStart,
-        expiresAt: Date.now() + INSPECTION_CACHE_MS,
-        value,
+    try {
+      const incomplete = value.some((pkg) => isTransientInspectionWarning(pkg.view.warning));
+      const identityUnchanged = await inspectionIdentity() === identityAtStart;
+      const superseded = settleWalk();
+      if (!superseded && !incomplete && identityUnchanged) {
+        if (inspectionCache?.identity === identityAtStart && inspectionCache.computedAt > capturedAt) {
+          return { inspected: inspectionCache.value, computedAt: inspectionCache.computedAt };
+        }
+        inspectionCache = { identity: identityAtStart, computedAt: capturedAt, value };
+        return { inspected: value, computedAt: capturedAt };
+      }
+      evictStaleSameIdentityCache(superseded);
+      return {
+        inspected: value,
+        computedAt: capturedAt,
+        ...(superseded
+          ? { superseded: true }
+          : identityUnchanged ? { incomplete: true } : { identityMismatch: true }),
       };
+    } catch (error) {
+      settleRejectedWalk();
+      throw error;
     }
-    return value;
+  }, (error) => {
+    settleRejectedWalk();
+    throw error;
   }).finally(() => {
     if (inspectionPromise === pending) inspectionPromise = undefined;
   });
+  if (read && id && paletteInspections.size < 32) {
+    const timer = setTimeout(() => paletteInspections.delete(id), PALETTE_INSPECTION_REUSE_MS);
+    timer.unref();
+    paletteInspections.set(id, { kind: read.kind, identity: identityAtStart, pending, timer });
+  }
   inspectionPromise = pending;
   return pending;
+}
+
+async function inspectAllPackages(
+  startupTiming?: PiPackageStartupTiming,
+  options: { bypassListCoalesce?: boolean; reuseMs?: number } = {},
+): Promise<InspectedPackage[]> {
+  return (await inspectAllPackagesServed(startupTiming, options)).inspected;
 }
 
 async function inspectAllPackagesFreshUnderMutationLock(
   options: {
     startupTiming?: PiPackageStartupTiming;
   } = {},
-): Promise<InspectedPackage[]> {
+): Promise<ServedInspection> {
   const staleInspection = inspectionPromise;
   if (staleInspection) await staleInspection.catch(() => undefined);
   invalidateInspectionCache();
-  return inspectAllPackages(options.startupTiming, { bypassListCoalesce: true });
+  return inspectAllPackagesServed(options.startupTiming, { bypassListCoalesce: true });
 }
 
 async function projectNativePackageViews(
@@ -2485,7 +2588,7 @@ async function listPiPackagesNow(): Promise<PiPackageListResult> {
     if (
       inspectionCache
       && inspectionCache.identity === identityAtStart
-      && inspectionCache.expiresAt > Date.now()
+      && Date.now() - inspectionCache.computedAt < INSPECTION_CACHE_MS
     ) {
       return {
         available: true,
@@ -2619,7 +2722,8 @@ async function readNativePackageSettingsText(home: string): Promise<string> {
 async function readNativePackageObjectSpecs(): Promise<Map<string, Record<string, unknown>> | null> {
   try {
     const home = await fs.realpath(packageHome());
-    const parsed = JSON.parse(await readNativePackageSettingsText(home)) as { packages?: unknown };
+    const text = await readNativePackageSettingsText(home);
+    const parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as { packages?: unknown };
     if (!Array.isArray(parsed.packages)) return new Map();
     return new Map(parsed.packages.flatMap((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
@@ -2664,6 +2768,9 @@ async function resolveManagedPiPackageResources(
     snapshotRoot?: string;
     snapshotLimits?: PiPackageSnapshotLimits;
     startupTraceId?: string;
+    palettePreview?: boolean;
+    forceReload?: boolean;
+    paletteRefreshId?: string;
   },
 ): Promise<PiManagedPackageResources> {
   const startupTiming = createPiPackageStartupTiming(options?.startupTraceId);
@@ -2673,9 +2780,20 @@ async function resolveManagedPiPackageResources(
   }
   try {
     const resolveResources = async (forceFresh = false): Promise<PiManagedPackageResources> => {
-      const inspected = forceFresh
+      const served: ServedInspection = forceFresh
         ? await inspectAllPackagesFreshUnderMutationLock({ startupTiming })
-        : await inspectAllPackages(startupTiming);
+        : await inspectAllPackagesServed(
+            startupTiming,
+            {
+              paletteRead: { id: options?.paletteRefreshId, kind: 'skills' },
+              reuseMs: options?.forceReload
+                ? 0
+                : options?.palettePreview
+                  ? PALETTE_INSPECTION_REUSE_MS
+                  : INSPECTION_CACHE_MS,
+            },
+          );
+      const inspected = served.inspected;
       if (snapshotRoot) {
         const staleApprovals = inspected
           .filter((pkg) => pkg.staleApproval)
@@ -2685,7 +2803,7 @@ async function resolveManagedPiPackageResources(
           await publishPiPackagesChanged();
         }
       }
-      const resources = {
+      const resources: PiManagedPackageResources = {
         extensions: [...new Set(inspected.flatMap((pkg) => pkg.launch.extensions))],
         skills: inspected.flatMap((pkg) => pkg.launch.skills),
         promptTemplates: [...new Set(inspected.flatMap((pkg) => pkg.launch.promptTemplates))],
@@ -2920,10 +3038,19 @@ async function resolveManagedPiPackageResources(
   }
 }
 
-async function listManagedPiPromptCommands(): Promise<Array<{ name: string; description: string }>> {
+async function listManagedPiPromptCommands(
+  options: boolean | { forceReload?: boolean; palettePreview?: boolean; paletteRefreshId?: string } = false,
+): Promise<Array<{ name: string; description: string }>> {
+  const forceReload = typeof options === 'boolean' ? options : options.forceReload === true;
+  const palettePreview = typeof options === 'boolean'
+    ? !forceReload
+    : options.palettePreview ?? !forceReload;
   await mutationTail;
   try {
-    const inspected = await inspectAllPackages();
+    const { inspected } = await inspectAllPackagesServed(undefined, {
+      reuseMs: forceReload ? 0 : palettePreview ? PALETTE_INSPECTION_REUSE_MS : INSPECTION_CACHE_MS,
+      paletteRead: { id: typeof options === 'boolean' ? undefined : options.paletteRefreshId, kind: 'commands' },
+    });
     return inspected.flatMap((pkg) => (
       snapshotUnavailableWarningForPackage(pkg) ? [] : pkg.promptCommands
     ));
@@ -3134,6 +3261,14 @@ class PiPackageSnapshotLimitError extends Error {
     super('Pi extension snapshot exceeds the safe resource limit');
     this.name = 'PiPackageSnapshotLimitError';
   }
+}
+
+function inspectionLimitDiagnostic(
+  error: unknown,
+): { scope: 'package' | 'aggregate'; reason: PiPackageSnapshotLimitReason } | undefined {
+  if (error instanceof PiPackageInspectionLimitError) return { scope: 'package', reason: error.reason };
+  if (error instanceof PiPackageSnapshotLimitError) return { scope: error.scope, reason: error.reason };
+  return undefined;
 }
 
 function isDurableInspectionFailure(error: unknown): boolean {

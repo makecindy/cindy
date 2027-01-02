@@ -2,6 +2,7 @@
 import { StrictMode, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
+  type VoiceConversationApi,
   type VoiceConversationModel,
   type VoiceConversationEvent,
 } from '@/../shared/voiceConversation';
@@ -53,7 +54,7 @@ import type { ChatMessage } from '@/lib/makerChatStore';
 import type { VoiceTaskFailure } from '../VoiceReplyTracker';
 let models: VoiceConversationModel[];
 let inputEvent: (event: VoiceConversationEvent) => void;
-const start = vi.fn(async () => ({ callId: 'call' }));
+const start = vi.fn<VoiceConversationApi['start']>(async () => ({ callId: 'call' }));
 const refresh = vi.fn(async () => undefined);
 beforeEach(() => {
   vi.clearAllMocks();
@@ -102,6 +103,33 @@ it('starts an explicitly selected realtime call without requiring any TTS model'
   expect(audio.start).toHaveBeenCalledOnce();
   expect(configure).not.toHaveBeenCalled();
   expect(ttsModels).not.toHaveBeenCalled();
+});
+it('shows the server-confirmed realtime model in the toolbar, updates it, and clears it when missing or ended', async () => {
+  const realtimeSelection = { mode: 'realtime' as const, providerId: 'xd', modelId: 'cindy/realtime', protocol: 'openai-realtime' as const, voice: 'marin' };
+  vi.mocked(window.electronAPI.voiceConversation.preference).mockResolvedValue({ selection: null, customized: false, realtimeSelection });
+  window.electronAPI.voiceConversation.realtimeModels = async () => [{ ...realtimeSelection, id: realtimeSelection.modelId, name: 'Realtime', providerName: 'Cindy AI', protocolLocked: true }];
+  start.mockResolvedValueOnce({ callId: 'call', serverModel: 'gpt-realtime-2-2026-09-01' });
+  render(panel());
+  await waitFor(() => expect(audio.start).toHaveBeenCalledOnce());
+  expect(screen.getByText('gpt-realtime-2-2026-09-01')).toBeTruthy();
+  expect(screen.queryByText('cindy/realtime')).toBeNull();
+  await act(async () => {
+    inputEvent({ callId: 'call', event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' } });
+  });
+  expect(screen.getByText('gpt-realtime-2-2026-10-01')).toBeTruthy();
+  expect(screen.queryByText('gpt-realtime-2-2026-09-01')).toBeNull();
+  await act(async () => {
+    inputEvent({ callId: 'call', event: { type: 'realtime-model' } });
+  });
+  expect(screen.queryByText('gpt-realtime-2-2026-10-01')).toBeNull();
+  await act(async () => {
+    inputEvent({ callId: 'call', event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-02' } });
+  });
+  expect(screen.getByText('gpt-realtime-2-2026-10-02')).toBeTruthy();
+  await act(async () => {
+    inputEvent({ callId: 'call', event: { type: 'ended' } });
+  });
+  expect(screen.queryByText('gpt-realtime-2-2026-10-02')).toBeNull();
 });
 it('opens configuration when a saved realtime connection is unavailable without falling back to TTS', async () => {
   vi.mocked(window.electronAPI.voiceConversation.preference).mockResolvedValue({ selection: { modelId: 'tts', voice: 'alloy' }, customized: false,
@@ -839,6 +867,22 @@ it('uses explicit assistantLabel (e.g. Cindy) on ordinary task voice transcripts
   expect(screen.getByText('bots.voiceMode.companion')).toBeTruthy();
 });
 
+it('explains an incompatible companion before capture and retries without changing voice settings', async () => {
+  models = [{ id: 'tts', name: 'Speech', defaultVoice: 'alloy' }];
+  start.mockRejectedValueOnce(new Error('[VOICE_MODEL_UNAVAILABLE] Speech calls are unavailable'));
+  render(panel());
+
+  await screen.findByText('bots.voiceMode.errors.companionSpeechUnsupported');
+  expect(screen.getByRole('status').textContent).toBe('bots.voiceMode.status.notStarted');
+  expect(audio.start).not.toHaveBeenCalled();
+  expect(configure).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+  await waitFor(() => expect(audio.start).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(window.electronAPI.voiceConversation.setPreference).not.toHaveBeenCalled();
+});
+
 it('starts a remote desktop voice call without reading local voice settings and shows host errors inline', async () => {
   const onConfigure = vi.fn();
   const effectiveConfig = vi.fn();
@@ -877,4 +921,66 @@ it('starts a remote desktop voice call without reading local voice settings and 
     }),
   );
   expect(screen.getByText('Dash Mac Studio · Cindy')).toBeTruthy();
+});
+
+it('renders every handoff status and progress link for a single turn with multiple handoffs', () => {
+  const openTask = vi.fn();
+  const partialFailureRecord: VoiceCallRecord = {
+    version: 1,
+    callId: 'multi-partial',
+    startedAt: 1000,
+    turns: [
+      {
+        id: 'u1',
+        role: 'user',
+        text: '查一下明天的天气，再给小王发消息说会议改到三点',
+        createdAt: 1100,
+        complete: true,
+      },
+    ],
+    handoffs: [
+      { id: 'voice-task:multi-partial:u1', inputId: 'u1', text: '查一下明天的天气', state: 'accepted' },
+      {
+        id: 'voice-task:multi-partial:2:u1',
+        inputId: 'u1',
+        text: '给小王发消息说会议改到三点',
+        state: 'failed',
+      },
+    ],
+  };
+  const view = render(<VoiceCallTranscript record={partialFailureRecord} onOpenTask={openTask} />);
+  const firstButton = screen.getByRole('button', {
+    name: 'bots.voiceMode.viewTaskProgress: 查一下明天的天气',
+  });
+  expect(firstButton.textContent).toContain('查一下明天的天气');
+  expect(firstButton.textContent).toContain('bots.voiceMode.handoff.accepted');
+  fireEvent.click(firstButton);
+  expect(openTask).toHaveBeenCalledWith('voice-task:multi-partial:u1');
+  expect(
+    screen.getByText('给小王发消息说会议改到三点 · bots.voiceMode.handoff.failed'),
+  ).toBeTruthy();
+
+  const allAcceptedRecord: VoiceCallRecord = {
+    ...partialFailureRecord,
+    handoffs: [
+      { id: 'voice-task:multi-partial:u1', inputId: 'u1', text: '查一下明天的天气', state: 'accepted' },
+      {
+        id: 'voice-task:multi-partial:2:u1',
+        inputId: 'u1',
+        text: '给小王发消息说会议改到三点',
+        state: 'completed',
+      },
+    ],
+  };
+  view.rerender(<VoiceCallTranscript record={allAcceptedRecord} onOpenTask={openTask} />);
+  const weatherButton = screen.getByRole('button', {
+    name: 'bots.voiceMode.viewTaskProgress: 查一下明天的天气',
+  });
+  const messageButton = screen.getByRole('button', {
+    name: 'bots.voiceMode.viewTaskProgress: 给小王发消息说会议改到三点',
+  });
+  expect(weatherButton.textContent).toContain('bots.voiceMode.handoff.accepted');
+  expect(messageButton.textContent).toContain('bots.voiceMode.handoff.completed');
+  fireEvent.click(messageButton);
+  expect(openTask).toHaveBeenLastCalledWith('voice-task:multi-partial:2:u1');
 });

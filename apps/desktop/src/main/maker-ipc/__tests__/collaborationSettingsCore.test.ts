@@ -2,10 +2,10 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { afterEach, beforeEach, expect, it } from 'vitest';
-import { withCrossProcessLock } from '../../device-link/crossProcessLock.js';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as locks from '../../device-link/crossProcessLock.js';
 import { readHostCollaborationSettings } from '../../maker-host/collaborationSettingsCore.js';
-import { createCollaborationSettingsCommands } from '../collaborationSettingsCore.js';
+import { createCollaborationPortableSettings, createCollaborationSettingsCommands } from '../collaborationSettingsCore.js';
 
 let root: string;
 let profile: string;
@@ -47,7 +47,7 @@ it.each(['set','reset'] as const)('rechecks original admission after the real se
   await commands('set', args('workerIdleReleaseMinutes', 7), allow, allow);
   const before = await fs.readFile(file);
   const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-  const held = withCrossProcessLock(file + '.lock', { label: 'collaboration-test' }, async status => {
+  const held = locks.withCrossProcessLock(file + '.lock', { label: 'collaboration-test' }, async status => {
     expect(status.held).toBe(true);
     entered.resolve();
     await resume.promise;
@@ -62,6 +62,32 @@ it.each(['set','reset'] as const)('rechecks original admission after the real se
   expect(await fs.readFile(file)).toEqual(before);
 });
 
+it('orders a delayed edit before reset across command instances for the same profile', async () => {
+  const other = createCollaborationSettingsCommands(profile, { info() {}, warn() {} });
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const acquire = locks.withCrossProcessLock;
+  const lock = vi.spyOn(locks, 'withCrossProcessLock').mockImplementationOnce(async (...params) => {
+    entered.resolve();
+    await resume.promise;
+    return acquire(...params);
+  });
+  try {
+    const edit = commands('set', args('workerHardLimit', 12), allow, allow);
+    await entered.promise;
+    const reset = other('reset', [], allow, allow);
+    const attempts = lock.mock.calls.length;
+    resume.resolve();
+    const [saved, restored] = await Promise.all([edit, reset]);
+    expect(attempts).toBe(1);
+    expect(saved.workerHardLimit).toBe(12);
+    expect(restored.isCustomized).toBe(false);
+    expect(await readHostCollaborationSettings(profile)).toEqual(restored);
+  } finally {
+    resume.resolve();
+    lock.mockRestore();
+  }
+});
+
 it('serializes independent edits, preserves the read projection and resets once', async () => {
   await Promise.all([commands('set',args('workerIdleReleaseMinutes', 11),allow,allow),
     commands('set',args('workerHardLimit', 17),allow,allow)]);
@@ -69,6 +95,20 @@ it('serializes independent edits, preserves the read projection and resets once'
   const result = await commands('reset', [], allow, allow);
   expect(result).toEqual(await readHostCollaborationSettings(profile));
   expect(result.isCustomized).toBe(false);
+});
+
+it('imports the remote Worker model alone into a fresh Host profile', async () => {
+  const settings = createCollaborationPortableSettings(profile, { info() {}, warn() {} });
+  const remoteWorkerModel = { agent: 'codex', model: 'worker-model', effort: 'high' };
+  expect(await settings.applyPatch(() => ({ remoteWorkerModel }))).toBe(true);
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ remoteWorkerModel });
+  expect((await readHostCollaborationSettings(profile)).remoteWorkerModel).toEqual(remoteWorkerModel);
+});
+
+it('skips a null remote Worker model when importing into a fresh Host profile', async () => {
+  const settings = createCollaborationPortableSettings(profile, { info() {}, warn() {} });
+  expect(await settings.applyPatch(() => ({ remoteWorkerModel: null }))).toBe(false);
+  expect(existsSync(file)).toBe(false);
 });
 
 it('adds and clears the remote Worker model independently of existing overrides', async () => {
@@ -112,4 +152,20 @@ it('delivers both committed settings receipts when the write grant ends at publi
   });
   expect(reset.isCustomized).toBe(false);
   expect(reset).toEqual(await readHostCollaborationSettings(profile));
+});
+
+it('persists valid companion limits and resets only rotation overrides', async () => {
+  const rotation = { softMessages: 50, hardMessages: 100, softBytes: 500, hardBytes: 1000,
+    idleMinutes: 5, intervalMinutes: 2, contextTokens: 80_000 };
+  await commands('set', args('workerIdleReleaseMinutes', 7), allow, allow);
+  const save = (value: unknown) => commands('set', args('botRotation', value), allow, allow);
+  await save(rotation);
+  for (const patch of [{ contextTokens: 0 }, { idleMinutes: -1 }, { intervalMinutes: 36000 },
+    { softMessages: 101 }, { hardBytes: 1 }, { softBytes: 1.5 }]) {
+    await expect(save({ ...rotation, ...patch })).rejects.toThrow('INVALID_PARAMS');
+  }
+  expect((await readHostCollaborationSettings(profile)).botRotation).toEqual(rotation);
+  await save(null);
+  expect((await readHostCollaborationSettings(profile)).botRotation).toBeUndefined();
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ workerIdleReleaseMinutes: 7 });
 });

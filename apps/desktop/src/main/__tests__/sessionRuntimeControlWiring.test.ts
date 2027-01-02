@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { Session } from '@cindy/maker-core';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { finalizeAppliedSessionModelChoice } from '../localDb/sessionModelChoice';
 import { createEffortChangeCoordinator, enqueueEffortChange } from '../../renderer/components/new-chat/effortChangeQueue';
 import { supportsSubscriptionFastPolicy, type ProviderView } from '@cindy/model-providers';
@@ -17,7 +19,7 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../maker-ipc/agent-input-coordinator';
 import { buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff';
 import {
-  createContextOverflowRollover, isContextOverflowErrorData, isOversizedHistoryErrorData,
+  createContextOverflowRollover, errorContentToData, readPiRequestBodyRejectionError, isContextOverflowErrorData, isOversizedHistoryErrorData,
   isUnsupportedRequestOptionErrorData, type OverflowSourceMessage,
 } from '../maker-ipc/contextOverflowRollover';
 import {
@@ -26,6 +28,13 @@ import {
 } from '../maker-ipc/contextRecoveryTerminal';
 import { isTerminalTurnErrorEvent } from '../maker-ipc/sessionTurnActivityTracker';
 import { resolveAgentSendToSessionHint } from '@cindy/maker-shared/agent-input-projection';
+import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory';
+import { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../localDb/contextRebuildQueries';
+import {
+  compactOversizedCompanionSession, COMPACT_STILL_TOO_LARGE_MARKER, COMPACT_RECOVERY_FAILED_MARKER,
+  tryCompactOversizedCompanionWithPorts,
+} from '../maker-ipc/companionRequestTooLargeRecovery';
+import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn';
 import { throwIpcError } from '../utils/ipcValidate';
 
 const mainRoot = resolve(__dirname, '..');
@@ -378,12 +387,16 @@ describe.each([
     const query = { from: () => query, where: () => query, limit: async () => [row] };
     const getSession = vi.fn(() => { throw new Error('archived runtime must remain untouched'); });
     const bindings = {
+      parseScheduledModelBaseline,
       sessionId: 'archived-task', effort, enabled: true, taskChoice,
       updateRouteEffort: vi.fn(async () => deferredRoute), rememberTaskEffort: vi.fn(),
       updateDeferredRouteFastMode: vi.fn(async () => deferredRoute),
       sessions: {}, eq: vi.fn(), getDbClient: () => ({ drizzle: { select: () => query } }),
       remoteResponse: response, persistSessionFields: persist, agentSwitchPending: pending,
-      readSessionRuntimeProfiles: async () => ({ effective: { providerId: 'next-provider', agentDeviceId: null } }),
+      readSessionRuntimeProfiles: async () => ({
+        baseline: { providerId: 'next-provider', agentDeviceId: null },
+        effective: { providerId: 'next-provider', agentDeviceId: null },
+      }),
       getSessionProvider: () => 'next-provider',
       getPendingCredentialSwitchHolder: () => null,
       createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
@@ -544,6 +557,7 @@ describe('active Claude subscription Fast setting', () => {
     const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active' }] };
     const persistFastMode = vi.fn(async () => {});
     const bindings = {
+      parseScheduledModelBaseline,
       sessionId: 'active-claude-task', enabled: true, sessions: {}, eq: vi.fn(),
       getDbClient: () => ({ drizzle: { select: () => query } }),
       agentSwitchPending: new Map(), readSessionRuntimeProfiles: async () => ({ effective: profile }),
@@ -617,7 +631,7 @@ describe('session runtime control wiring', () => {
       'MAKER_INVOKE.STEER,',
     );
     expect(legacySend).toContain('assertTrustedAppRendererEvent(');
-    expect(legacySend).toContain('attachTrustedDesktopSendContext(message, sendOpts)');
+    expect(legacySend).toContain('stampDirectDeviceInput(message, sendOpts, attachTrustedDesktopSendContext)');
     expect(registerSource).toContain('containsManagedAttachment(persisted?.content)');
     expect(registerSource).toContain('persisted?.autoResume === true');
     expect(registerSource).toContain('persisted?.origin !== undefined');
@@ -641,7 +655,7 @@ describe('session runtime control wiring', () => {
     expect(queuedInputOriginSource).toContain('clientId: explicitUserItem.clientId');
     expect(queuedInputOriginSource).toContain('persistedContent: explicitUserItem.persistedContent');
     expect(queuedInputOriginSource).toContain(
-      'if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem',
+      'if (deviceLinkInvoke || !allowPiCommand || !canTrustDesktopPiCommand(item)) return explicitUserItem',
     );
     expect(makerSendSource).toContain('TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT');
     expect(registerSource).toContain('broadcastGhostMessageBlocked, revokeTrustedDesktopQueueOrigin, broadcastGhostMessageRewritten,');
@@ -654,7 +668,7 @@ describe('session runtime control wiring', () => {
       'MAKER_INVOKE.INPUT_UPDATE_CONTENT,',
     );
     expect(registerSource).toContain(
-      'stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true)',
+      'stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, { preserveSemanticOrigin: true, rendererInput: true })',
     );
     expect(updateText).toContain('if (!remote) assertTrustedAppRendererEvent(event);');
     expect(updateText).toContain('stampQueuedEditProvenance(sid, updated, remote, editor, previous)');
@@ -963,14 +977,14 @@ describe('session runtime control wiring', () => {
     expect(axisValidation).toBeGreaterThan(-1);
     expect(setModel).not.toContain("if (internalOptions.source !== 'user' && atomicSelection)");
     expect(setModel).toContain(
-      'effortExplicit:\n            (internalOptions.source === \'user\' && internalOptions.configStaged !== true) ||\n            internalOptions.effortExplicit === true',
+      "effortExplicit: internalOptions.effortExplicit\n            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true)",
     );
     expect(setModel).toContain(
-      'fastExplicit:\n            (internalOptions.source === \'user\' && internalOptions.configStaged !== true) ||\n            internalOptions.fastExplicit === true',
+      "fastExplicit: internalOptions.fastExplicit\n            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true)",
     );
     expect(setModel).toContain("allowFixedEffortPlaceholder: internalOptions.source === 'user'");
     expect(axisValidation).toBeLessThan(setModel.indexOf('applyRuntimeSetModelChange({'));
-    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'));
+    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)'));
   });
 
   it('reconciles deferred route axes before the pending gate can wake input', () => {
@@ -1014,7 +1028,7 @@ describe('session runtime control wiring', () => {
     const patchEffort = setModel.indexOf('patch.effort = atomicSelection.effort;', applyAxes);
     const patchFast = setModel.indexOf('patch.fastMode = atomicSelection.fastMode;', patchEffort);
     const persistSelection = setModel.indexOf(
-      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
+      'await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)',
       patchFast,
     );
     const normalWakeGuard = setModel.indexOf(
@@ -1047,7 +1061,7 @@ describe('session runtime control wiring', () => {
     const setModel = setModelSource();
     expect(setModel).toContain('persistRenamedSessionModel: true');
     const persistGate = setModel.indexOf('internalOptions.persistRenamedSessionModel === true');
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit', persistGate);
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)', persistGate);
     expect(persistGate).toBeGreaterThan(-1);
     expect(persist).toBeGreaterThan(persistGate);
   });
@@ -1168,7 +1182,7 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain('resolveModelSwitchContextTokens(runtimeStatus, liveContextTokens)');
     expect(modelSwitchGateInputSource).toContain("typeof runtimeStatus.contextTokens === 'number'");
     expect(modelSwitchGateInputSource).toContain('runtimeStatus.contextTokens >= 0');
-    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
+    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)');
     const projectFinalWindow = setModel.indexOf(
       'if (modelWindowRebuilt && targetContextWindow) {',
       persistFinalRoute,
@@ -1287,7 +1301,7 @@ describe('session runtime control wiring', () => {
     );
   });
 
-  it('allows only user picker staging on archived tasks inside the shared route lock', () => {
+  it('allows only user picks and explicit tool picks to stage on archived tasks inside the shared route lock', () => {
     const setModel = setModelSource();
     const terminalGuard = setModel.indexOf("runtimeStatus.status !== 'active'");
     expect(terminalGuard).toBeGreaterThan(setModel.indexOf('const applyLocked = async () => {'));
@@ -1298,7 +1312,7 @@ describe('session runtime control wiring', () => {
     );
     const archiveAdmission = setModel.slice(setModel.indexOf('const canStageArchivedSelection'), terminalGuard);
     expect(archiveAdmission).toContain("runtimeStatus.status === 'archived'");
-    expect(archiveAdmission).toContain("internalOptions.source === 'user'");
+    expect(archiveAdmission).toContain("(internalOptions.source === 'user' || explicitAgentSelection)");
     expect(archiveAdmission).toContain('!internalOptions.applyingUserSelectionOnSend');
     expect(setModel).toContain("runtimeStatus.status !== 'active' && !canStageArchivedSelection");
     expect(setModel).toContain("(!runtimeStatus.remoteHostId || canStageArchivedSelection)");
@@ -1312,7 +1326,7 @@ describe('session runtime control wiring', () => {
     expect(stage).toBeLessThan(body.indexOf('prepareModelWindowSwitch('));
     expect(stage).toBeLessThan(body.indexOf('applyRuntimeSetModelChange({'));
     const earlyStart = body.indexOf(
-      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
+      'const stagePendingSelection = async () => {',
     );
     expect(earlyStart).toBeGreaterThan(-1);
     const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
@@ -1329,7 +1343,7 @@ describe('session runtime control wiring', () => {
   it('carries the Pi thinking intent through every staged selection replay', () => {
     const body = setModelSource();
     const earlyStart = body.indexOf(
-      "if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&",
+      'const stagePendingSelection = async () => {',
     );
     expect(earlyStart).toBeGreaterThan(-1);
     const early = body.slice(earlyStart, body.indexOf('const axisPatch:', earlyStart));
@@ -1378,9 +1392,15 @@ describe('session runtime control wiring', () => {
     expect(body).toContain('confirmedTargetPressure:');
     expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
     expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
-    expect(hostRuntimeSelectionSource).toContain(
+    const lockedOptions = handlerBody(runtimeSelectionApplySource, 'export function piModelSelectionUnderLockOptions(', '\n}');
+    expect(lockedOptions).toContain(
       "...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),",
     );
+    expect(lockedOptions).toContain('...(options?.routeChangeAttribution ? { routeChangeAttribution: options.routeChangeAttribution } : {}),');
+    expect(handlerBody(registerSource, 'applyPiImModelSelectionHolder = async (', 'if (result.superseded)'))
+      .toContain('piModelSelectionUnderLockOptions(previousRoute, options)');
+    expect(handlerBody(hostRuntimeSelectionSource, 'async applyPiImModelSelectionUnderLock(', 'if (result.superseded'))
+      .toContain('...piModelSelectionUnderLockOptions(previousRoute, options)');
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
     expect(runtimeSelectionLandingSource).toContain(
@@ -1410,7 +1430,9 @@ describe('session runtime control wiring', () => {
       expect(body).toContain('return withSendToSessionLock(sessionId');
       expect(body).toContain("runtimeStatus.status !== 'active' && runtimeStatus.status !== 'archived'");
       const archiveStart = body.indexOf("if (runtimeStatus.status === 'archived')");
-      expect(archiveStart).toBeGreaterThan(body.indexOf('if (isUserPendingAgentSwitchIntent(userIntent))'));
+      const pendingSelectionStart = body.indexOf('if (userIntent?.rememberAgentSelection || isUserPendingAgentSwitchIntent(userIntent))');
+      expect(pendingSelectionStart).toBeGreaterThan(-1);
+      expect(archiveStart).toBeGreaterThan(pendingSelectionStart);
       const archiveEnd = body.indexOf('const livePatch:', archiveStart);
       const archive = body.slice(archiveStart, archiveEnd);
       expect(archive).toContain(`await ${persist}();`);
@@ -1670,9 +1692,14 @@ describe('session runtime control wiring', () => {
     const catchOnly = setModel.slice(rehydrateCall, postRehydrate);
     expect(catchOnly).toContain('} catch (error) {');
     expect(catchOnly).toContain('logColdPiRehydrationFailure({ log }, coldPiFailureContext, error);');
-    expect(catchOnly).toContain('coldPiRouteWithoutLiveWindowCheck = true;');
+    expect(catchOnly).toContain('coldPiRehydrationFailed = true;');
+    expect(catchOnly).not.toContain('coldPiRouteWithoutLiveWindowCheck = true;');
     expect(catchOnly).not.toContain('throwIpcError');
     expect(catchOnly).not.toContain('reportColdPiRehydrationFailure');
+    const recovery = setModel.slice(postRehydrate, setModel.indexOf('rehydratedColdPiRuntime = liveSessionBeforeRouteChange;'));
+    expect(recovery).toContain('rehydrationFailed: coldPiRehydrationFailed,');
+    expect(recovery).toContain('liveAfterBootstrap: !!liveSessionBeforeRouteChange,');
+    expect(recovery).toContain("coldPiRouteWithoutLiveWindowCheck = coldPiRehydrationOutcome === 'degraded';");
   });
 
   it('skips the cold Pi window rehydration when the live usage leaves the target headroom', () => {
@@ -1729,7 +1756,7 @@ describe('session runtime control wiring', () => {
       'rehydratedColdPiRuntime = liveSessionBeforeRouteChange;',
       rehydrate,
     );
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)');
     const persistenceFailure = setModel.indexOf('catch (persistenceError)', persist);
     const persistenceRethrow = setModel.indexOf('throw persistenceError;', persistenceFailure);
     const rollback = setModel.slice(
@@ -2026,6 +2053,16 @@ describe('scheduled session bootstrap wiring', () => {
   });
 });
 
+it.each([
+  ['createScheduledModelScope({', 'removedAccount: removedScheduledTaskAccount,'],
+  ['const applyScheduledProfile = async (', 'recordAccount: (route) => recordScheduledTaskAccountBeforeMove(sessionId, route)'],
+  ['createUpdateScheduledPreference({', 'releaseRemovedAccount: releaseRemovedScheduledTaskAccount,'],
+])('connects %s to the removed account checks', (factory, option) => {
+  const start = registerSource.indexOf(factory);
+  expect(start).toBeGreaterThan(-1);
+  expect(registerSource.slice(start, registerSource.indexOf('\n  });', start))).toContain(option);
+});
+
 async function recoveryAssembly<Result = Record<string, (...args: unknown[]) => unknown>>(bindings: Record<string, unknown>) {
   let rowReader: ts.VariableStatement | undefined;
   let assembly: ts.ExpressionStatement | undefined;
@@ -2082,7 +2119,7 @@ function recoveryFixture() {
     applySessionRuntimeOverrideForStart: vi.fn(), readProviderGroupBinding: vi.fn(),
     readCodexThreadStorageReadOnly: vi.fn(async () => ({ rolloutPath: '/fixture/history' })),
     classifyCodexHistoryOversized: vi.fn(async () => 'healthy'),
-    DEFAULT_MODEL_COMPACTION_PCT: 80, getActiveCatalog: vi.fn(), dbToMakerAgentKind: (x: unknown) => x,
+    DEFAULT_MODEL_COMPACTION_PCT: 80, getActiveCatalog: vi.fn(), getDesktopProviderModelAccessCatalog: vi.fn(), dbToMakerAgentKind: (x: unknown) => x,
     resolveConfiguredContextWindow: vi.fn(), resolveDesktopHandoffWindow: vi.fn(async () => null),
     listMessagesForAgentHandoff: vi.fn(),
     listBotRecallSessionIds: vi.fn(), COMPANION_SESSION_IDS_LIMIT: 10,
@@ -2112,6 +2149,184 @@ function recoveryFixture() {
   };
   return { bindings, row, order, db, coordinator, pendingSwitch, setCurrent: (value: boolean) => { current = value; } };
 }
+
+describe('cold companion compaction request ownership', () => {
+  it.each<{
+    mode: string;
+    message?: { role: string; content: string; clientId?: string; agentMeta?: Record<string, unknown> };
+    hasProgress?: boolean;
+  }>([
+    { mode: 'same request', message: { role: 'assistant', content: '' } },
+    { mode: 'assistant progress', message: { role: 'assistant', content: 'Continued the task' }, hasProgress: true },
+    { mode: 'tool progress', message: { role: 'tool_result', content: 'Read another image' }, hasProgress: true },
+    {
+      mode: 'failed assistant turn',
+      message: { role: 'assistant', content: 'Partial streamed text', agentMeta: { turnCompleted: false } },
+    },
+    {
+      mode: 'authorization card',
+      message: { role: 'assistant', content: 'Authorize this action', agentMeta: { botAuthorization: {} } },
+    },
+    {
+      mode: 'collaboration entry',
+      message: { role: 'assistant', content: 'Joined the task', clientId: 'collab-entry:worker:target' },
+    },
+    { mode: 'empty assistant array', message: { role: 'assistant', content: '[]' } },
+    { mode: 'empty assistant object', message: { role: 'assistant', content: '{}' } },
+    { mode: 'null tool result', message: { role: 'tool_result', content: 'null' } },
+    { mode: 'new request' },
+    { mode: 'read failed' },
+    { mode: 'owner changed' },
+    { mode: 'cleared' },
+    { mode: 'lookup limit' },
+  ])(
+    'handles a request outside the handoff window ($mode)', async ({ mode, message, hasProgress }) => {
+      const { bindings, row, setCurrent, coordinator } = recoveryFixture();
+      const sessionId = 'cold-companion';
+      const sqlite = new Database(':memory:');
+      const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite, { schema }) });
+      sqlite.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, created_at INTEGER, cleared_at INTEGER, agent_kind TEXT);
+        CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+          tool_use_id TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER);
+        INSERT INTO sessions VALUES ('cold-companion', 'bot', 0, 1, 'pi');
+      `);
+      const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, ?, ?, ?)');
+      const rejection = JSON.stringify({
+        sdkError: hasProgress ? 'Payload Too Large'
+          : '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large"}}',
+      });
+      insert.run(sessionId, 'a', 'user', 'Request A', null, null, 2);
+      insert.run(sessionId, 'rebuild-a', 'context_rebuild', '{"sourceUserClientId":"a"}', null, null,
+        mode === 'new request' ? 3 : 405);
+      if (mode === 'cleared') sqlite.prepare('UPDATE sessions SET cleared_at = 2 WHERE id = ?').run(sessionId);
+      if (mode === 'new request') insert.run(sessionId, 'b', 'user', 'Request B', null, null, 4);
+      for (let i = 0; i < 400; i++) insert.run(sessionId, `tool-${i}`, 'tool_result', 'result', null, null, 5 + i);
+      insert.run(sessionId, 'withdrawn', 'user', 'Withdrawn', null, 406, 405);
+      insert.run('other-session', 'unrelated', 'user', 'Unrelated', null, null, 405);
+      const continues = mode === 'lookup limit' ? 30 : 1;
+      for (let i = 0; i < continues; i++) {
+        insert.run(sessionId, `continue-${i}`, 'user', JSON.stringify([
+          { type: 'text', text: `${UI_ACTION_TRIGGER_PREFIX} continue` },
+        ]), null, null, 406 + i);
+      }
+      if (message) {
+        insert.run(sessionId, message.clientId ?? 'progress', message.role, message.content,
+          message.agentMeta ? JSON.stringify(message.agentMeta) : null, null, 407);
+      }
+      insert.run(sessionId, 'rejection', 'error', rejection, null, null, 406 + continues);
+
+      const dispatchQueued = vi.fn();
+      const rebuild = vi.fn(async (_id, _fresh, _explicit, onCommitted: () => Promise<void>) => {
+        await onCommitted();
+        coordinator.clearError();
+        dispatchQueued();
+        return true;
+      });
+      const persist = vi.fn(async () => ({ clientId: 'rejection' }));
+      const resume = Object.assign(vi.fn(), { release: vi.fn() });
+      const readRequest = vi.fn(async (id: string) => {
+        if (mode === 'read failed') throw new Error('read failed');
+        const request = await findLatestUserMessageForRebuild(id);
+        if (mode === 'owner changed') setCurrent(false);
+        return request;
+      });
+      Object.assign(row, { agentKind: 'pi', source: 'bot', providerId: 'xd' });
+      Object.assign(bindings, {
+        getDbClient: () => client, sessions: schema.sessions, eq, readContextRecoverySession: async () => row,
+        withSendToSessionLock: (_id: string, run: () => unknown) => run(),
+        isBotChatContext: () => true, throwIpcError, errorContentToData,
+        compactOversizedCompanionSession, tryCompactOversizedCompanionWithPorts, readPiRequestBodyRejectionError, COMPACT_RECOVERY_FAILED_MARKER,
+        listMessagesForAgentHandoff, findLatestContextRebuildMeta,
+        findLatestUserMessageForRebuild: readRequest,
+        contextOverflowRolloverHolder: { prepareUnhealthySession: rebuild },
+        updateMessageContent: persist, getOrResumeSessionForHistory: resume,
+      });
+      const { compactSessionFromHost } = collectCompanionCompactEntry(bindings);
+      setCurrentDbClient(client, 'companion-owner');
+      try {
+        const recovery = compactSessionFromHost(sessionId);
+        if (mode === 'new request' || hasProgress) {
+          await expect(recovery).resolves.toEqual({ estimatedTokensAfter: 0 });
+          expect(rebuild).toHaveBeenCalledOnce();
+          expect(persist).toHaveBeenCalledOnce();
+          expect(coordinator.clearError).toHaveBeenCalledOnce();
+          expect(dispatchQueued).toHaveBeenCalledOnce();
+        } else {
+          const expected = message ? COMPACT_STILL_TOO_LARGE_MARKER
+            : mode === 'owner changed' ? 'The session owner changed during compaction'
+            : COMPACT_RECOVERY_FAILED_MARKER;
+          await expect(recovery).rejects.toThrow(expected);
+          expect(rebuild).not.toHaveBeenCalled();
+          expect(persist).not.toHaveBeenCalled();
+          expect(coordinator.clearError).not.toHaveBeenCalled();
+          expect(dispatchQueued).not.toHaveBeenCalled();
+        }
+        expect(readRequest).toHaveBeenCalledExactlyOnceWith(sessionId);
+        expect(resume).not.toHaveBeenCalled();
+      } finally {
+        clearCurrentDbClient();
+        sqlite.close();
+      }
+    },
+  );
+});
+
+function collectCompanionCompactEntry(bindings: Record<string, unknown>) {
+  let entry: ts.FunctionDeclaration | undefined;
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'compactSessionFromHost') entry = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(registerAst);
+  if (!entry) throw new Error('Companion compact entry is missing');
+  const code = ts.transpileModule(entry.getText(registerAst), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function(...Object.keys(bindings), `${code}\nreturn { compactSessionFromHost };`)(
+    ...Object.values(bindings),
+  ) as { compactSessionFromHost(sessionId: string): Promise<unknown> };
+}
+
+describe('manual compact control entry', () => {
+  it('retries a failed runtime-refresh close through control_session', async () => {
+    let entry: ts.ArrowFunction | undefined;
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertyAssignment(node) && node.name.getText(registerAst) === 'compact'
+        && ts.isArrowFunction(node.initializer)) entry = node.initializer;
+      ts.forEachChild(node, visit);
+    };
+    visit(registerAst);
+    expect(entry).toBeDefined();
+    const code = ts.transpileModule(entry!.getText(registerAst), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    }).outputText.trim().replace(/;$/, '');
+    const assertCompactAuthority = vi.fn();
+    const assertCurrent = vi.fn(() => assertCompactAuthority());
+    const captureAcpCompactAuthority = vi.fn(() => assertCurrent);
+    const readSharedTaskTaskCreateOpts = vi.fn(async () => ({ agentKind: 'acp' }));
+    const compactSessionFromHost = vi.fn(async () => ({ tokensBefore: 100 }));
+    const beforeMutation = vi.fn(async () => {});
+    const beforeDelivery = vi.fn(async () => {});
+    const fn = new Function(
+      'captureAcpCompactAuthority', 'readSharedTaskTaskCreateOpts', 'compactSessionFromHost',
+      'throwIpcError', 'inputCoordinator', `return (${code});`,
+    )(
+      captureAcpCompactAuthority, readSharedTaskTaskCreateOpts, compactSessionFromHost,
+      (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+      { compact: vi.fn() },
+    ) as (
+      id: string, instructions: string | undefined, beforeMutation: () => Promise<void>,
+      beforeDelivery: () => Promise<void>, assertCompactAuthority: () => void,
+    ) => Promise<unknown>;
+    await expect(fn('task', 'focus', beforeMutation, beforeDelivery, assertCompactAuthority))
+      .resolves.toEqual({ tokensBefore: 100 });
+    expect(captureAcpCompactAuthority).toHaveBeenCalledWith(assertCompactAuthority);
+    expect(compactSessionFromHost).toHaveBeenCalledWith(
+      'task', 'focus', beforeMutation, beforeDelivery, { retryFailedClose: true }, assertCurrent,
+    );
+  });
+});
 
 describe('local-application visible task host', () => {
   it('opens a local-application task without a send_to_session route', async () => {
@@ -2188,7 +2403,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
     Object.assign(h.bindings, {
       agentInputCoordinatorHolder: coordinator, createContextOverflowRollover, agentHandoffPending: handoff,
       withRehydrateCloseSuppressed: (_id: string, run: () => Promise<void>) => run(),
-      listMessagesForAgentHandoff: async () => mode === 'unused' ? [] : history,
+      readReplayHistoryPage: async () => ({ messages: mode === 'unused' ? [] : history, complete: true }),
     });
     const rollover = await recoveryAssembly<ReturnType<typeof createContextOverflowRollover>>(h.bindings);
     coordinator.enqueue(id, {

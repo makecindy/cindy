@@ -3,6 +3,7 @@ import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind, CatalogModel } from '@cindy/model-providers/types';
 import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
+import { routeContainsModel, type ModelSource } from './mergedModelMemory';
 import {
   isPluginEngineProviderId,
   isPluginEngineSelectable,
@@ -27,63 +28,24 @@ import { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } fr
 export { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
 export const MODEL_GROUPS_FILTER_ID = 'model-groups';
 
-export interface HostSourceRouteMember {
-  providerId: string;
-  agentDeviceId?: string;
-  accountId?: string;
-  off?: boolean;
-  sameModelsOnly?: boolean;
-}
-
-export interface HostSourceRoute {
-  id: string;
-  name: string;
-  customName?: boolean;
-  hidden?: boolean;
-  sources: HostSourceRouteMember[];
-}
-
-export interface HostExpandedCandidate {
-  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
-  providerId: string;
-  model: string;
-  agentDeviceId?: string;
-  accountId?: string;
-  off?: boolean;
-}
-
-export interface HostUserRouteCandidate {
-  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
-  providerId: string;
-  model: string;
-  agentDeviceId?: string;
-  accountId?: string;
-  off?: boolean;
-  mergedRouteId?: string;
-  mergedModel?: string;
-}
-
-export interface HostUserRoute {
-  id: string;
-  name: string;
-  candidates: HostUserRouteCandidate[];
-}
-
-export interface HostExpandedRoute {
-  id: string;
-  name: string;
-  hidden?: boolean;
-  shown?: boolean;
-  parent: { id: string; name: string; model?: string };
-  candidates: HostExpandedCandidate[];
-}
-
-export interface HostModelGroupsPayload {
-  groups: CompanionModelGroup[];
-  sourceRoutes: HostSourceRoute[];
-  expandedRoutes: HostExpandedRoute[];
-  userRoutes?: HostUserRoute[];
-}
+import type {
+  HostExpandedCandidate,
+  HostExpandedRoute,
+  HostModelGroupsPayload,
+  HostSourceRoute,
+  HostSourceRouteMember,
+  HostUserRoute,
+  HostUserRouteCandidate,
+} from './coldStartProjectionTypes';
+export type {
+  HostExpandedCandidate,
+  HostExpandedRoute,
+  HostModelGroupsPayload,
+  HostSourceRoute,
+  HostSourceRouteMember,
+  HostUserRoute,
+  HostUserRouteCandidate,
+} from './coldStartProjectionTypes';
 
 const rec = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -636,11 +598,14 @@ export function resolveMobileSourceRouteStoredIdentity(
   };
 }
 
-export function implicitMobileSourceRouteSelection(
+export function mobileSourceRouteForModel(
   payload: HostModelGroupsPayload | null | undefined,
-  current: { providerId?: string | null; model: string; agentDeviceId?: string | null },
-): { type: 'route'; id: string } | null {
+  current: ModelSource,
+  attachedId: string | null = null,
+): HostExpandedRoute | null {
   if (!payload || !current.providerId) return null;
+  const attached = attachedId ? payload.expandedRoutes.find((route) => route.id === attachedId) : null;
+  if (attached && routeContainsModel(attached, current)) return attached;
   const hiddenParents = new Set(payload.sourceRoutes.filter((route) => route.hidden).map((route) => route.id));
   const listedAlone = new Set(
     payload.sourceRoutes.flatMap((route) =>
@@ -649,16 +614,11 @@ export function implicitMobileSourceRouteSelection(
         .map((source) => `${route.id}\u0000${memberKey(source.agentDeviceId, source.providerId)}`),
     ),
   );
-  const route = payload.expandedRoutes.find((item) =>
+  const member = memberKey(current.agentDeviceId, current.providerId);
+  return payload.expandedRoutes.find((item) =>
     !item.hidden
     && !hiddenParents.has(item.parent.id)
-    && item.candidates.some((candidate) =>
-      !candidate.off
-      && (candidate.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
-      && candidate.providerId === current.providerId
-      && candidate.model === current.model
-      && !listedAlone.has(`${item.parent.id}\u0000${memberKey(candidate.agentDeviceId, candidate.providerId)}`),
-    ),
-  );
-  return route ? { type: 'route', id: route.id } : null;
+    && !listedAlone.has(`${item.parent.id}\u0000${member}`)
+    && routeContainsModel(item, current),
+  ) ?? null;
 }

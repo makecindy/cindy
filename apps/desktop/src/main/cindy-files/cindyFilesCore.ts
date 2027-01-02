@@ -24,6 +24,7 @@ export type InspectedCindyFile = { type: 'plugin' } | {
 };
 
 export interface CindyFileOpenPorts {
+  includePluginSelection?: boolean;
   claimPendingInstall(senderId: number, id: string): { filePath: string; selection: SelectedLocalFile } | null;
   readOwnerScope(): string | null;
   installTheme(inspected: Extract<InspectedCindyFile, { type: 'theme' }>, assertCurrent: () => void): Promise<string[]>;
@@ -60,9 +61,15 @@ export async function openCindyFile(
   };
   try {
     assertCurrent();
-    const inspected = await inspectCindyFile(filePath, selection, assertCurrent);
+    let packageSha256: string | undefined;
+    const inspected = await inspectCindyFile(filePath, selection, assertCurrent,
+      ports.includePluginSelection ? digest => { packageSha256 = digest; } : undefined);
     assertCurrent();
-    if (inspected.type === 'plugin') return { type: 'plugin' };
+    if (inspected.type === 'plugin') {
+      if (!ports.includePluginSelection) return { type: 'plugin' };
+      if (!packageSha256) throw new CindyFileError('invalid');
+      return { type: 'plugin', selection: { filePath, packageSha256 } };
+    }
     const names = await ports.installTheme(inspected, assertCurrent);
     const deliver = () => {
       checkDocument();
@@ -112,7 +119,8 @@ function topFolderPrefix(names: string[]): string {
   return top ? `${top}/` : '';
 }
 
-export async function inspectCindyFile(filePath: string, selection?: SelectedLocalFile, check?: () => void): Promise<InspectedCindyFile> {
+export async function inspectCindyFile(filePath: string, selection?: SelectedLocalFile, check?: () => void,
+  onPluginDigest?: (digest: string) => void): Promise<InspectedCindyFile> {
   if (!isPathAllowedAgainst(filePath, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
   const source = await fs.realpath(filePath);
   if (!isPathAllowedAgainst(source, SYSTEM_PATH_BLOCKLIST)) throw new CindyFileError('invalid');
@@ -130,7 +138,10 @@ export async function inspectCindyFile(filePath: string, selection?: SelectedLoc
   const entries = Object.values(zip.files).filter(entry => !entry.name.startsWith('__MACOSX/'));
   const prefix = topFolderPrefix(entries.map(entry => entry.name));
 
-  if (zip.file(`${prefix}ghost.json`)) return { type: 'plugin' };
+  if (zip.file(`${prefix}ghost.json`)) {
+    onPluginDigest?.(createHash('sha256').update(bytes).digest('hex'));
+    return { type: 'plugin' };
+  }
 
   if (!entries.length || entries.length > PLUGIN_MEMBER_UPLOAD_MAX_ZIP_ENTRIES) throw new CindyFileError('invalid');
   const paths = new Set<string>();

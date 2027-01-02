@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildMobileHomeFilterIndex,
   buildMobileHomePresentation,
   parseHostProjectAliases,
   remoteProjectAlias,
@@ -29,6 +30,30 @@ function session(id: string, patch: Partial<MobileHomeSessionLike> = {}): Mobile
 }
 
 describe('mobileHome', () => {
+  it.each([false, true])('computes the same filter counts and project choices without formatting rows (inbox %s)', inboxMode => {
+    const devices = [{ deviceId: 'pc', name: 'Mac' }, { deviceId: 'other', name: 'Other' }];
+    const sessions = Array.from({ length: 1000 }, (_, i) => session(String(i), {
+      workspaceKind: i % 5 === 0 ? 'dialogue' : 'project',
+      workingDir: i % 5 === 0 ? '' : '/project/' + (i % 13),
+      pinnedAt: i % 7 === 0 ? '2026-01-01T00:00:00.000Z' : null,
+      status: i % 11 === 0 ? 'deleted' : i % 2 === 0 ? 'active' : 'archived',
+      deviceLinkDeviceId: i % 3 === 0 ? 'other' : 'pc',
+      canonicalDeviceId: i % 3 === 0 ? 'other' : 'pc',
+    }));
+    const input = { sessions, devices, selectedDeviceId: 'pc', inboxMode };
+    const full = buildMobileHomePresentation({ ...input, statusFilter: 'all' });
+    for (const row of sessions) {
+      Object.defineProperty(row, 'model', { get() { throw new Error('unexpected row formatting'); } });
+    }
+    const filters = buildMobileHomeFilterIndex(input);
+    const choices = (project: { key: string; sessionCount: number; title: string }) =>
+      [project.key, project.sessionCount, project.title];
+    expect(filters.projects.map(choices)).toEqual(full.projects.map(choices));
+    expect(filters.dialogueCount).toBe(full.chats.length);
+    expect(filters.sessions.map(s => s.id).sort()).toEqual(sessions
+      .filter(s => s.deviceLinkDeviceId === 'pc' && s.status !== 'deleted').map(s => s.id).sort());
+  });
+
   it('groups temporary execution directories into their explicit project and filters consistently', () => {
     const tasks = ['/tmp/checkout', '/repo/.cindy-worktrees/branch'].map((workingDir, i) => session(String(i), {
       workingDir, projectDir: '/product', deviceLinkDeviceId: 'mac',

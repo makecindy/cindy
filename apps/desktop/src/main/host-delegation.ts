@@ -9,21 +9,24 @@ import { resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_PROJECT_SEARCH, HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
-import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { isPluginInstallAlwaysAllowForge } from '@cindy/maker-shared/interaction';
+import { matchesHostIpcOwnerStamp, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_GIT_WATCH_STREAM_HEADER, HOST_GUEST_ADOPTION_CAPABILITY, HOST_STARTUP_RESUME_CAPABILITY, HOST_WINDOW_KEY_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
 import { hostFailureIpcError } from '../shared/ipcError.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
 import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState, type HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
+import { verifyHostAttachmentRelease, type CutoverReleaseIdentity } from './hostReleaseIdentityCore.js';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly expectedRelease?: CutoverReleaseIdentity;
 }
 
-import { nativeWindowPublicKey } from './hostWindowRoleCore.js';
+import { nativeWindowPublicKeySpki } from './hostWindowRoleCore.js';
 import { HOST_DELEGATION_ENV } from './hostDelegationEnv.js';
 
 export { HOST_DELEGATION_ENV };
@@ -61,21 +64,20 @@ export function announceHostWindowKey(config: HostDelegationConfig | null, paren
   if (parent.env.CINDY_HOST_WINDOW_IPC !== '1') return;
   delete parent.env.CINDY_HOST_WINDOW_IPC;
   if (!parent.connected || !parent.send || !config?.instanceId) return;
-  const spki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
-  parent.send({ type: 'cindy-window-key-v1', instanceId: config.instanceId, spki }, (error: Error | null) => {
+  parent.send({ type: 'cindy-window-key-v1', instanceId: config.instanceId, spki: nativeWindowPublicKeySpki }, (error: Error | null) => {
     if (error) console.warn('[host] Window endorsement unavailable');
   });
 }
 
 export interface HostClient {
   readonly instanceId?: string;
-  request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
+  request(path: string, body?: unknown, signal?: AbortSignal, extraHeaders?: Record<string, string>): Promise<unknown>;
 }
 
 export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
     instanceId: config.instanceId,
-    async request(path, body, signal) {
+    async request(path, body, signal, extraHeaders) {
       const url = `${config.baseUrl}${path}`;
       const init = {
         method: 'POST' as const,
@@ -83,7 +85,8 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${config.token}`,
-          ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId } : {}),
+          ...(config.instanceId ? { 'x-cindy-host-instance': config.instanceId, [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
+          ...(extraHeaders ?? {}),
         },
         body: JSON.stringify(body ?? null),
       };
@@ -135,7 +138,7 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
           text && JSON.parse(text)?.error === 'owner_scope_changed') {
           throw createIpcError('OWNER_CHANGED', 'Active account changed');
         }
-        if (path.startsWith('/api/auth/accounts/') && text) {
+        if ((path.startsWith('/api/auth/accounts/') || path === '/api/auth/logout') && text) {
           try {
             const parsed = JSON.parse(text) as { error?: unknown } | null;
             if (typeof parsed?.error === 'string' && /^[A-Z0-9_]{2,64}$/.test(parsed.error)) {
@@ -230,7 +233,7 @@ export const HOST_CLIENT_CAPABILITIES = {
   ghostComposerList: 'ghosts-composer-list',
 } as const;
 
-export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] } as const;
+export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY, HOST_GUEST_ADOPTION_CAPABILITY] } as const;
 
 export async function readHostCapability(client: HostClient, name: string): Promise<boolean | undefined> {
   try {
@@ -434,11 +437,15 @@ export function createHostRelaunchActivityClientDelegate(
 }
 
 export interface HostDelegatedIpcDeps {
+  readonly openAccountWindow?: (event: IpcMainInvokeEvent) => Promise<{ id: string; signal: AbortSignal; stream: string } | null>;
+  readonly readTaskPrPlugins?: () => Promise<[string, string][]>;
   readonly forwardProjectWrite?: (client: HostClient, event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
+  readonly createWindowTask?: (event: IpcMainInvokeEvent, body: unknown) => Promise<unknown>;
   readonly assertTrusted?: (event: IpcMainInvokeEvent) => void;
   readonly readOwnerStamp?: () => DataOwnerPushStamp | null;
   readonly client: HostClient;
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
+  readonly pluginApprovalHeaders?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => Record<string, string> | undefined;
   readonly resolveLocalPluginInstallConsent?: (senderId: number, raw: unknown) => boolean;
   readonly relaunchActivity?: HostRelaunchActivityPolicy;
   readonly readOwner?: () => { dataOwnerId: string | null; ownerGeneration: number };
@@ -452,10 +459,17 @@ export interface HostDelegatedIpcDeps {
   };
 }
 
+function needsWindowTask(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const body = value as { remoteHostId?: unknown; writableDirs?: unknown; localPluginWorktree?: unknown };
+  return !body.remoteHostId && (body.localPluginWorktree !== undefined || (Array.isArray(body.writableDirs) && body.writableDirs.length > 0));
+}
+
 async function requestHostDelegatedEntry(
   deps: Pick<HostDelegatedIpcDeps, 'client' | 'readOwner'>,
   entry: ProxiedChannel,
   args: unknown[],
+  extraHeaders?: Record<string, string>,
 ): Promise<unknown> {
   const owner = entry.ownerBound ? deps.readOwner?.() : undefined;
   if (entry.ownerBound && !owner) {
@@ -471,7 +485,9 @@ async function requestHostDelegatedEntry(
     : entry.body(args);
   let response: unknown;
   try {
-    response = await deps.client.request(entry.path, body);
+    response = await (extraHeaders
+      ? deps.client.request(entry.path, body, undefined, extraHeaders)
+      : deps.client.request(entry.path, body));
   } catch (error) {
     if (!stillSameOwner()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
     throw error;
@@ -503,26 +519,132 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
     ? target.__originalHandle.bind(target)
     : target.handle.bind(target);
 
+  const loginVersions = new WeakMap<object, number>();
+  const sentLoginRequests = new WeakMap<AbortSignal, Set<Promise<unknown>>>();
   const deferred = new Set(deps.deferChannels ?? []);
   for (const entry of PROXIED_CHANNELS) {
     if (deferred.has(entry.channel)) continue;
     deps.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args: unknown[]) => {
-      if (entry.trustedRenderer || entry.channel === 'local-db:messages:work-details') {
+      if (entry.trustedRenderer || entry.channel === 'auth:logout' || entry.channel === 'local-db:messages:work-details') {
         if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
         deps.assertTrusted(event);
+      }
+      const login = ['auth:dispatch-login-action', 'auth:accounts:cancel-add', 'auth:get-login-state'].includes(entry.channel);
+      const sender = event?.sender ?? event ?? deps;
+      const action = entry.channel === 'auth:dispatch-login-action' ? (args[0] as { type?: string } | undefined)?.type : undefined;
+      if (entry.channel === 'auth:accounts:begin-add' || entry.channel === 'auth:accounts:cancel-add'
+        || action === 'back' || action === 'reset' || action === 'cancel-browser') {
+        loginVersions.set(sender, (loginVersions.get(sender) ?? 0) + 1);
+      }
+      const loginVersion = loginVersions.get(sender);
+      const preview = entry.channel === 'auth:accounts:list' && args[0] !== undefined;
+      const leave = ['auth:accounts:switch', 'auth:logout', 'auth:accounts:begin-add'].includes(entry.channel);
+      const rawOptions = args[entry.channel === 'auth:accounts:switch' ? 1 : 0];
+      const options = rawOptions && typeof rawOptions === 'object' ? rawOptions : {};
+      if (login || preview || (leave && (Object.hasOwn(options, 'sharedExecutionConfirmed') || Object.hasOwn(options, 'sharedExecutionReceipt')))) {
+        const owner = deps.readOwnerStamp?.();
+        if (login && (!owner?.dataOwnerId || !deps.openAccountWindow)) return requestHostDelegatedEntry(deps, entry, args);
+        const document = await deps.openAccountWindow?.(event);
+        const checkLoginVersion = () => {
+          if ((login || entry.channel === 'auth:accounts:begin-add' || (preview && (args[0] as { leaveAction?: string })?.leaveAction === 'add-account'))
+            && loginVersions.get(sender) !== loginVersion) throw createIpcError('AUTH_FLOW_SUPERSEDED', 'Login changed');
+        };
+        checkLoginVersion();
+        if (document && entry.channel === 'auth:accounts:begin-add') {
+          const sent = sentLoginRequests.get(document.signal);
+          if (sent?.size) await Promise.allSettled([...sent]);
+          checkLoginVersion();
+        }
+        if (login && !document && matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner!))
+          return requestHostDelegatedEntry(deps, entry, args);
+        if (!document || !owner?.dataOwnerId || document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        const request = requestHostDelegatedEntry(deps, entry, args, {
+          [MODEL_CONNECTION_HEADER]: document.stream,
+          [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id,
+          'x-cindy-host-owner': owner.dataOwnerId,
+          'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+        });
+        const pending = sentLoginRequests.get(document.signal) ?? new Set<Promise<unknown>>();
+        if (login) {
+          sentLoginRequests.set(document.signal, pending);
+          pending.add(request);
+        }
+        const result = await request.finally(() => pending.delete(request));
+        checkLoginVersion();
+        if ((preview || entry.channel === 'auth:get-login-state') && (document.signal.aborted || !matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner)))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        return result;
+      }
+      if (entry.channel === 'ghosts:card:list-by-session' && typeof args[0] === 'object') {
+        if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
+        deps.assertTrusted(event);
+        const owner = deps.readOwnerStamp?.();
+        if (!owner?.dataOwnerId) throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        const result = await requestHostDelegatedEntry(deps, entry, args);
+        const taskPrPlugins = await deps.readTaskPrPlugins?.() ?? [];
+        if (!matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), owner))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        return { ...(result as object), taskPrPlugins };
+      }
+      if (entry.channel === 'local-db:sessions:create' && deps.createWindowTask && needsWindowTask(args[0])) {
+        if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
+        deps.assertTrusted(event);
+        return deps.createWindowTask(event, args[0]);
       }
       if (entry.channel === PROJECT_SETTINGS_SET_CHANNEL) {
         if (!deps.forwardProjectWrite) throw createIpcError('PERMISSION_DENIED', 'Project window unavailable');
         return deps.forwardProjectWrite(deps.client, event, args[0]);
       }
-      if (['ghosts:request-task-approval', 'ghosts:confirm:resolve', 'ghosts:install-consent:resolve'].includes(entry.channel)
-        && deps.authorizePluginApproval?.(event, entry.channel, args) !== true) {
-        if (entry.channel === 'ghosts:install-consent:resolve' && deps.resolveLocalPluginInstallConsent && deps.assertTrusted) {
+      if (entry.channel === 'maker:resolve-interaction') {
+        const decision = args[1];
+        if (
+          decision
+          && typeof decision === 'object'
+          && !Array.isArray(decision)
+          && (decision as Record<string, unknown>).behavior === 'allow'
+          && ((decision as Record<string, unknown>).kind === undefined || (decision as Record<string, unknown>).kind === 'permission')
+          && isPluginInstallAlwaysAllowForge((decision as Record<string, unknown>).permissionUpdates)
+        ) {
+          if (!deps.assertTrusted) throw createIpcError('PERMISSION_DENIED', 'Trusted renderer admission is required');
           deps.assertTrusted(event);
-          if (deps.resolveLocalPluginInstallConsent(event.sender.id, args[0])) return { handled: true };
         }
-        throw createIpcError('PERMISSION_DENIED', 'Host approval requires its trusted owner window.');
+      }
+      let extraHeaders: Record<string, string> | undefined;
+      if (['ghosts:request-task-approval', 'ghosts:confirm:resolve', 'ghosts:install-consent:resolve'].includes(entry.channel)) {
+        if (entry.channel === 'ghosts:confirm:resolve' || entry.channel === 'ghosts:install-consent:resolve') {
+          const rawPayload = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
+            ? args[0] as Record<string, unknown>
+            : null;
+          if (
+            rawPayload
+            && (
+              rawPayload.cancel !== undefined
+              || rawPayload.alwaysAllowForge !== undefined
+              || rawPayload.grantForgeAlwaysAllow !== undefined
+              || rawPayload.permissionUpdates !== undefined
+              || (
+                rawPayload.deferAfterEngineTurns !== undefined
+                && (
+                  entry.channel !== 'ghosts:install-consent:resolve'
+                  || typeof rawPayload.deferAfterEngineTurns !== 'boolean'
+                  || (rawPayload.deferAfterEngineTurns && rawPayload.confirmed !== true)
+                )
+              )
+            )
+          ) {
+            throw createIpcError('INVALID_PARAMS', 'Invalid plugin confirmation response');
+          }
+        }
+        if (deps.authorizePluginApproval?.(event, entry.channel, args) !== true) {
+          if (entry.channel === 'ghosts:install-consent:resolve' && deps.resolveLocalPluginInstallConsent && deps.assertTrusted) {
+            deps.assertTrusted(event);
+            if (deps.resolveLocalPluginInstallConsent(event.sender.id, args[0])) return { handled: true };
+          }
+          throw createIpcError('PERMISSION_DENIED', 'Host approval requires its trusted owner window.');
+        }
+        extraHeaders = deps.pluginApprovalHeaders?.(event, entry.channel, args);
       }
       if (entry.channel === 'update-relaunch:blocking-activity') {
         const isLocalBusyNow = () => {
@@ -597,7 +719,7 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
           throw createIpcError('UNSUPPORTED_CAPABILITY', 'Host did not verify the account for this read');
         return response.session;
       }
-      return requestHostDelegatedEntry(deps, entry, args);
+      return requestHostDelegatedEntry(deps, entry, args, extraHeaders);
     });
     installed.push(entry.channel);
   }
@@ -672,6 +794,7 @@ export function installUnsupportedMakerFallbacks(deps: UnsupportedMakerFallbackD
 }
 
 export interface HostDelegatedSyncHandle {
+  readCurrent(): Promise<unknown>;
   readonly ready: Promise<void>;
   refresh(): Promise<void>;
   clear(): void;
@@ -683,40 +806,55 @@ export function registerHostDelegatedSync(input: {
   readonly client: HostClient;
   readonly map?: (response: unknown) => unknown;
   readonly fallback?: unknown;
+  readonly replyFor?: (event: { returnValue: unknown }, value: unknown) => unknown;
   readonly ipcMain: { on(channel: string, listener: (event: { returnValue: unknown }) => void): void };
 }): HostDelegatedSyncHandle {
   let installed = false;
   let hasValue = false;
   let current: unknown = input.fallback;
-  let generation = 0;
+  let snapshot: Promise<void> | undefined;
 
   const ensureListener = () => {
     if (installed) return;
     installed = true;
     input.ipcMain.on(input.channel, (event) => {
-      event.returnValue = hasValue ? current : input.fallback;
+      const value = hasValue ? current : input.fallback;
+      event.returnValue = input.replyFor ? input.replyFor(event, value) : value;
     });
   };
 
   const refresh = (): Promise<void> => {
-    const token = ++generation;
-    return input.client.request(input.path).then((response) => {
-      if (token !== generation) return;
+    const request = input.client.request(input.path).then((response) => {
+      if (request !== snapshot) return;
       current = input.map ? input.map(response) : response;
       hasValue = true;
       ensureListener();
     });
+    snapshot = request;
+    return request;
+  };
+
+  const readCurrent = async () => {
+    const request = snapshot ?? refresh();
+    try {
+      await request;
+    } catch {
+      if (request === snapshot) snapshot = undefined;
+      throw createIpcError('CONNECTION_FAILED', 'Host snapshot unavailable');
+    }
+    if (request !== snapshot) throw createIpcError('PRECONDITION_FAILED', 'Host snapshot changed');
+    return current;
   };
 
   const clear = () => {
-    generation += 1;
+    snapshot = undefined;
     hasValue = false;
     current = input.fallback;
   };
 
   ensureListener();
   const ready = refresh().catch(() => undefined);
-  return { ready, refresh, clear };
+  return { ready, refresh, clear, readCurrent };
 }
 
 export function pushBelongsToOwner(
@@ -747,6 +885,7 @@ export interface HostEventBridgeInput {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly expectedRelease?: CutoverReleaseIdentity;
   readonly owner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly broadcast: (payload: unknown) => void;
   readonly onSettingsChanged?: (domain: string, value: unknown) => void;
@@ -758,11 +897,13 @@ export interface HostEventBridgeInput {
   readonly onRightSidebarTabsChanged?: (event: unknown) => void;
   readonly onSubagentRunsChanged?: (event: unknown) => void;
   readonly onProjectAliasesChanged?: (event: { catalogChanged?: boolean }) => void;
+  readonly onTaskTagsChanged?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onInputProjection?: (projection: unknown) => void;
   readonly onInteractionRequest?: (payload: unknown) => void;
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onPluginUiState?: (frame: { document: string; streamId: string; ownerStamp: unknown; epoch: string; updates: unknown[] }) => void;
   readonly onProjectSearch?: (id: string, batch: { searchId: string; events: import('@cindy/file-browser-core').SearchEvent[] }) => void;
   readonly onTerminalData?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onTerminalExit?: (payload: unknown, ownerStamp?: unknown) => void;
@@ -778,13 +919,19 @@ export interface HostEventBridgeInput {
 export function startHostEventBridge(input: HostEventBridgeInput) {
   const client = createHostClient(input);
   async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
-    if (input.instanceId || !input.owner) return input.instanceId;
+    if (!input.expectedRelease && (input.instanceId || !input.owner)) return input.instanceId;
     const reply = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION, signal) as {
       protocol?: unknown; instanceId?: unknown;
     } | null;
     if (reply?.protocol !== 1 || typeof reply.instanceId !== 'string'
       || !/^[a-zA-Z0-9-]{1,128}$/.test(reply.instanceId)) {
       throw new Error('Host attachment did not identify the event instance');
+    }
+    if (input.instanceId && reply.instanceId !== input.instanceId) {
+      throw new Error('Host attachment instance changed');
+    }
+    if (input.expectedRelease && !verifyHostAttachmentRelease(reply, input.expectedRelease)) {
+      throw new Error('Host attachment release mismatch');
     }
     return reply.instanceId;
   }
@@ -805,6 +952,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     projectSearch: !!input.onProjectSearch,
     confirmations: true,
     nativeSkillProgress: true,
+    pluginUi: !!input.onPluginUiState,
     wallpaperProgress: input.onWallpaperProgressReady && input.onModelConnection && input.owner ? {
       connection: () => modelConnection, owner: input.owner.bind(input), onReady: input.onWallpaperProgressReady.bind(input),
     } : undefined,
@@ -825,7 +973,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       } : undefined;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
-          ...(instance ? { 'x-cindy-host-instance': instance } : {}),
+          ...(instance ? { 'x-cindy-host-instance': instance, [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
           ...(input.orcaMemberRefresh ? { 'x-cindy-orca-index': '1' } : {}),
           ...(modelConnection ? { [MODEL_CONNECTION_HEADER]: modelConnection.id } : {}),
           ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
@@ -870,7 +1018,12 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });
       } else if (payload?.type === 'interaction_dismissed') {
-        input.onInteractionDismissed?.({ sessionId: payload.sessionId, requestId: payload.requestId, reason: payload.reason });
+        input.onInteractionDismissed?.({
+          sessionId: payload.sessionId,
+          requestId: payload.requestId,
+          reason: payload.reason,
+          ...(typeof payload.withdrawalReason === 'string' ? { withdrawalReason: payload.withdrawalReason } : {}),
+        });
       } else if (payload?.type === 'auth_changed') {
         if (!subscribedOwner || typeof payload.ownerGeneration !== 'number'
           || payload.ownerGeneration >= subscribedOwner.ownerGeneration) input.onAuthChanged?.(payload);
@@ -878,8 +1031,15 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
         input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
+      } else if (payload?.type === 'plugin_ui_state') {
+        input.onPluginUiState?.({ document: payload.document, streamId: payload.streamId, ownerStamp: payload.ownerStamp,
+          epoch: payload.epoch, updates: payload.updates });
       } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
         input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
+      } else if (payload?.type === 'new_maker_worktree_branch_changed') {
+        input.onPluginPush?.('maker:new-maker-worktree-branch:changed', payload.snapshot, payload.ownerStamp);
+      } else if (payload?.type === 'new_maker_defaults_changed') {
+        input.onPluginPush?.('maker:new-maker-draft:changed', payload.defaults, payload.ownerStamp);
       } else if (payload?.type === 'terminal_data') {
         input.onTerminalData?.({ id: payload.id, chunk: payload.chunk, generation: payload.generation, sequence: payload.sequence }, payload.ownerStamp);
       } else if (payload?.type === 'terminal_exit') {
@@ -902,6 +1062,8 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onSubagentRunsChanged?.(payload);
       } else if (payload?.type === 'project_aliases_changed') {
         input.onProjectAliasesChanged?.(payload);
+      } else if (payload?.type === 'task_tags_changed') {
+        input.onTaskTagsChanged?.(payload.payload, payload.ownerStamp);
       } else {
         input.broadcast(payload);
       }

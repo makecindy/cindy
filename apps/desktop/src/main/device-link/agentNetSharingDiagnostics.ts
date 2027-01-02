@@ -13,7 +13,8 @@ const ERROR_CODES = new Set([
   'AGENT_NET_HANDSHAKE_TIMEOUT',
   'AGENT_NET_NETWORK_ERROR', 'AGENT_NET_REQUEST_TIMEOUT', 'AGENT_NET_REQUEST_FAILED',
   'AGENT_NET_WORKER_START_TIMEOUT', 'AGENT_NET_WORKER_FAILED', 'AGENT_NET_WORKER_EXITED',
-  'AGENT_NET_CLOSED_4410', 'AGENT_NET_CLOSED_4408',
+  'AGENT_NET_CLOSED_4410', 'AGENT_NET_CLOSED_4408', 'AGENT_NET_CLOSED_4401', 'AGENT_NET_CLOSED_4403',
+  'AGENT_NET_DELEGATION_EXPIRED',
   'AGENT_NET_SHARING_ABORTED', 'AGENT_NET_SHARING_REQUEST_CHANGED', 'AGENT_NET_SHARING_FAILED',
   'UNTRUSTED_AGENT_NET_SHARING_TRANSPORT', 'UNTRUSTED_DELEGATION_REQUEST',
   'SHARING_AUTHORIZATION_DENIED', 'SHARING_AUTHORIZATION_FAILED', 'INVALID_AGENT_NET_IDENTITY_CARD',
@@ -118,15 +119,22 @@ export function createAgentNetSharingDiagnostics(context: {
   return (event: AgentNetSharingDiagnostic): void => {
     const now = Date.now();
     const { code, status } = classifyAgentNetSharingError(event.error);
-    if (context.role === 'guest' && event.outcome === 'failed') {
+    const isGuestFailure = context.role === 'guest' && event.outcome === 'failed';
+    const isHostFailure = context.role === 'host' && (event.outcome === 'denied' || event.outcome === 'failed');
+    const isRecoveryOk = event.outcome === 'ok' && (
+      context.role === 'host'
+        ? (event.stage === 'issue' || (event.stage === 'authorize' && lastFailure.startsWith('authorize:')))
+        : (event.stage === 'replace' || event.stage === 'connect')
+    );
+    if (isGuestFailure || isHostFailure) {
       failures++;
-      const failure = `${event.stage}:${code}:${status ?? ''}`;
+      const failure = `${event.stage}:${event.outcome}:${code}:${status ?? ''}`;
       if (failure === lastFailure && now >= lastReportedAt && now - lastReportedAt < 60_000) { suppressed++; return; }
       lastFailure = failure; lastReportedAt = now;
-    } else if (failures && event.outcome !== 'closed'
-      && !(event.outcome === 'ok' && (event.stage === 'replace' || event.stage === 'connect'))) {
+    } else if (failures && event.outcome !== 'closed' && !isRecoveryOk) {
       return;
     }
+    const includeFailureStats = context.role === 'host' ? (failures > 1 || suppressed > 0) : failures > 0;
     const fields = {
       kind: context.kind, role: context.role, resource, stage: event.stage, outcome: event.outcome,
       ...(event.requestId ? { request: ref(event.requestId) } : {}),
@@ -140,11 +148,11 @@ export function createAgentNetSharingDiagnostics(context: {
         ? event.serverReason : 'other' } : {}),
       ...(event.retryMs !== undefined ? { retryMs: event.retryMs } : {}),
       ...(event.error !== undefined ? { code, ...(status !== undefined ? { status } : {}) } : {}),
-      ...(failures ? { failures, suppressed } : {}),
+      ...(includeFailureStats ? { failures, suppressed } : {}),
     };
     emit('agent-net sharing diagnostic ' + JSON.stringify(fields));
     suppressed = 0;
-    if (event.outcome === 'ok' && (event.stage === 'replace' || event.stage === 'connect')) {
+    if (isRecoveryOk) {
       failures = 0; lastFailure = '';
     }
   };

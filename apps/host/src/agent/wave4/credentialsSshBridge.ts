@@ -183,12 +183,22 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
     return { scope, retired: live.signal, assertOriginal: () => live.assertCurrent() };
   }
 
-  function sshScope(ctx: HostIpcHandlerContext) {
+  function sshScope(ctx: HostIpcHandlerContext, authority?: keyof SshDeviceAuthority) {
     const ssh = ports.ssh ?? unavailable();
     const lease = deliveryAdmission() ?? unavailable();
     const { scope } = originalWindow(ctx);
+    if (!ctx.registerReplyCheck) unavailable();
     const device = ssh.device();
-    const same = () => device !== null && ssh.device() === device;
+    const accessTarget = device?.accessTarget;
+    const accessController = device?.accessController;
+    const same = () => device !== null && ssh.device() === device && deliveryAdmission() === lease;
+    if (authority) {
+      const endpoint = device?.[authority];
+      if (!endpoint) unavailable();
+      ctx.registerReplyCheck(() => {
+        try { return same() && device?.[authority] === endpoint; } catch { return false; }
+      });
+    }
     const directory: SshOperationPorts['directory'] = {
       ...ssh.directory,
       captureWriteAdmission() {
@@ -210,8 +220,17 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
       directory,
       authorizedDirectory: (_document, id, path) => ssh.authorizedDirectory(scope.document, id, path),
       selectedRoot: (_document, id) => ssh.selectedRoot(scope.document, id),
-      accessTarget: () => same() ? device!.accessTarget : null,
-      accessController: () => same() ? device!.accessController : null,
+      assertSettingsIdentity() {
+        if (deliveryAdmission() !== lease) changed();
+        ssh.assertSettingsIdentity?.();
+      },
+      registerSettingsReply(check) {
+        ctx.registerReplyCheck?.(() => {
+          try { check(); return true; } catch { return false; }
+        });
+      },
+      accessTarget: () => same() && device?.accessTarget === accessTarget ? accessTarget ?? null : null,
+      accessController: () => same() && device?.accessController === accessController ? accessController ?? null : null,
     }, lease);
     const document: SshLocalDocument = {
       source: 'local',
@@ -219,14 +238,13 @@ export function createWave4CredentialsSshBridge(ports: Wave4CredentialsSshPorts)
         try { scope.assertDelivery(); return true; } catch { return false; }
       },
     };
-    return { api: capture(document, scope.signal), authority: device };
+    return { api: capture(document, scope.signal) };
   }
 
   type SshApi = ReturnType<typeof sshScope>['api'];
   function ssh(run: (api: SshApi, input: unknown) => Promise<unknown>, authority?: keyof SshDeviceAuthority): Wave4BridgeHandler {
     return async (args, ctx) => {
-      const scope = sshScope(ctx);
-      if (authority && !scope.authority?.[authority]) unavailable();
+      const scope = sshScope(ctx, authority);
       return run(scope.api, args[0]);
     };
   }

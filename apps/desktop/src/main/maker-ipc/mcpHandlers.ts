@@ -4,11 +4,12 @@ import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { ALL_MAKER_ENGINE_KINDS, type MakerAgentKindWire } from '../../shared/agentKindConversion.js';
-import type { CustomMcpListContext } from '../../shared/customMcp.js';
+import { McpToolSchemaError, type CustomMcpListContext, type CustomMcpOAuthState } from '../../shared/customMcp.js';
 import type { McpDuplicateChoice, McpDuplicateReport } from '../../shared/customMcp.js';
 import { BOT_MODEL_CHAIN_INPUT_MAX, normalizeBotModelRoute, type BotModelRoute } from '../../shared/botModelChain.js';
 import type { BotProfileRuntimeDeps } from './botProfileRuntime.js';
 import {
+  CUSTOM_MCP_ID_RE,
   createCustomMcpServer,
   customMcpServerExists,
   deleteCustomMcpServer,
@@ -21,6 +22,10 @@ import { MAKER_INVOKE } from './channels.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 
 export interface McpHandlerDeps {
+  authorizeMcp?(config: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>): Promise<void>;
+  forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
+  oauthState?(config: CustomMcpConfig): CustomMcpOAuthState | undefined;
+  readInitializeIssue?(id: string): import('../../shared/customMcp.js').CustomMcpInitializeIssue | undefined;
   listDuplicates?(): Promise<McpDuplicateReport>;
   chooseDuplicate?(id: string, choice: McpDuplicateChoice | null): Promise<boolean>;
   listMcpServers(context: { agentKind: MakerAgentKindWire; remoteHostId?: string }): ReturnType<NonNullable<BotProfileRuntimeDeps['listMcpServers']>>;
@@ -92,7 +97,16 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       : input ? { agentKind: input.agentKind } : undefined;
     if (input?.botSessionId && !runtime) throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
     const servers = await listCustomMcpServers();
-    if (!runtime) return { servers };
+    if (!runtime) return {
+      servers: servers.map((server) => {
+        const initializeIssue = deps.readInitializeIssue?.(server.id);
+        return {
+          ...server,
+          ...(!server.headersUnreadable && deps.oauthState ? { oauthState: deps.oauthState(server) } : {}),
+          ...(initializeIssue ? { initializeIssue } : {}),
+        };
+      }),
+    };
     const engineKind = runtime.agentKind;
     const agentKind = engineKind === 'acp' ? 'pi' : engineKind;
     const catalog = await deps.listMcpServers({ agentKind, remoteHostId: runtime.remoteHostId });
@@ -119,6 +133,9 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     const v = validateCustomMcpConfig(input, deps.getReservedMcpIds?.() ?? []);
     if (!v.ok) throwIpcError(v.code, v.message);
     const config = input as CustomMcpConfig;
+    if (config.headersUnreadable) {
+      throwIpcError('INVALID_PARAMS', 'headersUnreadable cannot be true on create');
+    }
     if (await customMcpServerExists(config.id)) {
       throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
     }
@@ -156,12 +173,42 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     return { configurationSaved: true, token: tokenResult, refreshError };
   };
 
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_AUTHORIZE, async (event, input) => {
+    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    const parsed = z.object({ id: z.string().min(1), url: z.string(), transport: z.enum(['http', 'sse']) }).strict().safeParse(input);
+    if (!parsed.success || !deps.authorizeMcp) return false;
+    try {
+      const schemaError = await deps.authorizeMcp(parsed.data).catch((error: unknown) => {
+        if (error instanceof McpToolSchemaError) return error;
+        throw error;
+      });
+      await afterChange();
+      if (schemaError) throw schemaError;
+      return true;
+    } catch (error) {
+      if (error instanceof McpToolSchemaError) throwIpcError('PRECONDITION_FAILED', error.message);
+      return false;
+    }
+  });
+
+  registry.handle(MAKER_INVOKE.MCP_CUSTOM_DISCONNECT, async (event, mcpId: unknown) => {
+    assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
+    if (typeof mcpId !== 'string' || mcpId.length === 0 || mcpId.length > 40 || !CUSTOM_MCP_ID_RE.test(mcpId)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid custom MCP id');
+    }
+    if (!deps.forgetMcpOAuth) return false;
+    deps.forgetMcpOAuth(mcpId);
+    await afterChange();
+    return true;
+  });
+
   registry.handle(MAKER_INVOKE.MCP_CUSTOM_UPDATE, async (_event, input: unknown) => {
     const v = validateCustomMcpConfig(input, deps.getReservedMcpIds?.() ?? []);
     if (!v.ok) throwIpcError(v.code, v.message);
     const config = input as CustomMcpConfig;
     const updated = await updateCustomMcpServer(config.id, config);
     if (!updated) throwIpcError('NOT_FOUND', `custom mcp '${config.id}' not found`);
+    deps.forgetMcpOAuth?.(config.id, updated);
     await afterChange();
     return { ok: true };
   });
@@ -170,6 +217,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
     if (typeof mcpId !== 'string' || mcpId.length === 0) {
       throwIpcError('INVALID_PARAMS', 'mcpId required');
     }
+    deps.forgetMcpOAuth?.(mcpId);
     await deleteCustomMcpServer(mcpId);
     await afterChange();
     return { ok: true };

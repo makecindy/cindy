@@ -1,3 +1,5 @@
+import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/maker-shared/tool-loop-error';
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit, type ManualQueueSection } from './manualQueueEdit.js';
 import { isWindowsPathLike } from './workingDir.js';
 import type { AgentRequestReceipt } from './forwardedRequest.js';
@@ -17,6 +19,7 @@ import {
   sanitizeAnnotationRegions,
   type AnnotationRegion,
 } from '@cindy/maker-shared/image-annotation';
+import { sanitizeAnnotationCrop } from '@cindy/maker-shared/image-annotation-marks';
 import {
   agentInputMessageReferenceKey,
   collectInlineMessageReferenceKeys,
@@ -33,28 +36,12 @@ import {
 
 export type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 
-export type AgentInputToolLoopKind = 'consecutive' | 'pingpong' | 'rotation' | 'contract';
+export type AgentInputToolLoopKind = ToolLoopErrorDetails['kind'];
 
-export interface AgentInputToolLoopDetails {
-  kind: AgentInputToolLoopKind;
-  count: number;
-}
+export type AgentInputToolLoopDetails = ToolLoopErrorDetails;
 
 export function parseAgentInputToolLoopDetails(value: unknown): AgentInputToolLoopDetails | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const raw = value as { kind?: unknown; count?: unknown };
-  if (
-    raw.kind !== 'consecutive' &&
-    raw.kind !== 'pingpong' &&
-    raw.kind !== 'rotation' &&
-    raw.kind !== 'contract'
-  ) {
-    return null;
-  }
-  if (!Number.isSafeInteger(raw.count) || typeof raw.count !== 'number' || raw.count < 1 || raw.count > 100_000) {
-    return null;
-  }
-  return { kind: raw.kind, count: raw.count };
+  return parseToolLoopErrorDetails(value) ?? null;
 }
 
 export type AgentInputFileCategory = 'image' | 'pdf' | 'text' | 'office' | 'file';
@@ -75,6 +62,9 @@ export interface AgentInputSerializedFile {
   truncated?: boolean;
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
+  annotationCrop?: AnnotationRegion;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
 }
 
 export interface AgentInputMention {
@@ -138,6 +128,7 @@ export interface AgentInputChatMessage {
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: Array<{ start: number; end: number; display: string }>;
   slashCommandRanges?: Array<{ start: number; end: number }>;
+  retryPlanMode?: boolean;
 }
 
 export interface AgentInputCreateOpts {
@@ -151,6 +142,7 @@ export interface AgentInputCreateOpts {
   fastMode?: boolean | 'ultrafast';
   permissionMode?: string;
   planMode?: boolean;
+  preservePlanMode?: boolean;
   userPrompt?: string;
   makerMemoryEnabled?: boolean;
   displayReasoning?: 'off' | 'summarized' | 'full';
@@ -186,7 +178,7 @@ export interface AutoResumeGroupSwitch {
   cause: AutoResumeAgentSwitchCause;
 }
 
-export type AutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type AutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
 export interface AutoResumeAgentSwitch {
   from: string;
@@ -240,6 +232,182 @@ export interface QuietTurnArchiveInput {
   priorArchivedAt?: number | null;
 }
 
+export type OrcaPeerMessageKind = 'request' | 'notice' | 'reply' | 'correction';
+
+export interface OrcaPeerDelivery {
+  peerRole: 'peer';
+  steerState?: 'uncertain';
+  deliveryState?: 'uncertain';
+  reclaimedUnconsumedSteer?: true;
+  reclaimedSteerUuid?: string;
+  steerMessageUuid?: string;
+  steerSessionInstanceId?: string;
+  steerTurnGeneration?: number;
+  messageKind?: OrcaPeerMessageKind;
+  expectsReply?: boolean;
+  replyToMessageId?: string;
+  replyToMessageIds?: readonly string[];
+  correctsMessageId?: string;
+  assignmentId?: string;
+  linkEpoch?: number;
+  teamMessageId?: string;
+  teamMessageRevision?: number;
+}
+
+export function isOrcaPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'origin' | 'orcaPeerDelivery' | 'orcaReportDelivery'> | null | undefined,
+): boolean {
+  return item?.origin?.kind === 'orca'
+    && item.orcaPeerDelivery?.peerRole === 'peer'
+    && !item.orcaReportDelivery;
+}
+
+export function isUncertainPeerSteerItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain';
+}
+
+export function isUncertainPeerDeliveryItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery'> | null | undefined,
+): boolean {
+  return item?.orcaPeerDelivery?.steerState === 'uncertain'
+    || item?.orcaPeerDelivery?.deliveryState === 'uncertain';
+}
+
+export function isUncertainIsolatedQueueItem(
+  item: Pick<AgentInputQueuedMessage, 'orcaPeerDelivery' | 'deliveryUncertain'> | null | undefined,
+): boolean {
+  return isUncertainPeerDeliveryItem(item) || item?.deliveryUncertain === true;
+}
+
+export const ORCA_PEER_CLOSURE_NOTICE_PREFIXES = [
+  'orca-peer-void:',
+  'orca-peer-noreply:',
+  'orca-peer-archived:',
+  'orca-peer-hotoff:',
+  'orca-peer-removed:',
+] as const;
+
+export const ORCA_PEER_HOST_NOTICE_PREFIXES = [
+  'orca-peer-void:',
+  'orca-peer-noreply:',
+  'orca-peer-archived:',
+  'orca-peer-hotoff:',
+  'orca-peer-removed:',
+  'orca-peer-mutual:',
+] as const;
+
+export function isOrcaReviewNoticeClientId(clientId: string | null | undefined): clientId is string {
+  if (typeof clientId !== 'string' || !clientId.startsWith('orca-peer-review:')) return false;
+  const parts = clientId.split(':');
+  if (parts.length !== 4) return false;
+  const reportMessageId = parts[1]?.trim();
+  const correctionId = parts[2]?.trim();
+  const recipient = parts[3];
+  return Boolean(reportMessageId && correctionId && (recipient === 'lead' || recipient === 'reporter'));
+}
+
+export function isOrcaPeerClosureNoticeClientId(clientId: string | null | undefined): clientId is string {
+  if (typeof clientId !== 'string') return false;
+  for (const prefix of ORCA_PEER_CLOSURE_NOTICE_PREFIXES) {
+    if (!clientId.startsWith(prefix)) continue;
+    const rest = clientId.slice(prefix.length).split(':')[0] ?? '';
+    return rest.split(',').some((part) => part.trim().length > 0);
+  }
+  return false;
+}
+
+export function isOrcaPeerHostNoticeClientId(clientId: string | null | undefined): clientId is string {
+  if (typeof clientId !== 'string') return false;
+  const raw: string = clientId;
+  if (isOrcaReviewNoticeClientId(clientId)) return true;
+  if (isOrcaPeerClosureNoticeClientId(clientId)) return true;
+  for (const prefix of ORCA_PEER_HOST_NOTICE_PREFIXES) {
+    if (!raw.startsWith(prefix)) continue;
+    return raw.slice(prefix.length).trim().length > 0;
+  }
+  return false;
+}
+
+type OrcaNoticeLineageItem = Pick<
+  AgentInputQueuedMessage,
+  | 'clientId'
+  | 'origin'
+  | 'orcaPeerDelivery'
+  | 'orcaReportDelivery'
+  | 'originalSyntheticTrigger'
+  | 'retrySourceClientId'
+  | 'supersedesUserClientId'
+  | 'replayOf'
+>;
+
+function resolveOrcaNoticeClientId(
+  item: OrcaNoticeLineageItem | null | undefined,
+  matcher: (clientId: string | null | undefined) => clientId is string,
+): string | null {
+  if (!item || isOrcaPeerDeliveryItem(item) || item.orcaReportDelivery) return null;
+  if (item.originalSyntheticTrigger === 'continue') return null;
+  if (matcher(item.clientId)) {
+    return item.clientId;
+  }
+  if (item.origin?.kind !== 'orca') return null;
+  const candidates = [
+    item.supersedesUserClientId,
+    item.replayOf?.visibleClientId,
+    item.replayOf?.clientId,
+    item.retrySourceClientId,
+  ];
+  for (const candidate of candidates) {
+    if (matcher(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function resolveOrcaReviewNoticeClientId(
+  item: OrcaNoticeLineageItem | null | undefined,
+): string | null {
+  return resolveOrcaNoticeClientId(item, isOrcaReviewNoticeClientId);
+}
+
+export function resolveOrcaPeerClosureNoticeClientId(
+  item: OrcaNoticeLineageItem | null | undefined,
+): string | null {
+  return resolveOrcaNoticeClientId(item, isOrcaPeerClosureNoticeClientId);
+}
+
+export function resolveOrcaPeerHostNoticeClientId(
+  item: OrcaNoticeLineageItem | null | undefined,
+): string | null {
+  return resolveOrcaNoticeClientId(item, isOrcaPeerHostNoticeClientId);
+}
+
+export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  const peer = item.orcaPeerDelivery;
+  if (!peer) return item;
+  if (
+    peer.steerState === undefined
+    && peer.steerMessageUuid === undefined
+    && peer.steerSessionInstanceId === undefined
+    && peer.steerTurnGeneration === undefined
+  ) {
+    return item;
+  }
+  const {
+    steerState: _steerState,
+    steerMessageUuid: _steerMessageUuid,
+    steerSessionInstanceId: _steerSessionInstanceId,
+    steerTurnGeneration: _steerTurnGeneration,
+    ...rest
+  } = peer;
+  return {
+    ...item,
+    orcaPeerDelivery: { ...rest, peerRole: 'peer' },
+  };
+}
+
 export interface AgentInputQueuedMessage {
   silent?: true;
   quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
@@ -256,9 +424,11 @@ export interface AgentInputQueuedMessage {
   toolsDisabled?: boolean;
   feishuCardReply?: { cardId: string; inputDigest: string };
   feishuGuestScope?: 'mutating' | 'destructive';
+  peerInbox?: { messageId: string; claimClientId?: string };
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
+  deliveryUncertain?: true;
   held?: true;
   mergedDeliveryClientIds?: string[];
   orcaReportDeliveryFence?: true;
@@ -268,6 +438,7 @@ export interface AgentInputQueuedMessage {
     steerUnconfirmed?: true;
     members?: Array<{ clientId: string; workerId: string; senderSessionId: string }>;
   };
+  orcaPeerDelivery?: OrcaPeerDelivery;
   text: string;
   hostAcceptedAtMs?: number;
   readonly originalSyntheticTrigger?: 'continue' | 'generic';
@@ -315,6 +486,9 @@ export interface AgentInputQueuedMessage {
         displayText: string;
         senderSessionTitle?: string;
         replyUnavailable?: true;
+        groupReplyUnavailable?: true;
+        groupTaskReturnUnavailable?: true;
+        dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
         groupThread?: MessageSourceGroupThread;
@@ -325,6 +499,7 @@ export interface AgentInputQueuedMessage {
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
+  localRendererInput?: true;
   voiceDictation?: true;
   sourceDevice?: MessageSourceDevice;
   sourcePlugin?: MessageSourcePlugin;
@@ -356,6 +531,12 @@ export function isAutomaticInputOriginKind(kind: unknown): boolean {
   return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
 }
 
+export function shouldTouchInputActivity(item: AgentInputQueuedMessage, recordsUserSend: boolean): boolean {
+  if (item.autoResume || item.silent || item.origin?.kind === 'scheduler') return false;
+  return !recordsUserSend || isAutomaticInputOriginKind(item.origin?.kind)
+    || !!item.sourcePlugin || !!item.originalSyntheticTrigger || !!item.retrySourceClientId || !!item.supersedesUserClientId;
+}
+
 export function normalizeAgentInputClearBoundaryMs(value: unknown): number | null | undefined {
   if (value === null) return null;
   if (typeof value === 'number') {
@@ -371,15 +552,23 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   sessionId: string;
   unsentInputs?: (UnsentInput<AgentInputQueuedMessage> & { retryBlockedByByokBinding?: true })[];
   withdrawnQueueClientIds?: string[];
-  queueSnapshot?: { host: string; sequence: number; dispatchClientId?: string | null; pendingSteerClientIds?: string[] };
+  queueSnapshot?: {
+    host: string;
+    sequence: number;
+    dispatchClientId?: string | null;
+    dispatchDelivery?: AgentInputDelivery;
+    pendingSteerClientIds?: string[];
+  };
   turnInProgress?: boolean;
   pendingQueue: AgentInputQueuedMessage[];
+  compactQueued?: true;
   clearBoundaryMs?: number | null;
   continuationInFlightClientId?: string | null;
   continuationTurnClientId?: string | null;
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: true;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];
@@ -391,6 +580,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: AgentInputToolLoopDetails | null;
   outputLimit?: OutputLimitDetails | null;
+  actionRequired?: AcpActionRequiredDetails;
   recovery: AgentInputRecovery;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
@@ -403,6 +593,8 @@ export interface AgentInputProjection extends InputDeliveryProjection {
 
 export type AgentInputMakerMessage =
   string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
+
+export const LOCAL_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 
 export function getAgentInputAttachmentBlockType(
   category: AgentInputFileCategory,
@@ -504,14 +696,38 @@ export function sanitizeQueuedMessageForPersistence(
   return sanitized;
 }
 
+export function isPriorHeldInput(
+  item: Pick<AgentInputQueuedMessage, 'clientId' | 'held'>,
+  priorHeldClientIds?: ReadonlySet<string>,
+): boolean {
+  return item.held === true && priorHeldClientIds?.has(item.clientId) === true;
+}
+
+export function queueDispatchRow<Row extends { held?: boolean }>(
+  queue: readonly Row[],
+  holdPerMessage: boolean | undefined,
+): Row | undefined {
+  return holdPerMessage ? queue.find((row) => row.held !== true) : queue[0];
+}
+
+export function queueRowAtFront<Row extends { clientId: string; held?: boolean }>(
+  queue: readonly Row[],
+  clientId: string | undefined,
+  holdPerMessage = true,
+): Row | undefined {
+  if (clientId === undefined) return undefined;
+  const head = queueDispatchRow(queue, holdPerMessage);
+  return head?.clientId === clientId ? head : undefined;
+}
+
 export function projectionRetryText(
   pendingQueue: AgentInputQueuedMessage[],
   recovery: AgentInputRecovery,
 ): string | null {
   if (!recovery) return null;
   if (recovery.kind === 'queue-head') {
-    const head = pendingQueue[0];
-    return head && head.clientId === recovery.clientId ? queuedMessageRetryToken(head) : null;
+    const head = queueRowAtFront(pendingQueue, recovery.clientId);
+    return head ? queuedMessageRetryToken(head) : null;
   }
   return queuedMessageRetryToken(recovery.item);
 }
@@ -606,22 +822,41 @@ export function updateQueuedMessageText(
   return updated;
 }
 
+export function rewriteQueuedMessageText(entry: AgentInputQueuedMessage, newText: string): AgentInputQueuedMessage {
+  const rewritten = updateQueuedMessageText({ ...entry, manualMergeSections: undefined }, newText);
+  const sections = resolveManualQueueEdit(entry, rewritten);
+  rewritten.manualMergeSections = Array.isArray(sections) ? sections : undefined;
+  return rewritten;
+}
+
 export function updateQueuedMessageContent(
   entry: AgentInputQueuedMessage,
   next: AgentInputQueuedMessage,
   attachmentEditApproval?: unknown,
 ): AgentInputQueuedMessage {
+  const entryPlanMode =
+    typeof entry.createOpts?.planMode === 'boolean'
+      ? entry.createOpts.planMode
+      : typeof entry.chatMessage.retryPlanMode === 'boolean'
+        ? entry.chatMessage.retryPlanMode
+        : undefined;
+  const mergedChatMessage: AgentInputChatMessage = {
+    ...next.chatMessage,
+    clientId: entry.clientId,
+    ...(entry.chatMessage.createdAt !== undefined
+      ? { createdAt: entry.chatMessage.createdAt }
+      : {}),
+  };
+  if (typeof entryPlanMode === 'boolean') {
+    mergedChatMessage.retryPlanMode = entryPlanMode;
+  } else {
+    delete mergedChatMessage.retryPlanMode;
+  }
   const merged: AgentInputQueuedMessage = {
     ...entry,
     text: next.text,
     persistedContent: next.persistedContent,
-    chatMessage: {
-      ...next.chatMessage,
-      clientId: entry.clientId,
-      ...(entry.chatMessage.createdAt !== undefined
-        ? { createdAt: entry.chatMessage.createdAt }
-        : {}),
-    },
+    chatMessage: mergedChatMessage,
   };
   if (next.files && next.files.length > 0) merged.files = next.files;
   else delete merged.files;
@@ -742,8 +977,8 @@ export function reconcileSessionRefsForText(
   deviceIdForSession?: (sessionId: string) => string | undefined,
 ): AgentInputSessionRef[] {
   const hints = new Map((previous ?? []).map((ref) => [ref.sessionId, ref.deviceId]));
-  const refs: AgentInputSessionRef[] = [];
-  const seen = new Set<string>();
+  const refs = new Map<string, AgentInputSessionRef>();
+  const explicitOnly = new Set<string>();
   for (const match of text.matchAll(new RegExp(SESSION_REF_LINK_RE.source, 'g'))) {
     let sessionId: string;
     try {
@@ -773,25 +1008,32 @@ export function reconcileSessionRefsForText(
     }
     if (!messageClientId && isSharedTaskPeer(linkDeviceId)) continue;
     const key = `${sessionId}\u0000${messageClientId ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (refs.has(key)) {
+      if (messageClientId || linkDeviceId || !explicitOnly.delete(key)) continue;
+    } else if (!messageClientId && linkDeviceId) {
+      explicitOnly.add(key);
+    }
     const deviceId = linkDeviceId ?? deviceIdForSession?.(sessionId) ?? hints.get(sessionId);
-    refs.push({
+    refs.set(key, {
       sessionId,
       ...(messageClientId ? { messageClientId } : {}),
       ...(deviceId ? { deviceId } : {}),
     });
   }
-  return refs;
+  return Array.from(refs.values());
 }
 
 export const ANNOTATED_IMAGE_NOTE =
-  'Note: the red freehand marks on the attached image(s) are annotations drawn by the user ' +
-  'to highlight the region(s) they are referring to; they are not part of the original image.';
+  'Note: the outlined marks drawn on the attached image(s) (freehand strokes, shapes, arrows, ' +
+  'numbers or text) are annotations added by the user to point out what they are referring to; ' +
+  'they are not part of the original image.';
 
 export const ANNOTATED_IMAGE_REGIONS_PREFIX =
   'Marked regions (normalized image coordinates, origin top-left; ' +
   'images numbered in their order within this message): ';
+
+export const ANNOTATED_IMAGE_CROPS_PREFIX =
+  'Cropped by the user to the marked area, shown as normalized coordinates of the full original: ';
 
 function describeAnnotatedImageRegions(
   imageNumber: number,
@@ -957,17 +1199,30 @@ function stripMentionTokens(text: string, queued: AgentInputQueuedMessage): stri
   return rest;
 }
 
+const INLINE_REFERENCE_LABEL_MAX_CHARS = 16;
+
+function inlineReferenceLabel(reference: AgentInputReference): string | null {
+  if (reference.kind === 'bot') return null;
+  const label = describeAgentInputReference(reference);
+  if (!label) return null;
+  const chars = Array.from(label);
+  if (chars.length <= INLINE_REFERENCE_LABEL_MAX_CHARS) return label;
+  return `${chars.slice(0, INLINE_REFERENCE_LABEL_MAX_CHARS).join('').trimEnd()}…`;
+}
+
 export function deriveAutoTitleSeed(
   queued: AgentInputQueuedMessage,
   labels: AutoTitleFallbackLabels,
 ): AutoTitleSeed | null {
-  const literal = projectLiteralUserText({
+  const source = {
     text: queued.text,
     quotesEncoded: queued.chatMessage.quotesEncoded === true,
     agentReferences: queued.agentReferences,
-  });
-  const prose = stripMentionTokens(literal, queued);
-  if (prose) return { text: prose, isUserText: true };
+  };
+  if (stripMentionTokens(projectLiteralUserText(source), queued)) {
+    const labeled = projectLiteralUserText(source, inlineReferenceLabel);
+    return { text: stripMentionTokens(labeled, queued), isUserText: true };
+  }
 
   const described =
     describeFileName(queued) ??
@@ -1039,6 +1294,7 @@ export function buildMakerUserMessage(
   let hasAnnotatedImage = false;
   let imageBlockCount = 0;
   const regionDescriptions: string[] = [];
+  const cropDescriptions: string[] = [];
   for (const f of [...(queued.files ?? []), ...(queued.contextFiles ?? [])]) {
     const type = getAgentInputAttachmentBlockType(f.category, f.ext);
     const pathOrigin = type === 'image' && f.pathOrigin === 'desktop-host'
@@ -1062,14 +1318,21 @@ export function buildMakerUserMessage(
     hasAnnotatedImage = true;
     const regions = sanitizeAnnotationRegions(f.annotationRegions);
     if (regions) regionDescriptions.push(describeAnnotatedImageRegions(imageBlockCount, regions));
+    const crop = sanitizeAnnotationCrop(f.annotationCrop);
+    if (crop) cropDescriptions.push(describeAnnotatedImageRegions(imageBlockCount, [crop]));
   }
   if (hasAnnotatedImage) {
     blocks.push({
       type: 'text',
-      text:
-        regionDescriptions.length > 0
-          ? `${ANNOTATED_IMAGE_NOTE}\n${ANNOTATED_IMAGE_REGIONS_PREFIX}${regionDescriptions.join('; ')}.`
-          : ANNOTATED_IMAGE_NOTE,
+      text: [
+        ANNOTATED_IMAGE_NOTE,
+        ...(cropDescriptions.length > 0
+          ? [`${ANNOTATED_IMAGE_CROPS_PREFIX}${cropDescriptions.join('; ')}.`]
+          : []),
+        ...(regionDescriptions.length > 0
+          ? [`${ANNOTATED_IMAGE_REGIONS_PREFIX}${regionDescriptions.join('; ')}.`]
+          : []),
+      ].join('\n'),
     });
   }
   if (sessionReferenceContexts.length > 0) {

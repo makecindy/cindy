@@ -4,6 +4,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
   CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
   INTERRUPTED_TOOL_RESULT_GUIDANCE,
+  buildToolLoopRecoveryNote,
   isRemoteRunEndedContinuationPrompt,
   UI_ACTION_TRIGGER_PREFIX,
   isSyntheticTriggerText,
@@ -30,6 +31,7 @@ describe('synthetic trigger detection', () => {
     expect(canContinueFailedTurn(input)).toBe(true);
     for (const patch of [{ error: null }, { retryText: 'original' }, { running: true }, { hostCanContinue: false },
       { error: '[REMOTE_LOCAL_ONLY_PROVIDER] local provider' },
+      { error: 'LAZY_CREATE_FAILED: [REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] limit reached' },
       { error: '[DEVICE_LINK_CONTROL_DISABLED] disabled' }]) {
       expect(canContinueFailedTurn({ ...input, ...patch })).toBe(false);
     }
@@ -115,5 +117,23 @@ describe('interrupted tool guidance', () => {
 
   it('keeps generic error continuation wording intact', () => {
     expect(CONTINUE_AFTER_ERROR_PROMPT).toBe('[UI_ACTION_TRIGGER] The previous turn errored partway through.' + common);
+  });
+});
+
+describe('tool loop recovery guidance', () => {
+  it('reports the guard counters and the repeated tool without carrying task content', () => {
+    const note = buildToolLoopRecoveryNote({ kind: 'pingpong', count: 12, toolName: 'edit' });
+    expect(note).toContain('[CINDY_TOOL_LOOP_RECOVERY v1]');
+    expect(note).toContain('12 repeated calls');
+    expect(note).toContain('pattern pingpong');
+    expect(note).toContain('tool `edit`');
+    expect(note).toContain('Do not repeat the same call with the same arguments');
+  });
+
+  it('drops tool names that are not plain identifiers', () => {
+    const note = buildToolLoopRecoveryNote({ kind: 'consecutive', count: 4, toolName: 'edit `rm -rf /`' });
+    expect(note).not.toContain('rm -rf');
+    expect(note).toContain('4 repeated calls');
+    expect(note).toContain('pattern consecutive');
   });
 });

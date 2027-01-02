@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { retroDeckLayout } from "../retroDeckLayout";
-import { KEY_CAPS, KEY_FN, RemoteKeyInput } from "../remoteKeyInput";
+import { KEY_CAPS, KEY_FN, remoteClipboardIntent, RemoteKeyInput } from "../remoteKeyInput";
 import {
   classicKeyboardRows,
   keyAt,
@@ -10,6 +10,25 @@ import {
 
 const down = (code: string) => ({ kind: "key", code, down: true });
 const up = (code: string) => ({ kind: "key", code, down: false });
+
+describe("virtual keyboard clipboard shortcuts", () => {
+  it.each([
+    ["win32", "ControlLeft", "KeyV", "paste"],
+    ["win32", "ControlRight ShiftLeft", "KeyC", "copy"],
+    ["win32", "ShiftRight", "Insert", "paste"],
+    ["win32", "ControlRight", "Insert", "copy"],
+    ["darwin", "MetaLeft", "KeyX", "copy"],
+    ["darwin", "ShiftLeft", "Insert", null],
+    ["win32", "", "Insert", null],
+    ["win32", "ControlLeft ShiftLeft", "Insert", null],
+    ["win32", "MetaLeft ShiftLeft", "Insert", null],
+    ["win32", "ControlLeft AltRight", "Insert", null],
+    ["win32", "ControlLeft MetaRight", "KeyV", null],
+    ["win32", "MetaLeft", "KeyV", null],
+  ] as const)("%s %s + %s", (platform, modifiers, key, intent) => {
+    expect(remoteClipboardIntent(platform, new Set(modifiers.split(" ")), key)).toBe(intent);
+  });
+});
 
 describe("RemoteKeyInput", () => {
   it("keeps overlapping fingers independent while typing fast", () => {
@@ -131,6 +150,51 @@ describe("RemoteKeyInput", () => {
     input.press(1, "AltLeft");
     input.release(1, true);
     expect(input.latch("AltLeft")).toBeNull();
+  });
+
+  it("latches right modifiers and combines ShiftRight with CapsLock", () => {
+    const input = new RemoteKeyInput();
+    input.press(1, "ShiftRight");
+    input.release(1);
+    expect(input.latch("ShiftRight")).toBe("once");
+    expect(input.uppercase()).toBe(true);
+    expect(input.press(2, "KeyA")).toEqual([down("ShiftRight"), down("KeyA")]);
+    expect(input.release(2)).toEqual([up("KeyA"), up("ShiftRight")]);
+
+    input.press("caps", KEY_CAPS);
+    input.release("caps");
+    input.press(3, "ShiftRight");
+    input.release(3);
+    expect(input.uppercase()).toBe(false);
+    expect(input.press(4, "KeyB")).toEqual([down("KeyB")]);
+    expect(input.release(4)).toEqual([up("KeyB")]);
+  });
+});
+
+describe("extended right modifier layout", () => {
+  it("maps right-side modifier codes only when the host supports extendedKeys", () => {
+    const legacy = keyboardRows("darwin", [], false, false, false).flat();
+    expect(legacy.find((c) => c.id === "ShiftRight")?.code).toBe("ShiftLeft");
+    expect(legacy.find((c) => c.id === "MetaLeft.right")?.code).toBe("MetaLeft");
+
+    const macExtended = keyboardRows("darwin", [], false, false, true).flat();
+    expect(macExtended.find((c) => c.id === "ShiftRight")?.code).toBe(
+      "ShiftRight",
+    );
+    expect(macExtended.find((c) => c.id === "MetaRight.right")?.code).toBe(
+      "MetaRight",
+    );
+    expect(macExtended.find((c) => c.id === "AltRight.right")?.code).toBe(
+      "AltRight",
+    );
+
+    const winExtended = keyboardRows("win32", [], false, false, true).flat();
+    expect(winExtended.find((c) => c.id === "AltRight.right")?.code).toBe(
+      "AltRight",
+    );
+    expect(winExtended.find((c) => c.id === "ControlRight.right")?.code).toBe(
+      "ControlRight",
+    );
   });
 });
 

@@ -40,7 +40,7 @@ import {
   invalidatePiEnvironment,
   shutdownPiEnvironment,
 } from '../piEnvironment.desktop.js';
-import { withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
+import { startCodexHttpBridge, withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
 import { countLiveBridgeMcpSessions } from '../codexHttpBridge.desktop.js';
 
 function noopLogger(): Logger {
@@ -1364,6 +1364,35 @@ describe('piEnvironment per-session identity', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('keeps builtin cindy_helper available when custom MCP providers are not ready', async () => {
+    const env = createPiEnvironment({
+      startCodexHttpBridge,
+      withMcpRouteIdentity,
+      ensureMcpProvidersReady: async () => {
+        throw new Error('Custom MCP database is not ready');
+      },
+    });
+    const { logger, entries } = recordingLogger();
+    const providers: McpProvider[] = [
+      makeProvider('cindy_helper'),
+      new CustomMcpProvider({
+        id: 'custom_stale', name: 'Stale custom', transport: 'http',
+        url: 'https://custom.example.test/mcp', headers: {},
+      }, () => 'CUSTOM_TOKEN'),
+    ];
+    try {
+      const config = await env.getPiExtraSpawnConfig(providers, logger, {
+        sessionId: 'pi-helper-ready', workingDir: '/fixture', vendorOptions: {},
+      });
+      expect(config?.mcpBridge?.servers.map(server => server.name)).toEqual(['cindy_helper']);
+      expect(JSON.stringify(config)).not.toContain('CUSTOM_TOKEN');
+      expect(entries.some(entry => entry.message.includes('readiness check failed'))).toBe(true);
+      config?.disposeSessionCtx?.();
+    } finally {
+      await env.shutdownPiEnvironment();
+    }
+  });
+
   it('replaces a custom MCP with the same name for new sessions and removes it after deletion', async () => {
     const makeCustom = (url: string) => new CustomMcpProvider({
       id: 'custom_saved', name: 'Saved', transport: 'http', url, headers: {},
@@ -1611,6 +1640,7 @@ describe('piEnvironment per-session identity', () => {
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
+      hasAttestedDescendantContext: () => false,
       unregisterThreadContext: vi.fn(),
       registerSessionCtx: vi.fn(),
       unregisterSessionCtx: vi.fn(),
@@ -1687,6 +1717,7 @@ describe('piEnvironment per-session identity', () => {
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
+      hasAttestedDescendantContext: () => false,
       unregisterThreadContext: vi.fn(),
       registerSessionCtx: vi.fn(),
       unregisterSessionCtx: vi.fn(),
@@ -1722,6 +1753,7 @@ describe('piEnvironment per-session identity', () => {
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
+      hasAttestedDescendantContext: () => false,
       unregisterThreadContext: vi.fn(),
       registerSessionCtx,
       unregisterSessionCtx,
@@ -1766,6 +1798,7 @@ describe('piEnvironment per-session identity', () => {
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
+      hasAttestedDescendantContext: () => false,
       unregisterThreadContext: vi.fn(),
       registerSessionCtx: vi.fn(),
       unregisterSessionCtx: vi.fn(),
@@ -1800,7 +1833,7 @@ describe('piEnvironment per-session identity', () => {
 
     second?.disposeSessionCtx?.();
     expect(closeSessionInstance).toHaveBeenCalledTimes(1);
-    expect(closeSessionInstance).toHaveBeenCalledWith('inst-shared');
+    expect(closeSessionInstance).toHaveBeenCalledWith('inst-shared', 'task');
     await env.shutdownPiEnvironment();
   });
 
@@ -1839,5 +1872,54 @@ describe('piEnvironment per-session identity', () => {
     const afterFinalClose = await fetch(firstServer.url, { method: 'POST', headers: firstHeaders, body: INIT_BODY(103) });
     expect(afterFinalClose.status).toBe(401);
     await afterFinalClose.text();
+  });
+
+  it('forwards ACP providerId through the live Pi bridge into send_to_session create_options', async () => {
+    const helperProviders = createLiziMcpProviders({
+      enabled: ['cindy_helper'],
+      xdtHelper: {
+        resolveSurface: async () => 'default',
+        sendToSession: vi.fn(),
+        listAvailableModels: vi.fn(),
+        taskModelSnapshot: async () => ({
+          ok: true as const,
+          agentDeviceId: null,
+          callerPluginProviderId: 'acp-plugin:first:engine',
+          mergedProviderRoutes: [{ id: 'pool-local', name: 'Neon', parentName: 'Pool', sources: 2, strategy: 'order' }],
+          pluginEngines: [
+            { providerId: 'acp-plugin:first:engine', name: 'First', available: true, models: [{ id: 'first-a', label: 'First A' }] },
+            { providerId: 'acp-plugin:second:engine', name: 'Second', available: true, models: [{ id: 'second-a', label: 'Second A' }] },
+          ],
+        }),
+      },
+    });
+    const config = await getPiExtraSpawnConfig(helperProviders as unknown as McpProvider[], noopLogger(), {
+      agentKind: 'pi',
+      providerId: 'acp-plugin:second:engine',
+      sessionId: 'acp-bridge-sess',
+      sessionInstanceId: 'inst-acp-bridge',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    const helperServer = config!.mcpBridge!.servers.find(server => server.name === 'cindy_helper')!;
+    const client = new Client({ name: 'acp-bridge-test', version: '1.0.0' });
+    const transport = new StreamableHTTPClientTransport(new URL(helperServer.url), {
+      requestInit: { headers: { authorization: `Bearer ${config!.mcpBridge!.token}` } },
+    });
+    try {
+      await client.connect(transport);
+      const res = await client.callTool({ name: 'list_tools', arguments: { name: 'send_to_session' } });
+      const payload = JSON.parse((res.content as { text: string }[])[0]!.text);
+      expect(payload.tool.create_options.choices[0].select).toEqual({
+        provider_device_id: 'local',
+        agent_kind: 'acp',
+        provider_id: 'acp-plugin:second:engine',
+        model: 'second-a',
+      });
+    } finally {
+      await client.close();
+      config?.closeSessionInstance?.();
+      config?.disposeSessionCtx?.();
+    }
   });
 });

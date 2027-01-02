@@ -95,7 +95,7 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
     } finally { unmount(); focus.mockRestore(); hidden.mockRestore(); vi.useRealTimers(); }
   });
 
-  it('polls every unresolved reference and rechecks merged references on focus and reconnect', async () => {
+  it('refreshes every unmerged reference on polls, focus and reconnect', async () => {
     vi.useFakeTimers();
     const api = installElectronApi();
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
@@ -125,12 +125,12 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
       for (const trigger of [() => window.dispatchEvent(new Event('focus')), reconnect]) {
         api.gitContext.getPrStatuses.mockClear();
         await act(async () => { trigger(); });
-        expect(queried()).toEqual([1, 2, 3, 4, 5, 11]);
+        expect(queried()).toEqual([2, 3, 4, 5]);
       }
       api.gitContext.getPrStatuses.mockClear();
       api.gitContext.listPrRefs.mockResolvedValue([terminal, makeRef('terminal', 12)]);
       await act(async () => { api.emitPrRefsChanged('terminal'); });
-      expect(queried()).toEqual([11, 12]);
+      expect(queried()).toEqual([12]);
     } finally { unmount(); vi.useRealTimers(); }
   });
 
@@ -140,8 +140,11 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     const ref = makeRef('remote', 1);
-    api.invoke.mockImplementation(async (_device, channel) => channel === 'git-context:pr-refs:list'
-      ? [{ ...ref, lastSeenAt: Date.now() }] : [{ ...ref, ok: true, status: 'merged' }]);
+    const newRef = makeRef('remote', 2);
+    let refs = [ref];
+    api.invoke.mockImplementation(async (_device, channel, args) => channel === 'git-context:pr-refs:list'
+      ? refs.map(row => ({ ...row, lastSeenAt: Date.now() }))
+      : args[0].queries.map((query: SessionPrRef) => ({ ...query, ok: true, status: 'merged' })));
     const { result, unmount } = renderHook(() => usePrActions(), { wrapper });
     try {
       await act(async () => { result.current.registerPrConsumer('remote', 'host'); });
@@ -149,12 +152,13 @@ describe('PrRefsProvider 订阅粒度(真实 Provider)', () => {
       api.invoke.mockClear();
       await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
       expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list']);
-      api.invoke.mockResolvedValueOnce([]);
-      await act(async () => { window.dispatchEvent(new Event('focus')); });
-      expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
       api.invoke.mockClear();
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(api.invoke).not.toHaveBeenCalled();
+      refs = [ref, newRef];
       await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
       expect(api.invoke.mock.calls.map(call => call[1])).toEqual(['git-context:pr-refs:list', 'git-context:pr-status']);
+      expect(api.invoke.mock.calls[1][2][0].queries.map((query: SessionPrRef) => query.prNumber)).toEqual([2]);
     } finally { unmount(); vi.useRealTimers(); }
   });
 

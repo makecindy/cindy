@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
   action: undefined as { onPress(): void } | undefined,
 }));
 
+vi.mock('@/recap/RecapTicket', () => ({ RecapTicket: () => null }));
 vi.mock('react-native', () => ({
   AppState: {
     currentState: 'active',
@@ -63,8 +64,11 @@ vi.mock('@/widgets/UsageDashboard', () => ({
 vi.mock('@/widgets/usageWidgetSync', () => ({
   get usageWidgetsSupported() { return mock.supported; },
   automaticUsageState: () => null,
-  refreshAllUsageWidgetComputers: vi.fn(async () => false),
+  refreshUsageWidgets: vi.fn(async () => false),
 }));
+vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
+vi.mock('@/platform/chrome/NativePullDownMenu', () => ({ NativePullDownMenu: () => null, usesNativePullDownMenu: () => true }));
+vi.mock('lucide-react-native', () => ({ ChevronDown: () => null }));
 vi.mock('@/platform/chrome', () => ({
   SimpleStackHeader: ({ action, rightToolbar }: { action?: typeof mock.action; rightToolbar?: ReactNode }) => {
     if (rightToolbar) expect(action).toBeUndefined();
@@ -108,6 +112,10 @@ it.each([
   expect(guide.querySelector('[role=img]')?.getAttribute('aria-label')).toBe(zh.widgetGuideExample);
   for (const text of [zh.widgetGuideLock, zh.widgetGuideLockIOS]) {
     expect(guide.textContent?.includes(text)).toBe(OS === 'ios');
+  }
+  expect(guide.textContent?.includes('安卓小部件')).toBe(OS === 'android');
+  if (OS === 'android') {
+    expect(guide.textContent).toMatch(/找不到 Cindy.*全部.*安卓小部件.*订阅余量.*每日用量.*拖到桌面/);
   }
   expect(guide.querySelectorAll('svg')).toHaveLength(OS === 'ios' ? 2 : 1);
   act(() => guide.querySelector('button')!.click());

@@ -1,7 +1,8 @@
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { modelRouteLocationKey } from '@cindy/maker-shared/model-route';
-import { expandMergedSources, modelGroupCandidateEffort, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig } from '../../shared/modelGroups.js';
+import { expandMergedSources, findModelGroupRoute, isAutoModelGroupId, isExpandedModelGroupId, modelGroupCandidateEffort, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
+import type { BotModelGroupPick } from '../maker-host/bot-model-chain-settingsCore.js';
 
 const harnessOf = (kind: ModelGroupCandidate['agentKind']): BotModelRoute['harness'] => (kind === 'cc' ? 'claude' : kind);
 
@@ -24,6 +25,14 @@ export function modelGroupCandidateRoute(
   };
 }
 
+export function botModelGroupPreviewOptions(pick?: BotModelGroupPick) {
+  return {
+    dryRun: true,
+    ...(pick?.localOnly ? { readOnlyLocal: true } : {}),
+    ...(pick?.savedEffort ? { context: { effort: pick.savedEffort } } : {}),
+  };
+}
+
 const members = (route: ModelGroupRoute | undefined, groupId: string) =>
   (route?.candidates ?? []).filter((candidate) => !candidate.off)
     .map((candidate) => modelGroupCandidateRoute(candidate, groupId, route ? (modelGroupCandidateEffort(route, candidate) ?? undefined) : undefined));
@@ -42,6 +51,25 @@ function reachableGroupIds(start: readonly string[], config: ModelGroupsConfig):
   return ids;
 }
 
+export function isDeletedCustomRoute(id: string | null | undefined, config: ModelGroupsConfig): boolean {
+  return !!id && !isExpandedModelGroupId(id) && !isAutoModelGroupId(id)
+    && !findModelGroupRoute(config, { type: 'route', id });
+}
+
+export async function resolveBotLaneSelection(
+  lane: BotModelRoute | null,
+  inheritedEffort: string | undefined,
+  groups: () => ModelGroupsConfig,
+  readBuddy: () => Promise<{ chain: BotModelRoute[]; followsCindyDefault: boolean }>,
+) {
+  if (lane && !(lane.modelGroup && isDeletedCustomRoute(lane.modelGroup, groups()))) {
+    return { chain: [lane], followsCindyDefault: false, inheritedEffort: undefined, fixed: !lane.modelGroup };
+  }
+  const selection = await readBuddy();
+  const chain = inheritedEffort ? selection.chain.map(route => ({ ...route, effort: inheritedEffort })) : selection.chain;
+  return { ...selection, chain, inheritedEffort, fixed: false };
+}
+
 export function expandBotModelGroups(chain: readonly BotModelRoute[], config: ModelGroupsConfig, now: number): BotModelRoute[] {
   const seen = new Set<string>();
   const out: BotModelRoute[] = [];
@@ -53,11 +81,12 @@ export function expandBotModelGroups(chain: readonly BotModelRoute[], config: Mo
   };
   for (const entry of chain) {
     const { modelGroup, ...plain } = entry;
-    const target = modelGroup ? modelGroupRouteFor(config, { type: 'route', id: modelGroup }, now) : null;
-    if (!modelGroup || !target || target.outcome === 'missing') {
+    if (!modelGroup) {
       push(plain);
       continue;
     }
+    const target = modelGroupRouteFor(config, { type: 'route', id: modelGroup }, now);
+    if (target.outcome === 'missing') continue;
     const others = reachableGroupIds([modelGroup], config).filter((id) => id !== target.route.id);
     const segment = [
       ...members(target.route, modelGroup),
@@ -65,7 +94,6 @@ export function expandBotModelGroups(chain: readonly BotModelRoute[], config: Mo
         const other = config.routes.find((route) => route.id === id);
         return members(other ? expandMergedSources(other, config) : undefined, modelGroup);
       }),
-      { ...plain, modelGroup },
     ];
     for (const route of segment) push(route);
   }

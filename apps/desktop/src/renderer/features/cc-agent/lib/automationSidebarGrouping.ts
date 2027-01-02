@@ -27,6 +27,7 @@ export interface AutomationScheduleSessionInfo {
   hasUnreadRun: boolean;
   canSwitchPluginEngine?: true;
   unreadFailedRunIds: string[];
+  failedScheduleIds?: string[];
   hasFailedRun?: boolean;
   latestFailedRun?: FailedScheduleRunSnapshot;
   latestUnreadFailedRunId?: string;

@@ -1,6 +1,7 @@
 export const AGENT_NET_VERSION = 2;
 export * from './sharingOrigins.js';
 export * from './mediaRoute.js';
+export * from './clockOffset.js';
 export const API = '/api/agent-net';
 export const MAX_FRAME_BYTES = 64 * 1024;
 export const MAX_CONTROL_BYTES = 1024 * 1024;
@@ -50,8 +51,11 @@ export const PRIVATE_MEMBERSHIP_EXPIRES_AT = Number.MAX_SAFE_INTEGER;
 export const MAX_GRANT_LIFETIME_MS = 30 * 60 * 1000;
 export const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 export const KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const INSTANCE_HEADER = 'x-agent-net-instance';
+export const RECONNECT_NOTICE = 'reconnect';
 export type Role = 'owner' | 'member';
-export type GrantKind = 'provider-share' | 'shared-task';
+export type GrantKind = 'provider-share' | 'shared-task' | 'device-share';
+export const DEVICE_SHARE_FEATURE = 'device-share-v1';
 
 export interface DeviceCertificate {
   v: 2;
@@ -137,7 +141,7 @@ export function delegationRequestPolicyValid(value: unknown, host: Pick<DeviceCe
   const r = value as DelegationRequest;
   const id = (v: unknown): v is string => typeof v === 'string' && ID_PATTERN.test(v);
   const key = (v: unknown): v is string => typeof v === 'string' && KEY_PATTERN.test(v) && /[AEIMQUYcgkosw048]$/.test(v);
-  return Object.keys(r).length === 11 && id(r.id) && (r.kind === 'shared-task' || r.kind === 'provider-share')
+  return Object.keys(r).length === 11 && id(r.id) && (r.kind === 'shared-task' || r.kind === 'provider-share' || r.kind === 'device-share')
     && r.hostDeviceId === host.deviceId && r.networkId === host.networkId && id(r.resourceId) && id(r.guestDeviceId)
     && key(r.guestSigningKey) && key(r.guestTransportKey) && delegationScopeValid(r.scope)
     && Number.isSafeInteger(r.requestedAt) && r.requestedAt >= 0 && r.requestedAt <= now + 30_000
@@ -218,6 +222,8 @@ export interface PushRegistration {
   apnsEnv: 'prod' | 'sandbox' | null;
   notificationKey?: NotificationKeyBinding;
 }
+export const MAX_SIGNED_NOTIFICATION_BYTES = 1_889;
+
 export interface NotificationKeyBinding {
   v: 2;
   networkId: string;
@@ -284,7 +290,7 @@ export function delegationPolicyValid(value: unknown, now = Date.now()): value i
   const d = value as Delegation;
   const id = (v: unknown): v is string => typeof v === 'string' && ID_PATTERN.test(v);
   const key = (v: unknown): v is string => typeof v === 'string' && KEY_PATTERN.test(v) && /[AEIMQUYcgkosw048]$/.test(v);
-  return d.v === 2 && id(d.id) && (d.kind === 'provider-share' || d.kind === 'shared-task')
+  return d.v === 2 && id(d.id) && (d.kind === 'provider-share' || d.kind === 'shared-task' || d.kind === 'device-share' && !!d.scope)
     && id(d.resourceId) && id(d.guestDeviceId) && key(d.guestSigningKey) && key(d.guestTransportKey)
     && (d.scope === undefined || delegationScopeValid(d.scope))
     && (d.executors === undefined || d.kind === 'provider-share' && !!d.scope && Array.isArray(d.executors) && d.executors.length <= 32

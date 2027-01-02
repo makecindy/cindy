@@ -14,6 +14,7 @@ export interface FileBrowserSegmentOption<T extends string> {
 
 export function FileBrowserSegmentedControl<T extends string>({
   accessibilityLabel,
+  disabled = false,
   onChange,
   options,
   style,
@@ -21,6 +22,7 @@ export function FileBrowserSegmentedControl<T extends string>({
   value,
 }: {
   accessibilityLabel: string;
+  disabled?: boolean;
   onChange(next: T): void;
   options: readonly FileBrowserSegmentOption<T>[];
   style?: StyleProp<ViewStyle>;
@@ -37,6 +39,7 @@ export function FileBrowserSegmentedControl<T extends string>({
         <SegmentedControl
           accessibilityLabel={accessibilityLabel}
           appearance={mode}
+          enabled={!disabled}
           onChange={({ nativeEvent }) => {
             const next = options[nativeEvent.selectedSegmentIndex];
             if (next && next.value !== value) { playHaptic('selection'); onChange(next.value); }
@@ -61,6 +64,7 @@ export function FileBrowserSegmentedControl<T extends string>({
           accessibilityLabel={option.accessibilityLabel ?? option.label}
           accessibilityRole="tab"
           density="default"
+          disabled={disabled}
           key={option.value}
           label={option.label}
           onPress={() => {

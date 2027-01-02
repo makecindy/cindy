@@ -14,8 +14,16 @@ export default {
   },
   notCovered: 'PDF/Drawio previews and real network; actual group layout and native input use synthetic host data. Short-main read checks supply a focused-host signal to the hidden Electron window.',
   cases: {
+    'thread-focus-return': { about: 'A completed sidebar jump does not replay when returning to a long topic',
+      viewport: { width: 500, height: 720 }, data: { ...thread, threadPanel: true, threadFocusReturn: true } },
     'unread-backlog': { about: 'Open at message 201 of 1200, continue reading, then skip directly to the latest',
       data: { ...thread, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
+    'read-elsewhere': { about: 'Keep the same page when another client reads the whole backlog while away',
+      data: { ...thread, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
+    'expanded-topic': { about: 'Return to the same line deep inside an expanded topic',
+      data: { ...group.cases['topic-mode'].data, entryReadSequence: '0' } },
+    'virtual-topic': { about: 'Keep a restored topic expanded when a long timeline recycles its row',
+      data: { ...group.cases['topic-mode'].data, entryReadSequence: '1', messages: 48 } },
     'unread-entry': { about: 'Open a multi-screen group directly at its first unread message',
       data: { ...thread, messages: 64, entryReadSequence: '16' } },
     'short-main-follow': { about: 'Upward input in a fitting main chat preserves follow when content grows',
@@ -44,6 +52,25 @@ export default {
     }
   },
   async check(page, ui) {
+    if (ui.data.threadFocusReturn) {
+      const viewport = page.locator('[data-group-mention-viewport]');
+      const distance = () => viewport.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+      await page.locator('[data-bot-group-message-id="reply-4"] [data-group-locate-highlight]:not([hidden])').waitFor();
+      assert.ok(await distance() > 500);
+      await viewport.hover();
+      await page.mouse.wheel(0, 10000);
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-group-mention-viewport]');
+        return el && el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
+      });
+      await page.getByTestId('leave-group').evaluate(el => el.click());
+      await page.getByTestId('return-group').click();
+      await page.locator('[data-bot-group-message-id]').first().waitFor();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await ui.capture('return-to-topic');
+      assert.ok(await distance() <= 1, 'returning should show the latest reply');
+      return;
+    }
     if (ui.data.shortMainRead) return checkShortMainRead(page, ui);
     if (ui.data.processDisclosure) return checkProcessDisclosure(page, ui);
     const timeline = page.getByTestId('bot-group-timeline');
@@ -60,6 +87,34 @@ export default {
       assert.deepEqual(await indicator.boundingBox(), initialIndicator, 'device status stays in the header');
       assert.equal(await page.locator('[data-controlled-banner-chip], [data-controlled-banner]').count(), 0);
     };
+    if (ui.case === 'expanded-topic' || ui.case === 'virtual-topic') {
+      await page.getByTestId('bot-group-topic-expand').click();
+      await page.getByTestId('bot-group-topic-collapse').waitFor();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await timeline.evaluate(el => { el.scrollTop = 900; });
+      await checkReadingPosition(page, timeline, ui);
+      assert.equal(await page.getByTestId('bot-group-topic-collapse').count(), 1);
+      if (ui.case === 'virtual-topic') {
+        const topic = page.locator('[data-bot-group-message-id="t1"]');
+        const height = await topic.evaluate(el => el.offsetHeight);
+        const scrollAway = () => page.locator('[data-render-item-key="t24"]').evaluate(el => el.scrollIntoView({ block: 'center' }));
+        await scrollAway();
+        await page.locator('[data-render-item-key="t1"][data-message-placeholder]').waitFor({ state: 'attached' });
+        await timeline.evaluate(el => { el.scrollTop = 0; });
+        await topic.waitFor({ state: 'attached' });
+        await ui.capture('after-remount');
+        assert.equal(await topic.evaluate(el => el.offsetHeight), height, 'remount must preserve expanded topic height');
+        await topic.getByTestId('bot-group-topic-collapse').click();
+        await scrollAway();
+        await page.locator('[data-bot-group-message-id="t24"]').waitFor({ state: 'attached' });
+        await timeline.evaluate(el => { el.scrollTop = 0; });
+        await topic.getByTestId('bot-group-topic-expand').waitFor();
+        await page.getByTestId('leave-group').evaluate(el => el.click());
+        await page.getByTestId('return-group').click();
+        await topic.getByTestId('bot-group-topic-expand').waitFor();
+      }
+      return;
+    }
     if (ui.data.unreadBacklog) {
       const divider = page.getByTestId('bot-group-new-messages');
       await divider.waitFor();
@@ -68,7 +123,10 @@ export default {
       await page.locator('[data-bot-group-message-id="m200"]').waitFor();
       assert.equal(await page.locator('[data-bot-group-message-id="m1199"]').count(), 0);
       await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.locator('[data-render-item-key="m299"]').scrollIntoViewIfNeeded();
       await page.locator('[data-bot-group-message-id="m299"]').waitFor({ state: 'attached' });
+      await timeline.evaluate(el => { el.scrollTop -= 617; });
+      await checkReadingPosition(page, timeline, ui);
       await page.getByRole('button', { name: await ui.t('chat.jumpToBottom'), exact: true }).click();
       await page.locator('[data-bot-group-message-id="m1199"]').waitFor();
       assert.ok(await timeline.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 2));
@@ -85,6 +143,8 @@ export default {
       assert.ok(position.at > 0 && position.remaining > 800, 'unread position should be between pages of older and newer messages');
       assert.ok(Math.abs(position.top) <= 2, 'NEW should be at the top of the first viewport');
       await ui.capture('unread-entry');
+      await timeline.evaluate(el => { el.scrollTop += 813; });
+      await checkReadingPosition(page, timeline, ui);
       return;
     }
     if (ui.data.shortGrowth) {
@@ -568,4 +628,26 @@ async function checkShortUpGrowth(page, ui, timeline, heading) {
   await page.evaluate(async () => { for (let i = 0; i < 24; i++) await new Promise(requestAnimationFrame); });
   assert.equal(await timeline.evaluate(el => el.scrollTop), 0, 'explicit short-list process inspection must still suppress following');
   await ui.capture('short-inspection-preserved');
+}
+
+async function checkReadingPosition(page, timeline, ui) {
+  const position = () => timeline.evaluate(el => {
+    const top = el.getBoundingClientRect().top;
+    const row = [...el.querySelectorAll('[data-bot-group-message-id]')].find(item => item.getBoundingClientRect().bottom > top);
+    return { id: row.dataset.botGroupMessageId, offset: Math.round(row.getBoundingClientRect().top - top) };
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const before = await position();
+  if (ui.data.topicMode) assert.ok(before.id === 't1' && before.offset < -600 && before.offset > -1100);
+  await ui.capture('before-session');
+  await page.getByTestId('leave-group').evaluate(el => el.click());
+  if (ui.case === 'read-elsewhere') {
+    await page.evaluate(() => { window.__uiPage.ctx.data.entryReadSequence = '1200'; });
+  }
+  await page.getByTestId('return-group').click();
+  await timeline.waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const after = await position();
+  await ui.capture('after-session');
+  assert.deepEqual(after, before, 'returning to a partially read group should restore the same message and offset');
 }

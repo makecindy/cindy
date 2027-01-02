@@ -16,7 +16,8 @@ import {
   MainWindowRowButton,
   StatusDot,
 } from "@/components/MobilePrimitives";
-import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
+import { useTheme, type ThemeColors } from "@/theme";
+import { useReadingThemedStyles } from "@/theme/useReadingStyles";
 import {
   fontWeight,
   iconSize,
@@ -50,7 +51,7 @@ export function RemoteTaskSuggestions({
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const [batch, setBatch] = useState(0);
   const empty = mode === "empty";
   return (

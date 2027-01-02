@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { isBotGroupPluginCard, type BotGroupPluginCard } from '../../shared/botGroupChat.js';
 import { botGroupMentionAudience, splitBotGroupRelaySteps } from '@cindy/maker-shared/botGroupMentions';
+import { chatGroupQualifiedMemberName } from '@cindy/maker-shared/botGroupPresentation';
 import { buildBotGroupQuoteCard, canPostNewBotGroupTopic, normalizeBotGroupTopicTitle, readBotGroupThreadShareCard, type BotGroupAttachment, type BotGroupFailure,
   type BotGroupMention, type BotGroupQuoteView } from '../../shared/botGroupChat.js';
 import { draftPlanSteps, type PlanStepDraft } from './botGroupDivision.js';
@@ -26,6 +28,7 @@ const sendInput = z.object({
   mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()) }),
   division: z.boolean().optional(), attachments: z.array(z.unknown()).optional(),
   quote: z.object({ messageId: id }).strict().optional(),
+  pluginCard: z.custom<BotGroupPluginCard>(isBotGroupPluginCard).optional(),
 });
 function journalIdentity(input: z.infer<typeof sendInput>, controllerDeviceId?: string) {
   return {
@@ -44,6 +47,7 @@ export function readChatGroupSendReceipt(endpoint: string, input: unknown, asser
 
 export function createChatGroupSend(ports: {
   endpoint: string;
+  preloadJournalRooms: boolean;
   current(): boolean;
   self(): string;
   api: ChatRequest;
@@ -68,7 +72,7 @@ export function createChatGroupSend(ports: {
   outboxReceipt?(): ((receipt: string, confirm: CommitChatSendReceipt) => void) | undefined;
 }) {
   const { api, current, changed, localBot, isCompanion, memberName, publicMemberName, markStartedHere, media, resolveGroup, quoteSnapshot, safe, runtime: deps } = ports;
-  const sendJournal = chatSendJournal<SavedChatSend>(ports.endpoint, current);
+  const sendJournal = chatSendJournal<SavedChatSend>(ports.endpoint, current, { preloadRooms: ports.preloadJournalRooms });
   const planning = new Map<string, { botId: string; controller: AbortController; sourceMessageId: string; timelineAt: number }>();
   let nextIntentVersion = 0;
   const acceptedIntentVersions = new Map<string, number>();
@@ -182,11 +186,12 @@ export function createChatGroupSend(ports: {
     if (answer) await api(`/conversations/${roomId}/messages/${sourceId}/continue`, 'POST', { operationId: `discuss:${sourceId}` });
   }
   function writtenPlanSteps(s: Snapshot, text: string, picked: string[]): PlanStepDraft[] | null {
-    const bots = s.members.filter(m => isCompanion(m) && m.state === 'joined');
+    const roster = s.room.assistant === false ? s.members.filter(m => m.kind !== 'bot' || isCompanion(m)) : s.members;
+    const bots = roster.filter(m => isCompanion(m) && m.state === 'joined');
     const written = splitBotGroupRelaySteps(text, { allLabels: [],
-      members: s.members.filter(m => m.kind === 'bot' && m.state === 'joined')
-        .map(m => ({ botId: m.id, name: memberName(m, s.members), displayName: m.name, nickname: m.nickname,
-          aliases: [publicMemberName(m, s.members)] })) });
+      members: roster.filter(m => m.kind === 'bot' && m.state === 'joined')
+        .map(m => ({ botId: m.id, name: memberName(m, roster), displayName: m.name, nickname: m.nickname,
+          aliases: [publicMemberName(m, roster), chatGroupQualifiedMemberName(m, roster)] })) });
     if (written && !picked.every(target => written.some(step => step.botId === target || localBot(step.botId)?.id === target))) return null;
     const assignable = (botId: string) => bots.some(m => m.id === botId && (m.ownerActorId === ports.self() || m.guestAccess !== 'none')
       && (!localBot(m.id) || localBot(m.id)?.status === 'active'));
@@ -244,8 +249,8 @@ export function createChatGroupSend(ports: {
     i.groupId = recovered?.snapshot.room.id ?? await resolveGroup(i.groupId);
     const direct = i.conversationKind === 'direct';
     if (recovered) await ports.resumeSend(i.groupId, direct);
-    if (direct && i.division) throw new Error('INVALID_INPUT');
-    if (!i.text.trim() && !i.attachments?.length) throw new Error('INVALID_INPUT');
+    if (direct && (i.division || i.pluginCard)) throw new Error('INVALID_INPUT');
+    if (!i.text.trim() && !i.pluginCard && !i.attachments?.length) throw new Error('INVALID_INPUT');
     if (!recovered && (!ports.caps().independentReplies || i.division) && ports.caps().singleSpeaker && planIntents.get(i.groupId)?.sourceId) throw new Error('PLAN_OPEN');
     const intentVersion = ++nextIntentVersion;
     const snapshotRead = recovered ? Promise.resolve(recovered.snapshot) : direct ? ports.directSnapshot(i.groupId) : ports.groupSnapshot(i.groupId);
@@ -305,7 +310,7 @@ export function createChatGroupSend(ports: {
       const normalizedTitle = topicMode ? normalizeBotGroupTopicTitle(i.title) : null;
       const route = recovered?.route ?? `/conversations/${i.groupId}/${commentPlan ? `plans/${commentPlan.id}/messages` : 'messages'}`;
       const body = recovered?.body ?? {
-        operationId: i.clientId, content: [ ...(quote ? [buildBotGroupQuoteCard(quote)] : []), ...(i.text ? [{ type: 'text', text: i.text }] : []),
+        operationId: i.clientId, content: [ ...(quote ? [buildBotGroupQuoteCard(quote)] : []), ...(i.text ? [{ type: 'text', text: i.text }] : []), ...(i.pluginCard ? [i.pluginCard] : []),
           ...uploaded ], ...(normalizedTitle ? { title: normalizedTitle } : {}), mentions, deferExecution: shouldPlan,
           ...namedBroadcastMentions(i.mentions, mentions),
           ...(independentSend ? { independentReplies: true } : {}),

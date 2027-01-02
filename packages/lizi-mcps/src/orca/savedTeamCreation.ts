@@ -14,6 +14,7 @@ type WorkerPermissionMode = 'auto' | 'bypassPermissions';
 
 export interface SavedTeamWorkerCreation {
   teamId: string;
+  carriedFast?: boolean | 'ultrafast';
   workerDialogue?: true;
   permissionMode: WorkerPermissionMode;
   assertCurrent(): void;
@@ -74,6 +75,7 @@ export function savedTeamBatchMembers(
   approval: Record<string, unknown>;
   requestedMode?: WorkerPermissionMode;
   workerDialogue?: true;
+  carriedFast?: boolean | 'ultrafast';
 })[] {
   const labels = [...template.labels];
   return template.team.members.map(member => {
@@ -90,13 +92,15 @@ export function savedTeamBatchMembers(
       }),
       ...(member.botId ? { bot_id: member.botId } : {}),
       ...(member.effort ? { effort: member.effort } : {}),
-      ...(member.fast !== undefined ? { fast: member.fast } : {}),
+      ...(member.fast !== undefined && member.agent !== 'acp' ? { fast: member.fast } : {}),
       ...(workingDir !== undefined ? { working_dir: workingDir } : {}),
       ...(member.worktree ? { new_worktree: { source_branch: member.worktree.sourceBranch } } : {}),
       ...(member.executionDeviceId ? { execution_device_id: member.executionDeviceId } : {}),
     };
+    const carriedFast = member.agent === 'acp' ? member.fast : undefined;
     const approval = {
       ...input,
+      ...(carriedFast ? { fast: carriedFast } : {}),
       ...(member.projectPath ? { project_path: member.projectPath } : {}),
       ...(member.workerDialogue ? { worker_dialogue: true } : {}),
       ...(member.followsWorkerPermissionDefault ? { follows_worker_permission_default: true }
@@ -114,6 +118,7 @@ export function savedTeamBatchMembers(
     return {
       ...parsed.data, approval,
       workerDialogue: member.workerDialogue,
+      ...(carriedFast ? { carriedFast } : {}),
       requestedMode: member.followsWorkerPermissionDefault ? undefined : member.workerPermissionMode,
     };
   });

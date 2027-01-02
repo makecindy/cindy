@@ -155,6 +155,29 @@ describe('makerChatStore IM source projection', () => {
 });
 
 describe('makerChatStore agent task updates', () => {
+  it('clears the previous ACP summary when the child resumes without a new reply', () => {
+    const event = (status: string, summary: string) => ({ sessionId: 's1', type: 'agent_task_update',
+      data: { provider: 'acp', taskId: 'child', status, summary } } as CCAgentStreamEvent);
+    const initial = { ...EMPTY_SESSION_STATE, messages: [], taskUpdates: new Map() };
+    const completed = handleStreamEvent(initial, event('completed', 'old answer'));
+    const running = handleStreamEvent(completed, event('running', ''));
+    const done = handleStreamEvent(running, event('completed', ''));
+    expect(done.taskUpdates?.get('child')?.summary).toBe('');
+  });
+
+  it('clears the previous ACP reply when the resumed child omits its summary', () => {
+    const event = (status: string, summary?: string): CCAgentStreamEvent => ({
+      sessionId: 's1',
+      type: 'agent_task_update',
+      data: { provider: 'acp', taskId: 'child', status, summary },
+    });
+    const first = handleStreamEvent(EMPTY_SESSION_STATE, event('completed', 'first'));
+    const resumed = handleStreamEvent(first, event('running'));
+    const ended = handleStreamEvent(resumed, event('completed'));
+    expect(first.taskUpdates?.get('child')?.summary).toBe('first');
+    expect(ended.taskUpdates?.get('child')).toMatchObject({ status: 'completed', summary: undefined });
+  });
+
   it('restores an agent task terminal state from persisted tool_use metadata', () => {
     const [mapped] = makerChatStore.__mapServerMessagesForTest([{
       id: 'row-1',
@@ -653,6 +676,32 @@ describe('getRunningSnapshot 后台 subagent 折算(真 store)', () => {
       expect(makerChatStore.getSnapshot(sid).pendingTaskWakeDuringTurn).toBe(0);
     } finally {
       makerChatStore.purgeSession(sid);
+    }
+  });
+
+  it.each([true, false])('续跑完成时退出侧栏运行态（先收到终态 status: %s）', (terminalStatus) => {
+    const sid = `wake-continuation-${terminalStatus}`;
+    vi.useFakeTimers();
+    try {
+      const done = { sessionId: sid, type: 'done', source: 'claude-code', data: {} } as const;
+      makerChatStore.__applyStatusUpdateForTest(sid, statusUpdate(sid, true));
+      applyTask(sid, { taskId: 't1', status: 'running', taskType: 'local_agent' });
+      makerChatStore.__applyStatusUpdateForTest(sid, { ...statusUpdate(sid, false), turnContinuationId: 1 });
+      makerChatStore.__applyStreamEventForTest(sid, { ...done, turnContinuationId: 1 });
+      applyTask(sid, { taskId: 't1', status: 'completed' });
+      makerChatStore.__applyStatusUpdateForTest(sid, statusUpdate(sid, true));
+
+      expect(makerChatStore.getRunningSnapshot().get(sid)?.isRunning).toBe(true);
+      if (terminalStatus) makerChatStore.__applyStatusUpdateForTest(sid, statusUpdate(sid, false));
+      makerChatStore.__applyStreamEventForTest(sid, done);
+
+      expect(makerChatStore.getSnapshot(sid).pendingTaskWake).toBe(0);
+      expect(makerChatStore.getRunningSnapshot().get(sid)?.isRunning).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(makerChatStore.getRunningSnapshot().has(sid)).toBe(false);
+    } finally {
+      makerChatStore.purgeSession(sid);
+      vi.useRealTimers();
     }
   });
 

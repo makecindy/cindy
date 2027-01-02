@@ -13,6 +13,10 @@ export default {
   },
   cases: {
     default: { about: 'Codex model with Ultrafast: effort button opens the slider + three speeds; row marks open the same menu' },
+    'glm-codex': { about: '百炼 GLM-5.4 · Codex 推理档位', data: { providerId: 'token-plan', modelId: 'glm-5.4', engine: 'codex', effort: 'high' }, viewport: { width: 440, height: 320 } },
+    'glm-claude': { about: '百炼 GLM-5.4 · Claude Code 推理档位', data: { providerId: 'token-plan', modelId: 'glm-5.4', engine: 'cc', effort: 'high' }, viewport: { width: 440, height: 320 } },
+    'glm-codex-disabled': { about: '百炼 GLM-5.4 · Codex 上游明确不支持推理', data: { providerId: 'token-plan', modelId: 'glm-5.4', engine: 'codex', effort: 'high', noReasoning: true }, viewport: { width: 440, height: 320 } },
+    'glm-claude-disabled': { about: '百炼 GLM-5.4 · Claude Code 上游明确不支持推理', data: { providerId: 'token-plan', modelId: 'glm-5.4', engine: 'cc', effort: 'high', noReasoning: true }, viewport: { width: 440, height: 320 } },
     narrow: { about: 'Narrowest window (348px): both menus stay inside the window', viewport: { width: 348, height: 620 } },
     'fast-only': { about: 'A model with plain Fast: two speeds', data: { providerId: 'openai', modelId: 'gpt-5.5', effort: 'high' } },
     'max-tier': { about: 'Opus 5 at max: the purple top tier, no speed row', data: { providerId: 'anthropic', modelId: 'claude-opus-5', engine: 'cc', effort: 'max' } },
@@ -29,6 +33,25 @@ export default {
       assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width + 0.5 && box.y + box.height <= viewport.height + 0.5,
         `${what} ${JSON.stringify(box)} leaves the window`);
     };
+
+    if (ui.data.providerId === 'token-plan') {
+      await modelTrigger.waitFor();
+      if (ui.data.noReasoning && ui.role !== 'before') {
+        assert.equal(await effortTrigger.count(), 0);
+        return;
+      }
+      if (ui.role !== 'before' || await effortTrigger.isVisible()) {
+        await effortTrigger.click();
+        await inWindow(menu, 'GLM effort menu');
+        const slider = menu.getByRole('slider');
+        assert.equal(await slider.getAttribute('aria-valuemax'), '2');
+        for (const [key, value] of [['Home', 'low'], ['ArrowRight', 'high'], ['End', 'max']]) {
+          await slider.press(key);
+          await menu.locator(`[data-effort-quick-value="${value}"]`).waitFor();
+        }
+      }
+      return;
+    }
 
     if (!ui.data.device) {
       await effortTrigger.click();

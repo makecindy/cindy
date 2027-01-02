@@ -22,6 +22,7 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({
 import { ExtraDirsButton } from '@/components/new-chat/ExtraDirsButton';
 import { AtMentionPanel } from '@/components/new-chat/AtMentionPanel';
 import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { PlanModeIndicator } from '@/components/new-chat/PlanModeIndicator';
 import { PlanViewerCard } from '@/components/new-chat/PlanViewerCard';
 import {
@@ -369,13 +370,22 @@ describe('PlanActionCard 取消(Esc)与 ⏎ 去重', () => {
     expect(onCancel).toHaveBeenCalledWith('pr-2');
   });
 
-  it('编辑反馈时批准行 ⏎ 隐藏; 发送按钮常驻, 仅在有文字时可点击发送', () => {
+  it('编辑反馈时批准行 ⏎ 隐藏; 发送按钮常驻, 仅在有文字时可点击发送', async () => {
     const onRespond = vi.fn();
-    const { container } = render(
+    const { container, rerender } = render(
       createElement(PlanActionCard, { requestId: 'pr-4', onRespond, onCancel: vi.fn() }),
     );
     const enterIcons = () => container.querySelectorAll('svg.lucide-corner-down-left');
     expect(enterIcons()).toHaveLength(1);
+
+    rerender(
+      createElement(PlanActionCard, { requestId: 'pr-4', onRespond, onCancel: vi.fn(), hasNewComment: true }),
+    );
+    expect(await collectUnsentWork()).toEqual(['question']);
+    rerender(
+      createElement(PlanActionCard, { requestId: 'pr-4', onRespond, onCancel: vi.fn(), hasNewComment: false }),
+    );
+    expect(await collectUnsentWork()).toEqual([]);
 
     fireEvent.click(screen.getByText('newChat.planReview.feedbackPlaceholder'));
     expect(enterIcons()).toHaveLength(0);
@@ -383,11 +393,52 @@ describe('PlanActionCard 取消(Esc)与 ⏎ 去重', () => {
     expect(send.disabled).toBe(true);
 
     const textarea = screen.getByPlaceholderText('newChat.planReview.feedbackPlaceholder');
+    expect(await collectUnsentWork()).toEqual([]);
     fireEvent.change(textarea, { target: { value: '再加一步测试' } });
+    expect(await collectUnsentWork()).toEqual(['question']);
     expect(enterIcons()).toHaveLength(0);
     expect(send.disabled).toBe(false);
     fireEvent.click(send);
     expect(onRespond).toHaveBeenCalledWith('pr-4', false, '再加一步测试');
+  });
+
+  it.each(['expanded', 'half', 'minimized', 'edit'] as const)('计划卡在 %s 状态不提示未实现的行内评论', (viewerState) => {
+    render(createElement(PlanViewerCard, {
+      pending: { requestId: 'review', plan: '# Plan', planFilePath: '/repo/plan.md' },
+      viewerState,
+      workingDir: '/repo',
+      lastExpandedState: 'expanded',
+      onStateChange: vi.fn(),
+    }));
+    expect(screen.getByText('newChat.planReview.title')).toBeTruthy();
+    expect(screen.queryByText('newChat.planReview.hintSelect')).toBeNull();
+    expect(screen.queryByText('newChat.planReview.hintEditMode')).toBeNull();
+  });
+
+  it('编辑计划时将 @ 和后面的文字原样作为正文传递', () => {
+    const pending = { requestId: 'review', plan: '# Plan', planFilePath: '/repo/plan.md' };
+    const onPlanContentChange = vi.fn();
+    render(
+      createElement(PlanViewerCard, {
+        pending,
+        viewerState: 'edit',
+        workingDir: '/repo',
+        lastExpandedState: 'expanded',
+        onStateChange: vi.fn(),
+        onPlanContentChange,
+      }),
+    );
+
+    const content = '# Plan @note';
+    fireEvent.change(screen.getByLabelText('newChat.planReview.toolbar.edit'), {
+      target: { value: content },
+    });
+    expect(onPlanContentChange).toHaveBeenCalledWith(
+      pending.requestId,
+      pending.planFilePath,
+      content,
+      expect.any(Function),
+    );
   });
 
   it('工具条取消按钮聚焦时 Enter 触发取消, 不触发全局批准', () => {

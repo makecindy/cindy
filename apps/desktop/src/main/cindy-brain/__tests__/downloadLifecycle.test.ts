@@ -153,7 +153,7 @@ it.each([{ failed: false, market: false }, { failed: true, market: false },
     } }) };
   let retirementStarted!: () => void;
   const retiring = new Promise<void>(resolve => { retirementStarted = resolve; });
-  const gate = new PluginRetirement({ identity: () => ({ owner: 'owner', revision: 'r1' }),
+  const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'owner', revision: 'r1' }),
     invalidate: retirementStarted, revoke: async () => {} });
   const old = gate.begin('fixture');
   const clearCandidates = vi.fn();
@@ -424,6 +424,8 @@ it.each([
   });
   const prompt = vi.fn(async () => true);
   const { install } = createDesktopInstall({
+    isSameGhostMutationOwner: (ownerScope: string) => ownerScope === activeOwnerScopeKey(),
+    broadcastGhostsChanged: noop,
     manager: desktop.manager, installAndDock, obtainGhostInstallConsent,
     createWindowGhostInstallConsentPrompt: () => prompt,
     assertTrustedAppRendererEvent: noop, captureGhostMutationOwner: activeOwnerScopeKey,

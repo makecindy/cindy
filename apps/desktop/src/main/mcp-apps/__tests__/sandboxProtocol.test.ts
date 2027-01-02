@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { withHostAppSdk } from '@cindy/maker-shared/mcp-app-sdk';
 import { HOST_APP_SDK_PATH } from '../../../shared/mcpApps.js';
-import { hostAppSdkAsset } from '../hostSdk.js';
+import { loadHostAppSdkAsset } from '../hostSdk.js';
 import type { McpAppsHost } from '../host.js';
 import { setMcpAppsHost } from '../runtime.js';
 vi.mock('electron', async (original) => {
@@ -131,6 +131,8 @@ describe('MCP App local protocol isolation', () => {
     expect(response.status).toBe(200);
     const actual = await response.text();
     expect(actual).toContain('Remote page');
+    expect(actual).toContain('data-cindy-runtime');
+    expect(actual).toContain('cindy:resource-activation');
     expect(actual).not.toContain('data-cindy-retention-interaction');
   });
   it('serves only bounded files from a declared directory to its current resource frame', async () => {
@@ -545,6 +547,57 @@ describe('MCP App local protocol isolation', () => {
     contents.emit('before-input-event', event, { type: 'keyDown', key: 'Escape' });
     expect(sandbox.executeJavaScript).toHaveBeenCalledOnce();
   });
+  it.each([
+    { split: false, event: 'did-fail-provisional-load' },
+    { split: true, event: 'did-fail-load' },
+  ])('reports one resource loss from $event (split=$split)', async ({ split, event }) => {
+    let handle!: (request: Request) => Promise<Response> | Response;
+    vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handle = callback; });
+    registerMcpAppProtocol();
+    const invoke = vi.fn(async () => ({ mounted: true }));
+    const controller = Object.assign(new EventEmitter(), { id: 1 });
+    const contents = Object.assign(new EventEmitter(), { id: split ? 2 : 1, isDestroyed: () => false, isCrashed: () => false });
+    app.emit('web-contents-created', {}, contents);
+    if (split) app.emit('web-contents-created', {}, controller);
+    const id = document.viewId;
+    const sandbox = { url: `cindy-mcp-app://${id}/sandbox?scheme=dark`, frameTreeNodeId: 8,
+      executeJavaScript: vi.fn(async () => {}) };
+    supplyMcpAppDocument(document, 'renderer:1', invoke, undefined, undefined, undefined, false, undefined,
+      split ? { carrier: { contents: contents as unknown as WebContents, frame: sandbox as unknown as WebFrameMain } } : undefined);
+    const bridge = `cindy-mcp-app://${id}/bridge`;
+    const authorize = vi.fn();
+    state.beforeHeaders!({ url: bridge, method: 'POST', webContentsId: contents.id, frame: sandbox, requestHeaders: {} } as never, authorize);
+    const post = (headers = authorize.mock.calls[0][0].requestHeaders) =>
+      handle(new Request(bridge, { method: 'POST', body: '{}', headers }));
+    const entry = `cindy-mcp-app://${id}-view/resource`;
+    const blocked = 'https://blocked.invalid/';
+    const frame = { parent: sandbox, frameTreeNodeId: 5, url: blocked, processId: 2, routingId: 3 };
+    const fail = (sender: EventEmitter, source = frame, name = event, description = 'ERR_BLOCKED_BY_CSP') => {
+      vi.mocked(webFrameMain.fromId).mockReturnValueOnce(source as unknown as WebFrameMain);
+      sender.emit(name, {}, -30, description, blocked, false, 2, 3);
+    };
+    fail(contents);
+    frame.url = entry;
+    commitNavigation(contents, entry, false, frame);
+    fail(contents);
+    frame.url = blocked;
+    if (split) fail(controller);
+    fail(contents, { ...frame, parent: { ...sandbox } });
+    fail(contents, { ...frame, frameTreeNodeId: 6 });
+    fail(contents, frame, 'did-fail-load', 'ERR_ABORTED');
+    expect(sandbox.executeJavaScript).not.toHaveBeenCalled();
+    expect((await post()).status).toBe(200);
+    fail(contents);
+    fail(contents, frame, event === 'did-fail-load' ? 'did-fail-provisional-load' : 'did-fail-load');
+    expect(sandbox.executeJavaScript).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('MCP_APP_RESOURCE_NAVIGATION_FAILED'));
+    const response = await post();
+    expect(response.status).toBe(410);
+    expect(await response.json()).toEqual({ code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' });
+    expect((await post({ 'X-Cindy-Mcp-App-Frame': 'forged' })).status).toBe(403);
+    expect(invoke).toHaveBeenCalledOnce();
+    removeMcpAppDocument(id);
+    expect((await post()).status).toBe(404);
+  });
   it('keeps a disposed render frame from escaping WebContents callbacks and quitting the app', () => {
     registerMcpAppProtocol();
     const disposed = () => {
@@ -723,7 +776,7 @@ it('serves the executor SDK and importmap without widening CSP', async () => {
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
   registerMcpAppProtocol();
-  const sdk = hostAppSdkAsset;
+  const sdk = await loadHostAppSdkAsset();
   expect(sdk.source).toBe(readFileSync(createRequire(import.meta.url).resolve('@modelcontextprotocol/ext-apps/app-with-deps'), 'utf8'));
   const id = mountRemoteAppDocument({ ...document, html: '<!doctype html><html><head><script type="module">import {App} from "@modelcontextprotocol/ext-apps"</script></head></html>', sdk }, 'renderer:1');
   const request = (path: string) => handler(new Request('cindy-mcp-app://' + id + '-view/' + path));
@@ -766,7 +819,7 @@ it('prepares each supplied document once for repeated resource requests', async 
   let handler!: (request: Request) => Promise<Response> | Response;
   vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
   registerMcpAppProtocol();
-  supplyMcpAppDocument({ ...document, html: '<script type="module">import "@modelcontextprotocol/ext-apps"</script>', sdk: hostAppSdkAsset });
+  supplyMcpAppDocument({ ...document, html: '<script type="module">import "@modelcontextprotocol/ext-apps"</script>', sdk: await loadHostAppSdkAsset() });
   for (let i = 0; i < 2; i++) expect((await handler(new Request('cindy-mcp-app://untrusted-id-view/resource'))).status).toBe(200);
   expect(prepare).toHaveBeenCalledTimes(1);
 });
@@ -781,7 +834,7 @@ it('reuses parsed preparation while applying each view URL and current theme at 
   const authoredScript = "const end = '</head>';";
   const html = `<!doctype html><head><meta name="color-scheme" content="light dark"><script>${authoredScript}</script></head><body><p>${authoredLiteral}</p>`;
   for (const [viewId, theme] of [['first-view', 'dark'], ['second-view', 'light']]) {
-    supplyMcpAppDocument({ ...document, viewId, html, sdk: hostAppSdkAsset },
+    supplyMcpAppDocument({ ...document, viewId, html, sdk: await loadHostAppSdkAsset() },
       undefined, undefined, undefined, { theme });
     expect(prepare).toHaveBeenCalledOnce();
     const result = await (await handler(new Request(`cindy-mcp-app://${viewId}-view/resource`))).text();

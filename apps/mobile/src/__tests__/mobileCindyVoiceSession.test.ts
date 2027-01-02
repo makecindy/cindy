@@ -62,6 +62,18 @@ function makeContext(apiFetch: unknown, refinerProvider: string | undefined = CI
 }
 
 describe('MobileCindyVoiceRunContext', () => {
+  it('does not issue a legacy ticket retry after cancellation', async () => {
+    const abort = new AbortController();
+    const api = vi.fn(async () => {
+      abort.abort();
+      throw new ApiError('INVALID_PARAMS', 400, 'rejected');
+    });
+    const context = makeContext(api);
+    await expect(context.createAsrConnection('qwen-asr-flash-realtime', abort.signal)).rejects.toThrow();
+    expect(api).toHaveBeenCalledOnce();
+    expect(api).toHaveBeenCalledWith('/api/voice/sessions', expect.objectContaining({ signal: abort.signal }));
+  });
+
   it('creates managed ASR sessions through the authenticated API wrapper with the auto refiner marker', async () => {
     const apiFetch = vi.fn(async () => sessionResponse());
     const context = makeContext(apiFetch);

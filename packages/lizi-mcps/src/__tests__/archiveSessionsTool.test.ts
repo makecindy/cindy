@@ -160,6 +160,38 @@ describe('archive_sessions tool', () => {
     expect(res.isError).toBe(true);
     expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
+
+  it('forwards only_if_safe locally, surfaces skipped items, and rejects remote only_if_safe', async () => {
+    const remote = vi.fn();
+    const setSessionsStatus: ArchiveSessionsDeps['setSessionsStatus'] = vi.fn(async () => ({
+      ok: true as const,
+      changed: [{ sessionId: 's1', title: 'Done', workingDir: '/tmp/p', status: 'archived' as const }],
+      skipped: [{ sessionId: 's2', reason: 'user_engaged' }],
+    }));
+    const reg = new XdtHelperToolRegistry();
+    registerArchiveSessionsTool(reg, {
+      getSessionContext: () => ({ sessionId: 'current-session', agentKind: 'claude-code', workingDir: '/tmp/p' }),
+      setSessionsStatus,
+      setRemoteSessionsStatus: remote,
+    });
+    const ok = await reg.call('archive_sessions', { session_ids: ['s1', 's2'], only_if_safe: true });
+    expect(ok.isError).toBeUndefined();
+    expect(setSessionsStatus).toHaveBeenCalledWith({
+      sessionIds: ['s1', 's2'],
+      status: 'archived',
+      onlyIfSafe: true,
+    });
+    expect(parse(ok)).toMatchObject({
+      ok: true,
+      count: 1,
+      changed: [{ session_id: 's1', status: 'archived' }],
+      skipped: [{ session_id: 's2', reason: 'user_engaged' }],
+    });
+    const rejected = await reg.call('archive_sessions', { session_ids: ['studio::s1'], only_if_safe: true });
+    expect(rejected.isError).toBe(true);
+    expect(parse(rejected).errorCode).toBe('INVALID_ARGS');
+    expect(remote).not.toHaveBeenCalled();
+  });
 });
 
 describe('unarchive_sessions tool', () => {

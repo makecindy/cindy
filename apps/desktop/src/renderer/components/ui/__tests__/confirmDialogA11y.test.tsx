@@ -165,9 +165,11 @@ describe('archive target identity', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open archive' }));
     const title = 'ccAgent.sidebar.confirmArchive.title · Background task';
     const dialog = screen.getByRole('alertdialog', { name: title });
+    expect(within(dialog).getByText('Background task').className).toContain('text-[var(--confirm-desc)]');
     const checkbox = within(dialog).getByRole('checkbox');
     fireEvent.click(checkbox);
     expect(screen.getByRole('alertdialog', { name: title })).toBe(dialog);
+    expect(within(dialog).getByText('Background task')).toBeTruthy();
     expect(dialog.textContent).not.toContain('can be restored');
     expect(screen.getByRole('button', { name: 'ccAgent.sidebar.confirmArchive.discardAndArchive' })).toBeTruthy();
   });
@@ -176,20 +178,21 @@ describe('archive target identity', () => {
     const bound: ActiveBoundSchedule[] = [
       { id: 'sched-1', name: 'PR #13076', deviceId: null, deletable: true },
     ];
+    const task = { title: 'Review release notes' };
     let lastResult: TaskArchiveConfirmation | undefined;
     function ArchiveActions() {
       const confirm = useConfirmTaskArchive();
       return (
         <>
-          <button onClick={() => { void confirm('clean', bound).then((r) => { lastResult = r; }); }}>
+          <button onClick={() => { void confirm('clean', bound, task).then((r) => { lastResult = r; }); }}>
             Archive clean with schedule
           </button>
-          <button onClick={() => { void confirm('dirty-discardable', bound).then((r) => { lastResult = r; }); }}>
+          <button onClick={() => { void confirm('dirty-discardable', bound, task).then((r) => { lastResult = r; }); }}>
             Archive dirty with schedule
           </button>
           <button
             onClick={() => {
-              void confirm('clean', [{ id: 'proj-1', name: 'Repo Nightly', deviceId: null, deletable: false }])
+              void confirm('clean', [{ id: 'proj-1', name: 'Repo Nightly', deviceId: null, deletable: false }], task)
                 .then((r) => { lastResult = r; });
             }}
           >
@@ -202,7 +205,8 @@ describe('archive target identity', () => {
     render(<ConfirmDialogProvider><ArchiveActions /></ConfirmDialogProvider>);
 
     fireEvent.click(screen.getByRole('button', { name: 'Archive clean with schedule' }));
-    let dialog = screen.getByRole('alertdialog');
+    let dialog = screen.getByRole('alertdialog', { name: /ccAgent\.sidebar\.confirmArchive\.title .*Review release notes/ });
+    expect(within(dialog).getByText('Review release notes')).toBeTruthy();
     const deleteBox = within(dialog).getByRole('checkbox', { name: 'ccAgent.sidebar.confirmArchive.deleteSchedules' });
     expect((deleteBox as HTMLInputElement).checked).toBe(false);
     expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.scheduleWarning');
@@ -246,7 +250,7 @@ describe('archive target identity', () => {
     function UnmergedArchiveButton() {
       const confirm = useConfirmTaskArchive();
       return (
-        <button onClick={() => { void confirm('unmerged-discardable', []).then((r) => { lastResult = r; }); }}>
+        <button onClick={() => { void confirm('unmerged-discardable', [], { title: 'Resolve conflicts' }).then((r) => { lastResult = r; }); }}>
           Archive conflicted
         </button>
       );
@@ -263,20 +267,22 @@ describe('archive target identity', () => {
 
   it('omits the worktree notice for a timed-out check, warns honestly for unknown, and warns about active Git ops', async () => {
     let lastResult: TaskArchiveConfirmation | undefined;
+    const task = { title: '  Background task  ' };
     function StateArchiveButtons() {
       const confirm = useConfirmTaskArchive();
       return (
         <>
-          <button onClick={() => { void confirm('timed-out', []).then((r) => { lastResult = r; }); }}>Archive timed-out</button>
-          <button onClick={() => { void confirm('unknown', []).then((r) => { lastResult = r; }); }}>Archive unknown</button>
-          <button onClick={() => { void confirm('git-operation-discardable', []).then((r) => { lastResult = r; }); }}>Archive git-op</button>
+          <button onClick={() => { void confirm('timed-out', [], { session: undefined }).then((r) => { lastResult = r; }); }}>Archive timed-out</button>
+          <button onClick={() => { void confirm('unknown', [], task).then((r) => { lastResult = r; }); }}>Archive unknown</button>
+          <button onClick={() => { void confirm('git-operation-discardable', [], task).then((r) => { lastResult = r; }); }}>Archive git-op</button>
         </>
       );
     }
     render(<ConfirmDialogProvider><StateArchiveButtons /></ConfirmDialogProvider>);
 
     fireEvent.click(screen.getByRole('button', { name: 'Archive timed-out' }));
-    let dialog = screen.getByRole('alertdialog');
+    let dialog = screen.getByRole('alertdialog', { name: /ccAgent\.sidebar\.confirmArchive\.title .*ccAgent\.common\.unnamedSession/ });
+    expect(within(dialog).getByText('ccAgent.common.unnamedSession')).toBeTruthy();
     expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.description');
     expect(dialog.textContent).not.toMatch(/WorktreeWarning/);
     expect(within(dialog).queryByRole('checkbox')).toBeNull();
@@ -285,7 +291,8 @@ describe('archive target identity', () => {
     await vi.waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
     fireEvent.click(screen.getByRole('button', { name: 'Archive unknown' }));
-    dialog = await screen.findByRole('alertdialog');
+    dialog = await screen.findByRole('alertdialog', { name: /ccAgent\.sidebar\.confirmArchive\.title .*Background task/ });
+    expect(within(dialog).getByText('Background task')).toBeTruthy();
     expect(dialog.textContent).toContain('ccAgent.sidebar.confirmArchive.unknownWorktreeWarning');
     expect(dialog.textContent).not.toContain('ccAgent.sidebar.confirmArchive.dirtyWorktreeWarning');
     expect(within(dialog).queryByRole('checkbox')).toBeNull();
@@ -300,5 +307,99 @@ describe('archive target identity', () => {
     expect(within(dialog).getByRole('checkbox', { name: 'ccAgent.sidebar.confirmArchive.discardChanges' })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'ccAgent.workdirBrowse.archiveSession.confirm' }));
     await vi.waitFor(() => expect(lastResult).toBe(true));
+  });
+});
+
+describe('ConfirmDialog IME composition guards', () => {
+  it('ignores Enter during IME composition and key repeat in typed confirmation, then confirms on plain Enter', () => {
+    const onConfirm = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={() => {}}
+        title="删除项目"
+        confirmText="确认删除"
+        confirmVariant="destructive"
+        requireTypedConfirmation={{ expected: '测试项目', label: '输入测试项目以确认' }}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: '输入测试项目以确认' });
+    fireEvent.change(input, { target: { value: '测试项目' } });
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Enter', repeat: true });
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the dialog open on Escape during IME composition and closes on plain Escape afterward', () => {
+    const onOpenChange = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={onOpenChange}
+        title="删除项目"
+        confirmText="确认删除"
+        requireTypedConfirmation={{ expected: '测试项目', label: '输入测试项目以确认' }}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: '输入测试项目以确认' });
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    fireEvent.compositionStart(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('allows Escape to close after the typed confirmation input blurs mid-composition', () => {
+    const onOpenChange = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={onOpenChange}
+        title="删除项目"
+        confirmText="确认删除"
+        requireTypedConfirmation={{ expected: '测试项目', label: '输入测试项目以确认' }}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: '输入测试项目以确认' });
+    fireEvent.compositionStart(input);
+    fireEvent.blur(input);
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('keeps the dialog open on composing Escape inside custom content inputs', () => {
+    const onOpenChange = vi.fn();
+    render(
+      <ConfirmDialog
+        open
+        onOpenChange={onOpenChange}
+        title="补充说明"
+        content={<input aria-label="备注" />}
+      />,
+    );
+
+    const input = screen.getByRole('textbox', { name: '备注' });
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

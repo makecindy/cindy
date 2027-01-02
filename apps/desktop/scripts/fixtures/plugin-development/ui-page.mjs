@@ -46,7 +46,7 @@ export default {
     'mixed-install': { about: 'Full install dialog with permissions across categories', viewport: { width: 560, height: 760 } },
     'prompt-install': { about: 'Inline action install consent with readable permissions', viewport: { width: 440, height: 620 } },
     'prompt-update': { about: 'Inline action update with distinct added and removed permissions', viewport: { width: 440, height: 620 } },
-    'mcp-app-permissions': { about: 'MCP Apps grouped in permissions for an installed inline-action plugin', viewport: { width: 760, height: 820 } },
+    'mcp-app-permissions': { about: 'Plugin views grouped in permissions for an installed inline-action plugin', viewport: { width: 760, height: 820 } },
     permissions: { about: 'Explicit auto-tool and native-host permission rows', viewport: { width: 360, height: 900 } },
     'host-tools': { about: 'Installed Host tool declarations without supplementary approval' },
     storage: { about: 'Plugin storage disclosure with simulated usage', viewport: { width: 420, height: 940 } },
@@ -123,8 +123,10 @@ export default {
         const original = getComputedStyle(bar).backgroundImage;
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         for (const offset of [450, 0, 750, 0, 350]) {
+          const previous = scroller.scrollTop;
           scroller.scrollTop = offset;
           await frame();
+          if (scroller.scrollTop === previous) throw new Error(`Rapid scroll to ${offset} did not move the page from ${previous}`);
           if (getComputedStyle(bar).backgroundImage !== original) throw new Error('Header wallpaper switched during rapid scroll');
         }
       });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { origin } from '../../ui-page/run.mjs';
 
 const settingsDir = fileURLToPath(
   new URL('../../../src/renderer/components/settings/', import.meta.url),
@@ -38,7 +39,7 @@ export default {
     'src/renderer/contexts/AuthContext':
       'export const useAuth=()=>({mode:"cloud",isAuthenticated:true,dataOwnerId:"fixture-owner",dataOwnerGeneration:1}); export const useOptionalAuthDeviceId=()=>null; export const useOptionalAuthUser=()=>null; export const useOptionalDataOwnerGeneration=()=>1;',
     'src/renderer/voice-input/workletUrl':
-      'export function getVoiceInputWorkletUrl(){return "http://cindy-ui.test/unused-worklet.js";}',
+      `export function getVoiceInputWorkletUrl(){return "${origin}/unused-worklet.js";}`,
   },
   cases: {
     shown: {

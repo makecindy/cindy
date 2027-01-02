@@ -6,18 +6,19 @@ export const EXEC_SERVER_NOT_FOUND_CODE = -32004;
 const LOOKUP_METHODS = new Set(['fs/getMetadata', 'fs/canonicalize', 'fs/readFile', 'fs/readDirectory']);
 const BATCH_METADATA_METHOD = 'fs/getMetadataBatch';
 const MAX_LOOKUP_MESSAGE_CHARS = 16 * 1024;
-const MAPPED_TOP_LEVEL = new Set(['home', 'tmp', 'additional']);
+const MAPPED_TOP_LEVEL = new Set(['home', 'home-entry', 'tmp', 'tmp-entry', 'additional']);
 
 export interface ExecServerShortcutLayout {
   mirrorRoot: string;
   mappedRoot: string;
+  alternateMappedRoots?: readonly string[];
   ancestorAbsence?: ReadonlyArray<{ dir: string; absent: ReadonlySet<string> }>;
   taskAncestorAbsence?: ReadonlyArray<{ dir: string; absent: ReadonlySet<string> }>;
 }
 
 function isWithin(target: string, root: string): boolean {
   const relative = path.relative(root, target);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 function reportedAbsent(target: string, ancestors: ExecServerShortcutLayout['ancestorAbsence']): boolean {
@@ -34,7 +35,9 @@ function unreachableOnTaskComputer(target: string, layout: ExecServerShortcutLay
     if (resolved === mirrorRoot) return true;
     const first = path.relative(mirrorRoot, resolved).split(path.sep)[0];
     if (MAPPED_TOP_LEVEL.has(process.platform === 'win32' ? first.toLowerCase() : first)) return false;
-    if (!isWithin(resolved, path.resolve(layout.mappedRoot))) return true;
+    const withinMapped = isWithin(resolved, path.resolve(layout.mappedRoot))
+      || (layout.alternateMappedRoots ?? []).some((root) => isWithin(resolved, path.resolve(root)));
+    if (!withinMapped) return true;
     return reportedAbsent(resolved, layout.ancestorAbsence);
   }
   return reportedAbsent(resolved, layout.taskAncestorAbsence);

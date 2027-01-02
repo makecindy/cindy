@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
+import { createLogger } from '../../logger.js';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
@@ -16,6 +17,9 @@ export const CC_BASH_MAX_OUTPUT_CHARS = 30_000;
 const RUN_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const KILL_GRACE_MS = 2_000;
 const MAX_BACKGROUND_JOBS = 32;
+const OUTPUT_OPEN_CODES = new Set([
+  'EACCES', 'EPERM', 'ENOSPC', 'EMFILE', 'ENFILE', 'EEXIST', 'ENOENT', 'EISDIR', 'EROFS', 'EIO',
+]);
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -119,10 +123,13 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
 
 function terminate(child: ChildProcess): void {
   const pid = child.pid;
+  const exited = child.exitCode !== null || child.signalCode !== null;
+  if (exited && (process.platform === 'win32' || pid === undefined || !isProcessGroupAlive(pid))) return;
   killTree(child, 'SIGTERM');
   const timer = setTimeout(() => {
     if (process.platform !== 'win32' && pid !== undefined) {
-      killProcessGroup(pid, 'SIGKILL');
+      if (isProcessGroupAlive(pid)) killProcessGroup(pid, 'SIGKILL');
+      return;
     }
     killTree(child, 'SIGKILL');
   }, KILL_GRACE_MS);
@@ -134,11 +141,99 @@ function terminate(child: ChildProcess): void {
   });
 }
 
+function siblingGitTool(shellFile: string, name: string): string | null {
+  const dir = path.dirname(shellFile);
+  for (const candidate of [path.join(dir, name), path.join(dir, '..', 'usr', 'bin', name)]) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function runWindowsTool(file: string, args: string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve) => {
+    let output = '';
+    let done = false;
+    let child: ChildProcess;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(output);
+    };
+    try { child = spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); }
+    catch { resolve(''); return; }
+    child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+    child.once('error', finish);
+    child.once('close', finish);
+    const timer = setTimeout(() => { try { child.kill(); } catch {} finish(); }, timeoutMs);
+    timer.unref?.();
+  });
+}
+
+export interface CleanupWindowsDeps {
+  readPgidFile?: () => Promise<string>;
+  resolveTool?: (name: string) => string | null;
+  runTool?: (file: string, args: string[], timeoutMs: number) => Promise<string>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptFile, shell: ExecutorShell, budgetMs = 1_500, deps: CleanupWindowsDeps = {}): Promise<boolean> {
+  if (process.platform !== 'win32' || shell.dialect !== 'bash') return false;
+  const now = deps.now ?? Date.now;
+  const deadline = now() + budgetMs;
+  const runTool = async (tool: string, args: string[], timeoutMs: number): Promise<string> => {
+    try { return await (deps.runTool ?? runWindowsTool)(tool, args, timeoutMs); }
+    catch { return ''; }
+  };
+  const resolveTool = deps.resolveTool ?? ((name: string) => siblingGitTool(shell.file, name));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const remaining = (): number => Math.max(0, deadline - now());
+  const childPid = child.pid;
+  let pgid: number | undefined;
+  let bashWinPid: number | undefined;
+  const readPgid = async (): Promise<void> => {
+    try {
+      const match = /^(\d+)(?:\s+(\d+))?\s*$/.exec(await (deps.readPgidFile ? deps.readPgidFile() : fsp.readFile(path.join(file.dir, '.cindy-pgid'), 'utf8')));
+      if (match) { pgid = Number(match[1]); bashWinPid = match[2] ? Number(match[2]) : undefined; }
+    } catch {}
+  };
+  await readPgid();
+  if ((pgid === undefined || bashWinPid === undefined) && child.exitCode === null && child.signalCode === null && remaining() > 0) {
+    const waitUntil = Math.min(deadline, now() + 300);
+    while (pgid === undefined || bashWinPid === undefined) {
+      if (child.exitCode !== null || child.signalCode !== null || now() >= waitUntil || remaining() <= 0) break;
+      await sleep(Math.min(30, waitUntil - now(), remaining()));
+      await readPgid();
+    }
+  }
+  let groupValidated = false;
+  const winPids = new Set<number>();
+  const ps = resolveTool('ps.exe');
+  if (pgid !== undefined && bashWinPid !== undefined && ps && remaining() > 0) {
+    const listing = await runTool(ps, [], remaining());
+    const rows = listing.split(/\r?\n/).map((line) => /^(?:[A-Z]\s+)?(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\b/.exec(line.trim())).filter(Boolean) as RegExpExecArray[];
+    const leader = rows.find((row) => Number(row[1]) === pgid);
+    if (leader && Number(leader[4]) === bashWinPid) {
+      groupValidated = true;
+      for (const row of rows) if (Number(row[3]) === pgid) winPids.add(Number(row[4]));
+    }
+  }
+  const pids: number[] = [];
+  if (childPid !== undefined && child.exitCode === null && child.signalCode === null) pids.push(childPid);
+  if (groupValidated) for (const pid of winPids) if (!pids.includes(pid)) pids.push(pid);
+  if (pids.length && remaining() > 0) await runTool('taskkill', ['/T', '/F', ...pids.flatMap((pid) => ['/pid', String(pid)])], remaining());
+  const kill = resolveTool('kill.exe');
+  if (kill && groupValidated && remaining() > 0) await runTool(kill, ['-9', '--', `-${pgid}`], remaining());
+  return groupValidated;
+}
+
 export interface RunResult {
   output: Buffer;
   exitCode: number | null;
   timedOut: boolean;
   aborted: boolean;
+  droppedBytes?: number;
 }
 
 class OutputBuffer {
@@ -165,6 +260,7 @@ class OutputBuffer {
 
 export interface RunOptions {
   cwd: string;
+  onLocalProcess?(child: ChildProcess): void;
   timeoutMs?: number;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
@@ -181,11 +277,12 @@ async function writeScriptFile(
   shell: ExecutorShell,
   cwd: string,
   body: string,
+  trackMsysGroup = false,
 ): Promise<ScriptFile> {
   const dir = await fsp.mkdtemp(path.join(baseDir, 'cindy-run-'));
   const content = shell.dialect === 'cmd'
-    ? `@echo off\r\ncd /d "${cwd.replace(/"/g, '')}" || exit /b 1\r\n${body}\r\n`
-    : `cd -- ${shellQuote(cwd)} || exit 1\n${body}\n`;
+    ? `@echo off\r\nchcp.com 65001 >nul 2>&1 || ver >nul\r\ncd /d "${cwd.replace(/"/g, '')}" || exit /b 1\r\n${body}\r\n`
+    : `${trackMsysGroup ? 'read -r __cindy_winpid < /proc/$$/winpid 2>/dev/null; printf \'%s %s\\n\' "$$" "$__cindy_winpid" > .cindy-pgid\n' : ''}cd -- ${shellQuote(cwd)} || exit 1\n${body}\n`;
   await fsp.writeFile(path.join(dir, shell.scriptName), content);
   return {
     dir,
@@ -203,7 +300,7 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       const shell = resolveExecutorShell();
       let file: ScriptFile;
       try {
-        file = await writeScriptFile(os.tmpdir(), shell, opts.cwd, script);
+        file = await writeScriptFile(os.tmpdir(), shell, opts.cwd, script, process.platform === 'win32' && shell.dialect === 'bash');
       } catch (error) {
         reject(error);
         return;
@@ -228,50 +325,185 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
         reject(error);
         return;
       }
+      opts.onLocalProcess?.(child);
       const buffer = new OutputBuffer(RUN_MAX_OUTPUT_BYTES);
       let timedOut = false;
       let aborted = false;
+      let settled = false;
+      let stopping = false;
+      let timer: NodeJS.Timeout | undefined;
+      let fallbackTimer: NodeJS.Timeout | undefined;
+      let stopCleanup: Promise<boolean | void> | undefined;
+      let onAbort: () => void;
+      const clearTimers = (): void => {
+        if (timer) clearTimeout(timer);
+        if (fallbackTimer) clearTimeout(fallbackTimer);
+      };
       const onChunk = (chunk: Buffer) => {
+        if (settled) return;
         buffer.push(chunk);
         opts.onData?.(chunk);
       };
       child.stdout?.on('data', onChunk);
       child.stderr?.on('data', onChunk);
-      const timer = opts.timeoutMs && opts.timeoutMs > 0
+      const settle = (code: number | null): void => {
+        if (settled) return;
+        settled = true;
+        clearTimers();
+        opts.signal?.removeEventListener('abort', onAbort);
+        child.stdout?.off('data', onChunk);
+        child.stderr?.off('data', onChunk);
+        void file.cleanup();
+        resolve({
+          output: buffer.toBuffer(),
+          exitCode: code,
+          timedOut,
+          aborted,
+          ...(buffer.dropped > 0 ? { droppedBytes: buffer.dropped } : {}),
+        });
+      };
+      const stopChild = (): void => {
+        if (stopping || settled) return;
+        stopping = true;
+        if (timer) clearTimeout(timer);
+        opts.signal?.removeEventListener('abort', onAbort);
+        const windowsBash = process.platform === 'win32' && shell.dialect === 'bash';
+        const hardDeadline = Date.now() + KILL_GRACE_MS + 500;
+        if (windowsBash) {
+          stopCleanup = cleanupWindowsMsysGroup(child, file, shell, Math.max(0, hardDeadline - Date.now())).catch(() => false).finally(() => {
+            if (!settled) terminate(child);
+          });
+        } else {
+          terminate(child);
+          stopCleanup = Promise.resolve();
+        }
+        fallbackTimer = setTimeout(() => {
+          if (settled) return;
+          try { killTree(child, 'SIGKILL'); } catch {}
+          try { child.stdout?.destroy(); } catch {}
+          try { child.stderr?.destroy(); } catch {}
+          if (settled) return;
+          settle(child.exitCode);
+        }, KILL_GRACE_MS + 500);
+        fallbackTimer.unref?.();
+      };
+      timer = opts.timeoutMs && opts.timeoutMs > 0
         ? setTimeout(() => {
+            if (stopping || settled) return;
             timedOut = true;
-            terminate(child);
+            stopChild();
           }, opts.timeoutMs)
         : undefined;
-      const onAbort = () => {
+      onAbort = () => {
+        if (stopping || settled) return;
         aborted = true;
-        terminate(child);
+        stopChild();
       };
       opts.signal?.addEventListener('abort', onAbort, { once: true });
       child.once('error', (error) => {
-        if (timer) clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        clearTimers();
         opts.signal?.removeEventListener('abort', onAbort);
+        child.stdout?.off('data', onChunk);
+        child.stderr?.off('data', onChunk);
         void file.cleanup();
         reject(error);
       });
       child.once('close', (code) => {
-        if (timer) clearTimeout(timer);
-        opts.signal?.removeEventListener('abort', onAbort);
-        void file.cleanup();
-        resolve({ output: buffer.toBuffer(), exitCode: code, timedOut, aborted });
+        if (!stopping) settle(code);
+        else void Promise.resolve(stopCleanup).catch(() => undefined).finally(() => settle(code));
       });
     })();
   });
 }
 
-export function truncateOutput(text: string, max = CC_BASH_MAX_OUTPUT_CHARS): string {
-  if (text.length <= max) return text;
-  const half = Math.floor(max / 2);
-  const head = text.slice(0, half);
-  const tail = text.slice(text.length - half);
-  const omitted = text.slice(half, text.length - half);
-  const omittedLines = omitted.split('\n').length - 1;
-  return `${head}\n\n... [${omittedLines} lines truncated] ...\n\n${tail}`;
+export function collapseCarriageReturnProgress(text: string): string {
+  if (!/\r(?!\n)/.test(text)) return text;
+  const lines = text.split('\n');
+  const lastIndex = lines.length - 1;
+  return lines.map((line, index) => {
+    const crlf = index < lastIndex && line.endsWith('\r');
+    const body = crlf ? line.slice(0, -1) : line;
+    if (!body.includes('\r')) return line;
+    const parts = body.split('\r');
+    let latest = '';
+    for (let i = parts.length - 1; i >= 0; i -= 1) {
+      if (parts[i].length > 0) {
+        latest = parts[i];
+        break;
+      }
+    }
+    return crlf ? `${latest}\r` : latest;
+  }).join('\n');
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function clampHeadEnd(text: string, end: number): number {
+  let clamped = Math.max(0, Math.min(end, text.length));
+  if (clamped > 0 && clamped < text.length
+    && isHighSurrogate(text.charCodeAt(clamped - 1))
+    && isLowSurrogate(text.charCodeAt(clamped))) {
+    clamped -= 1;
+  }
+  return clamped;
+}
+
+function clampTailStart(text: string, start: number): number {
+  let clamped = Math.max(0, Math.min(start, text.length));
+  if (clamped > 0 && clamped < text.length
+    && isLowSurrogate(text.charCodeAt(clamped))
+    && isHighSurrogate(text.charCodeAt(clamped - 1))) {
+    clamped += 1;
+  }
+  return clamped;
+}
+
+export function truncateOutput(
+  text: string,
+  max = CC_BASH_MAX_OUTPUT_CHARS,
+  fullOutputPath?: string,
+  outputDropped = false,
+): string {
+  const cleaned = collapseCarriageReturnProgress(text);
+  if (cleaned.length <= max) return cleaned;
+  const headBudget = Math.floor(max / 3);
+  const tailBudget = max - headBudget;
+  let headEnd = clampHeadEnd(cleaned, headBudget);
+  const headNewline = cleaned.lastIndexOf('\n', headEnd);
+  if (headNewline >= Math.floor(headBudget / 2)) headEnd = headNewline;
+  let tailStart = clampTailStart(cleaned, cleaned.length - tailBudget);
+  const tailNewline = cleaned.indexOf('\n', tailStart);
+  if (tailNewline !== -1 && cleaned.length - (tailNewline + 1) >= Math.floor(tailBudget / 2)) {
+    tailStart = tailNewline + 1;
+  }
+  if (tailStart <= headEnd) {
+    headEnd = clampHeadEnd(cleaned, headBudget);
+    tailStart = clampTailStart(cleaned, Math.max(headEnd, cleaned.length - tailBudget));
+  }
+  const head = cleaned.slice(0, headEnd);
+  const tail = cleaned.slice(tailStart);
+  let omittedLines = 0;
+  for (let pos = cleaned.indexOf('\n', headEnd); pos !== -1 && pos < tailStart; pos = cleaned.indexOf('\n', pos + 1)) {
+    omittedLines += 1;
+  }
+  const omittedChars = tailStart - headEnd;
+  const countLabel = omittedLines > 0
+    ? `${omittedLines} lines truncated`
+    : `${omittedChars} chars truncated`;
+  const savedNote = fullOutputPath
+    ? outputDropped
+      ? `; retained tail output saved to: ${fullOutputPath} (earlier output exceeded 8 MiB capture limit)`
+      : `; full output saved to: ${fullOutputPath}`
+    : '';
+  return `${head}\n\n... [${countLabel}${savedNote}] ...\n\n${tail}`;
 }
 
 function formatDuration(ms: number): string {
@@ -303,13 +535,17 @@ export interface LocalBackgroundTaskLifecycleUpdate {
 }
 
 interface BackgroundJob {
+  owner: ShellSession;
   id: string;
   command: string;
   label?: string;
   kind: 'work' | 'service';
   outputPath: string;
   child: ChildProcess;
-  cleanupScript: () => Promise<void>;
+  file: ScriptFile;
+  shell: ExecutorShell;
+  stopCleanup?: Promise<void>;
+  stopCleanupDone?: boolean;
   exitCode: number | null;
   done: boolean;
   exited: boolean;
@@ -326,8 +562,40 @@ interface BackgroundJob {
   timeoutFallbackTimer?: ReturnType<typeof setTimeout>;
 }
 
+function stopBackgroundChild(job: BackgroundJob): Promise<void> {
+  if (process.platform === 'win32' && job.shell.dialect === 'bash' && !job.stopCleanupDone) {
+    if (!job.stopCleanup) {
+      job.stopCleanup = cleanupWindowsMsysGroup(job.child, job.file, job.shell, KILL_GRACE_MS + 500)
+        .catch(() => false)
+        .finally(() => {
+          job.stopCleanupDone = true;
+          if (job.child.exitCode === null && job.child.signalCode === null) terminate(job.child);
+        })
+        .then(() => undefined, () => undefined);
+    }
+    return job.stopCleanup;
+  }
+  terminate(job.child);
+  return Promise.resolve();
+}
+
+async function removeBackgroundOutput(job: BackgroundJob): Promise<void> {
+  if (job.shell.dialect !== 'cmd') {
+    await fsp.rm(job.outputPath, { force: true });
+    return;
+  }
+  try {
+    await fsp.rm(job.outputPath, { force: true, recursive: true, maxRetries: 8, retryDelay: 50 });
+  } catch (error) {
+    createLogger('remote-agent-executor').warn('Background command output cleanup failed', {
+      code: (error as NodeJS.ErrnoException | null)?.code ?? 'UNKNOWN',
+    });
+  }
+}
+
 export interface ShellSessionOptions {
   env?: () => NodeJS.ProcessEnv;
+  onLocalProcess?(child: ChildProcess): void;
   workingDir: string;
   isAllowedCwd: (cwd: string) => boolean;
   tempDir?: string;
@@ -346,9 +614,15 @@ export function normalizeShellCwd(cwd: string): string {
   return drive ? path.win32.normalize(drive[1].toUpperCase() + ':/' + cwd.slice(drive[0].length)) : cwd;
 }
 
+const MAX_FOREGROUND_OUTPUT_FILES = 32;
+
 export class ShellSession {
   private cwd: string;
   private readonly jobs = new Map<string, BackgroundJob>();
+  private readonly foregroundOutputFiles: string[] = [];
+  private foregroundOutputPersistFailureKey: string | null = null;
+  private foregroundOutputPersistSuppressed = 0;
+  private readonly foregroundAbort = new AbortController();
   private readonly tempDir: string;
   private closed = false;
   private reportedWork = 0;
@@ -366,6 +640,13 @@ export class ShellSession {
     return this.tempDir;
   }
 
+  runForeground(script: string, options: RunOptions): Promise<RunResult> {
+    const signal = options.signal
+      ? AbortSignal.any([this.foregroundAbort.signal, options.signal])
+      : this.foregroundAbort.signal;
+    return runOnce(script, { ...options, signal, onLocalProcess: this.opts.onLocalProcess });
+  }
+
   async run(command: string, startCwd: string, timeoutMs: number | undefined, signal?: AbortSignal): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const timeout = Math.min(Math.max(1, Math.floor(timeoutMs ?? CC_BASH_DEFAULT_TIMEOUT_MS)), CC_BASH_MAX_TIMEOUT_MS);
@@ -378,7 +659,7 @@ export class ShellSession {
     const started = Date.now();
     let result: RunResult;
     try {
-      result = await runOnce(script, { cwd: startCwd, timeoutMs: timeout, signal, env: this.opts.env?.() });
+      result = await this.runForeground(script, { cwd: startCwd, timeoutMs: timeout, signal, env: this.opts.env?.() });
     } catch (error) {
       await fsp.rm(cwdFile, { force: true });
       return { text: `Failed to run command: ${(error as Error).message}`, isError: true };
@@ -390,14 +671,19 @@ export class ShellSession {
         if (this.opts.isAllowedCwd(next)) this.cwd = next;
         else {
           this.cwd = this.opts.workingDir;
-          resetNote = `\nShell cwd was reset to ${this.opts.workingDir}`;
+          resetNote = `\nShell working directory was outside the project and was reset to the project directory: ${this.opts.workingDir}`;
         }
       }
     } catch {
     } finally {
       await fsp.rm(cwdFile, { force: true });
     }
-    const output = truncateOutput(result.output.toString('utf8').replace(/\s+$/, ''));
+    const cleaned = collapseCarriageReturnProgress(result.output.toString('utf8')).replace(/\s+$/, '');
+    const outputDropped = (result.droppedBytes ?? 0) > 0;
+    const fullOutputPath = cleaned.length > CC_BASH_MAX_OUTPUT_CHARS
+      ? await this.persistFullForegroundOutput(cleaned)
+      : undefined;
+    const output = truncateOutput(cleaned, CC_BASH_MAX_OUTPUT_CHARS, fullOutputPath, outputDropped);
     if (result.aborted) {
       return { text: `${output}\n[Command was interrupted]`.trim(), isError: true };
     }
@@ -416,6 +702,7 @@ export class ShellSession {
     startedEpochOverride?: number,
     timeoutMs?: number,
     label?: string,
+    onSettled?: () => void,
   ): Promise<ShellCommandResult> {
     if (this.closed) return { text: 'The shell session has ended.', isError: true };
     const startedEpoch = startedEpochOverride ?? (this.opts.backgroundNotificationEpoch?.() ?? 0);
@@ -431,7 +718,7 @@ export class ShellSession {
     const body = shell.dialect === 'cmd' ? command : `eval ${shellQuote(command)} < /dev/null`;
     let file: ScriptFile;
     try {
-      file = await writeScriptFile(this.tempDir, shell, startCwd, body);
+      file = await writeScriptFile(this.tempDir, shell, startCwd, body, process.platform === 'win32' && shell.dialect === 'bash');
     } catch (error) {
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
@@ -439,35 +726,51 @@ export class ShellSession {
       void file.cleanup();
       return { text: 'The shell session has ended.', isError: true };
     }
-    const out = fs.openSync(outputPath, 'a');
+    let out: number;
+    try {
+      out = fs.openSync(outputPath, process.platform === 'win32' && shell.dialect === 'bash' ? 'wx' : 'a');
+    } catch (error) {
+      await file.cleanup();
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      createLogger('remote-agent-executor').warn('Background command start failed', {
+        stage: 'open-output', code: code && OUTPUT_OPEN_CODES.has(code) ? code : 'UNKNOWN',
+      });
+      return { text: 'Failed to open background command output.', isError: true };
+    }
+    const cmd = shell.dialect === 'cmd';
+    if (cmd) fs.closeSync(out);
     let child: ChildProcess;
     try {
-      child = spawn(shell.file, shell.args, {
+      const args = cmd ? [...shell.args, '>>', '..\\' + id + '.output', '2>&1'] : shell.args;
+      child = spawn(shell.file, args, {
         cwd: file.dir,
         env: this.opts.env?.() ?? process.env,
-        stdio: ['ignore', out, out],
+        stdio: cmd ? 'ignore' : ['ignore', out, out],
         detached: process.platform !== 'win32',
         windowsHide: true,
       });
     } catch (error) {
-      fs.closeSync(out);
+      if (!cmd) fs.closeSync(out);
       void file.cleanup();
       return { text: `Failed to start command: ${(error as Error).message}`, isError: true };
     }
-    fs.closeSync(out);
+    if (!cmd) fs.closeSync(out);
+    this.opts.onLocalProcess?.(child);
     const kind = classifyBackgroundCommand(command);
     const notifyOnExit = this.opts.onBackgroundJobExit !== undefined && kind === 'work';
     const workTimeoutMs = kind === 'work'
       ? this.resolveBackgroundWorkTimeoutMs(timeoutMs)
       : undefined;
     const job: BackgroundJob = {
+      owner: this,
       id,
       command,
       ...(label ? { label } : {}),
       kind,
       outputPath,
       child,
-      cleanupScript: file.cleanup,
+      file,
+      shell,
       exitCode: null,
       done: false,
       exited: false,
@@ -492,9 +795,9 @@ export class ShellSession {
       }
     };
     const emitExit = (exitCode: number | null, errored: boolean): void => {
-      if (job.exitNotified || this.closed || job.killed || job.completedObserved || !job.notifyOnExit) return;
+      if (job.exitNotified || job.owner.closed || job.killed || job.completedObserved || !job.notifyOnExit) return;
       job.exitNotified = true;
-      this.opts.onBackgroundJobExit?.(
+      job.owner.opts.onBackgroundJobExit?.(
         { id, exitCode, errored, ...(job.timedOut ? { timedOut: true } : {}) },
         job.startedEpoch,
       );
@@ -505,6 +808,7 @@ export class ShellSession {
       job.exitCode = exitCode;
       job.errored = errored;
       job.done = true;
+      onSettled?.();
       if (job.timedOut && workTimeoutMs !== undefined) {
         try {
           fs.appendFileSync(
@@ -514,19 +818,23 @@ export class ShellSession {
         } catch {
         }
       }
-      this.syncBackgroundWork();
+      job.owner.syncBackgroundWork();
       if (!job.killed) {
         const terminalStatus = errored || job.timedOut || (exitCode !== null && exitCode !== 0)
           ? 'failed'
           : 'completed';
-        this.emitBackgroundTaskUpdate(job, terminalStatus);
+        job.owner.emitBackgroundTaskUpdate(job, terminalStatus);
       }
       emitExit(exitCode, errored);
     };
     child.once('exit', (code) => {
       job.exited = true;
-      void file.cleanup();
-      finalize(code, false);
+      const finish = (): void => {
+        void job.file.cleanup();
+        finalize(code, false);
+      };
+      if (job.stopCleanup) void job.stopCleanup.finally(finish);
+      else finish();
     });
     child.once('error', () => {
       job.exited = true;
@@ -536,9 +844,9 @@ export class ShellSession {
     if (workTimeoutMs !== undefined) {
       job.timeoutTimer = setTimeout(() => {
         job.timeoutTimer = undefined;
-        if (this.closed || job.done || job.killed) return;
+        if (job.owner.closed || job.done || job.killed) return;
         job.timedOut = true;
-        terminate(job.child);
+        void stopBackgroundChild(job);
         job.timeoutFallbackTimer = setTimeout(() => {
           job.timeoutFallbackTimer = undefined;
           if (!job.exited) killTree(job.child, 'SIGKILL');
@@ -553,13 +861,26 @@ export class ShellSession {
     this.emitBackgroundTaskUpdate(job, 'running');
     const stillCurrentEpoch = this.opts.backgroundNotificationEpoch === undefined
       || this.opts.backgroundNotificationEpoch() === startedEpoch;
-    const autoNotifyHint = notifyOnExit && stillCurrentEpoch
-      ? ' You will be notified automatically when it finishes; no need to poll or set a timer.'
+    const autoNotifyHint = this.opts.onBackgroundJobExit !== undefined && stillCurrentEpoch
+      ? this.describeExitNotification(job)
       : '';
     return {
       text: `Command running in background with ID: ${id}. Output is being written to: ${outputPath}. Use BashOutput with this ID to read new output, and KillShell to stop it.${autoNotifyHint}`,
       isError: false,
     };
+  }
+
+  private describeExitNotification(job: BackgroundJob): string {
+    const others = [...this.jobs.values()].filter(other => other !== job && !other.killed);
+    if (job.notifyOnExit) {
+      return others.some(other => !other.done)
+        ? ' Other background commands are still running, so you will only be notified after all of them finish. If you need this result, check it with BashOutput before ending your turn; do not start it again or poll in a loop.'
+        : ' You will be notified automatically when it finishes; no need to poll or set a timer.';
+    }
+    const unreported = others.some(other => other.notifyOnExit && !other.completedObserved && other.startedEpoch === job.startedEpoch);
+    return unreported
+      ? ' While this keeps running, you will not be notified when other background commands finish. If you need their results, check them with BashOutput before ending your turn; do not poll in a loop.'
+      : '';
   }
 
   private resolveBackgroundWorkTimeoutMs(requestedMs?: number): number | undefined {
@@ -605,7 +926,7 @@ export class ShellSession {
     const status = job.killed ? 'killed' : !job.done ? 'running' : job.timedOut ? 'timed_out' : 'completed';
     if (job.done && !job.completedObserved) {
       job.completedObserved = true;
-      this.opts.onBackgroundJobObserved?.(id);
+      job.owner.opts.onBackgroundJobObserved?.(id);
     }
     const lines = [
       `<status>${status}</status>`,
@@ -636,7 +957,7 @@ export class ShellSession {
     job.killed = true;
     job.completedObserved = true;
     this.opts.onBackgroundJobObserved?.(id);
-    terminate(job.child);
+    void stopBackgroundChild(job);
     this.syncBackgroundWork();
     this.emitBackgroundTaskUpdate(job, 'stopped');
     return { text: `Successfully killed background command ${id} (${job.command})`, isError: false };
@@ -720,6 +1041,29 @@ export class ShellSession {
     return items;
   }
 
+  transferBackgroundJobsTo(target: ShellSession): void {
+    if (this.closed || target.closed) throw new Error('The shell session has ended.');
+    if (target === this || !this.jobs.size) return;
+    for (const id of this.jobs.keys()) {
+      if (target.jobs.has(id)) throw new Error('Background command ID is already in use.');
+    }
+    const epoch = this.opts.backgroundNotificationEpoch?.();
+    const nextEpoch = target.opts.backgroundNotificationEpoch?.() ?? 0;
+    for (const [id, job] of this.jobs) {
+      if (epoch !== undefined && epoch !== job.startedEpoch) {
+        job.notifyOnExit = false;
+        job.startedEpoch = -1;
+      } else {
+        job.startedEpoch = nextEpoch;
+      }
+      job.owner = target;
+      target.jobs.set(id, job);
+    }
+    this.jobs.clear();
+    target.syncBackgroundWork();
+    this.syncBackgroundWork();
+  }
+
   syncBackgroundWork(): void {
     let working = 0;
     if (!this.closed) {
@@ -741,7 +1085,9 @@ export class ShellSession {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.foregroundAbort.abort();
     this.syncBackgroundWork();
+    const stopping: Promise<void>[] = [];
     for (const job of this.jobs.values()) {
       if (job.timeoutTimer) {
         clearTimeout(job.timeoutTimer);
@@ -754,18 +1100,92 @@ export class ShellSession {
       if (!job.done && !job.killed) {
         this.emitBackgroundTaskUpdate(job, 'stopped');
       }
-      if (!job.exited) terminate(job.child);
-      await job.cleanupScript();
-      await fsp.rm(job.outputPath, { force: true });
+      if (!job.exited) {
+        stopping.push(stopBackgroundChild(job));
+      } else if (job.stopCleanup) {
+        stopping.push(job.stopCleanup);
+      }
     }
+    await Promise.all(stopping);
+    await Promise.all([...this.jobs.values()].map(async (job) => {
+      await job.file.cleanup();
+      await removeBackgroundOutput(job);
+    }));
     this.jobs.clear();
+    await Promise.all(
+      this.foregroundOutputFiles.splice(0).map((file) => fsp.rm(file, { force: true }).catch(() => {})),
+    );
+  }
+
+  private recordForegroundOutputPersistFailure(stage: 'mkdir' | 'open' | 'write' | 'close', error: unknown): void {
+    const rawCode = (error as NodeJS.ErrnoException | null)?.code;
+    const code = rawCode && OUTPUT_OPEN_CODES.has(rawCode) ? rawCode : 'UNKNOWN';
+    const key = `${stage}:${code}`;
+    if (this.foregroundOutputPersistFailureKey === key) {
+      this.foregroundOutputPersistSuppressed += 1;
+      return;
+    }
+    const previousSuppressed = this.foregroundOutputPersistSuppressed;
+    this.foregroundOutputPersistFailureKey = key;
+    this.foregroundOutputPersistSuppressed = 0;
+    createLogger('remote-agent-executor').warn('Foreground output persistence failed', {
+      stage,
+      code,
+      ...(previousSuppressed > 0 ? { previousSuppressed } : {}),
+    });
+  }
+
+  private async persistFullForegroundOutput(content: string): Promise<string | undefined> {
+    if (this.closed) return undefined;
+    const outputPath = path.join(this.tempDir, `output-${randomUUID()}.log`);
+    let handle: fsp.FileHandle;
+    let stage: 'mkdir' | 'open' | 'write' | 'close' = 'mkdir';
+    try {
+      await fsp.mkdir(this.tempDir, { recursive: true });
+      stage = 'open';
+      handle = await fsp.open(outputPath, 'wx', 0o600);
+    } catch (error) {
+      this.recordForegroundOutputPersistFailure(stage, error);
+      return undefined;
+    }
+    let closedHandle = false;
+    try {
+      stage = 'write';
+      await handle.writeFile(content, 'utf8');
+      stage = 'close';
+      await handle.close();
+      closedHandle = true;
+    } catch (error) {
+      if (!closedHandle) await handle.close().catch(() => {});
+      await fsp.rm(outputPath, { force: true }).catch(() => {});
+      this.recordForegroundOutputPersistFailure(stage, error);
+      return undefined;
+    }
+    if (this.closed) {
+      await fsp.rm(outputPath, { force: true }).catch(() => {});
+      return undefined;
+    }
+    if (this.foregroundOutputPersistFailureKey !== null) {
+      const suppressed = this.foregroundOutputPersistSuppressed;
+      this.foregroundOutputPersistFailureKey = null;
+      this.foregroundOutputPersistSuppressed = 0;
+      createLogger('remote-agent-executor').info('Foreground output persistence recovered', {
+        ...(suppressed > 0 ? { suppressed } : {}),
+      });
+    }
+    this.foregroundOutputFiles.push(outputPath);
+    while (this.foregroundOutputFiles.length > MAX_FOREGROUND_OUTPUT_FILES) {
+      const oldest = this.foregroundOutputFiles.shift();
+      if (oldest) void fsp.rm(oldest, { force: true }).catch(() => {});
+    }
+    return outputPath;
   }
 
   private pruneJobs(): void {
     if (this.jobs.size < MAX_BACKGROUND_JOBS * 2) return;
     for (const [id, job] of this.jobs) {
       if (job.done && job.exited) {
-        void fsp.rm(job.outputPath, { force: true });
+        void removeBackgroundOutput(job);
         this.jobs.delete(id);
       }
     }

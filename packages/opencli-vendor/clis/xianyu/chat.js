@@ -48,7 +48,11 @@ cli({
         }
         const sent = requireEvaluateObject(await page.evaluate(buildSendMessageEvaluate(text)), 'chat send');
         if (!sent?.ok) {
-            throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${sent?.reason || 'unknown-reason'}`);
+            const reason = sent?.reason || 'unknown-reason';
+            if (reason === 'send-postcondition-timeout') {
+                throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${reason}（消息可能已经发出，请先查看对话再决定是否重试）`);
+            }
+            throw new CommandExecutionError(`Xianyu chat did not observe the sent message: ${reason}`);
         }
         await page.wait(1);
         return [{

@@ -7,6 +7,7 @@ export interface TriggerSlash {
   sigil: '/' | '$';
   query: string;
   from: number;
+  inlineSkill?: true;
 }
 export interface TriggerAt {
   kind: 'at';
@@ -19,7 +20,11 @@ const GHOST_SIGIL_CHARS = ['$', '＄', '¥', '￥'] as const;
 
 const SLASH_IME_ALIAS_CHARS = ['、'] as const;
 
-export function detectTrigger(state: EditorState, buddyName?: string): TriggerState {
+export function detectTrigger(
+  state: EditorState,
+  buddyName?: string,
+  inlineSkillFrom?: number | null,
+): TriggerState {
   const { selection } = state;
   if (!selection.empty) return { kind: 'none' };
 
@@ -121,6 +126,15 @@ export function detectTrigger(state: EditorState, buddyName?: string): TriggerSt
         query: after,
         from,
       };
+    }
+  }
+
+  if (slashIdx > 0 && inlineSkillFrom === pos - afterSlash.length - 1 && !/\s/.test(afterSlash)) {
+    let start = slashIdx;
+    while (start > 0 && !/\s/.test(textSoFar[start - 1])) start--;
+    const prefix = textSoFar.slice(start, slashIdx);
+    if (prefix && !/[\\/]/.test(prefix) && !prefix.endsWith(':') && !/^[\d.]+$/.test(prefix)) {
+      return { kind: 'slash', sigil: '/', query: afterSlash, from: inlineSkillFrom, inlineSkill: true };
     }
   }
 

@@ -1,4 +1,4 @@
-import { copilotModelsRequest, resolveCopilotAccountUrl } from './copilot-account-url.js';
+import { copilotModelsRequest, resolveCopilotAccountUrl, withCopilotAutoModel } from './copilot-account-url.js';
 import { issueModelSourceSnapshot, modelSourceRequestSignature } from './model-source-snapshots.js';
 import { collectModelDiscoveryPages } from './model-discovery-pages.js';
 import { openManagementAuthorization, presentManagementDeviceCode, attachManagementAuthorization, assertManagementAuthorizationCurrent } from '../host-settings/managementAuthorization.js';
@@ -19,7 +19,9 @@ import {
   renderOAuthResultPage,
   type OAuthResultPageLang,
 } from '../oauthResultPage.js';
+import { retryAfterDelayMs } from '../host-settings/retryAfter.js';
 import { desktopMakerLogger } from './logger-adapter.js';
+import { createTokenRefreshBackoff } from './tokenRefreshBackoff.js';
 
 
 export interface GenericOAuthStorage {
@@ -29,8 +31,13 @@ export interface GenericOAuthStorage {
   remove(providerId: string): boolean;
 }
 
+export interface GuardedOAuthStorage extends GenericOAuthStorage {
+  write(providerId: string, value: string, guard?: () => void): boolean;
+  remove(providerId: string, guard?: () => void): boolean;
+}
+
 interface GenericOAuthIo {
-  storage: GenericOAuthStorage;
+  storage: GuardedOAuthStorage;
   fetchImpl: typeof fetch;
   openExternal: (url: string) => Promise<void>;
   now: () => number;
@@ -42,7 +49,24 @@ interface OAuthTokenBlob {
   refresh_token?: string;
   expires_at?: number;
   obtained_at?: number;
+  expires_in_provided?: boolean;
   scope?: string;
+}
+
+export interface OAuthCredentialTiming {
+  providerId: string;
+  obtainedAt: number | null;
+  expiresAt: number | null;
+  expiresInProvided: boolean | null;
+}
+
+function credentialTiming(providerId: string, blob: OAuthTokenBlob): OAuthCredentialTiming {
+  return {
+    providerId,
+    obtainedAt: Number.isFinite(blob.obtained_at) ? blob.obtained_at! : null,
+    expiresAt: Number.isFinite(blob.expires_at) ? blob.expires_at! : null,
+    expiresInProvided: typeof blob.expires_in_provided === 'boolean' ? blob.expires_in_provided : null,
+  };
 }
 
 interface TokenResponse {
@@ -66,6 +90,13 @@ export interface GenericOAuthDeviceCodeProgress {
 }
 
 export interface GenericOAuthLoginOptions {
+  window?: {
+    check(): void;
+    open(url: string): Promise<void>;
+    device(code: GenericOAuthDeviceCodeProgress): Promise<void>;
+    beforeCommit?(): Promise<void>;
+  };
+  assertCurrent?(): void;
   onProgress?: (progress: GenericOAuthDeviceCodeProgress) => void;
   onCredentialPersisted?: (rollback: () => boolean) => void;
 }
@@ -74,7 +105,7 @@ export interface GenericOAuthLoginOptions {
 
 export { parseModelsListResponse } from "@cindy/model-providers";
 
-export function createGenericOAuthService(ports: { fetchImpl: typeof fetch }) {
+export function createGenericOAuthService(ports: { fetchImpl: typeof fetch; refreshAllowed?(): boolean }) {
 
 
 const log = desktopMakerLogger.child('generic-oauth');
@@ -134,6 +165,7 @@ function blobFromTokenResponse(t: TokenResponse, prev?: OAuthTokenBlob | null): 
     refresh_token: t.refresh_token ?? prev?.refresh_token,
     expires_at: t.expires_at ?? (now + (t.expires_in ? t.expires_in * 1000 : DEFAULT_TOKEN_TTL_MS)),
     obtained_at: now,
+    expires_in_provided: Object.hasOwn(t, 'expires_in'),
     scope: t.scope ?? prev?.scope,
   };
 }
@@ -166,8 +198,8 @@ function readBlob(providerId: string): OAuthTokenBlob | null {
   return blob;
 }
 
-function writeBlob(providerId: string, b: OAuthTokenBlob): boolean {
-  const persisted = io.storage.write(providerId, JSON.stringify(b));
+function writeBlob(providerId: string, b: OAuthTokenBlob, guard?: () => void): boolean {
+  const persisted = io.storage.write(providerId, JSON.stringify(b), guard);
   blobCache.set(providerId, b);
   return persisted;
 }
@@ -176,11 +208,12 @@ function hasGenericOAuthLogin(providerId: string): boolean {
   return readBlob(providerId) !== null;
 }
 
-function logoutGenericOAuth(providerId: string): boolean {
-  if (!io.storage.remove(providerId)) return false;
+function logoutGenericOAuth(providerId: string, guard?: () => void): boolean {
+  if (!io.storage.remove(providerId, guard)) return false;
   blobCache.set(providerId, null);
   loginGenerations.set(providerId, ++nextLoginGeneration);
   refreshInFlight.delete(providerId);
+  refreshBackoffs.delete(providerId);
   return true;
 }
 
@@ -210,9 +243,16 @@ function removeGenericOAuthCredentialsReversibly(
   };
 }
 
-function resetGenericOAuthMemoryCache(): void {
+function resetGenericOAuthMemoryCache(providerId?: string): void {
+  if (providerId !== undefined) {
+    blobCache.delete(providerId);
+    refreshBackoffs.delete(providerId);
+    loginGenerations.set(providerId, ++nextLoginGeneration);
+    return;
+  }
   blobCache.clear();
   refreshInFlight.clear();
+  refreshBackoffs.clear();
   cacheGeneration = ++nextLoginGeneration;
   loginGenerations.clear();
 }
@@ -223,6 +263,7 @@ function isExpiringSoon(b: OAuthTokenBlob): boolean {
 }
 
 const refreshInFlight = new Map<string, { blob: OAuthTokenBlob | null; promise: Promise<void> }>();
+const refreshBackoffs = new Map<string, ReturnType<typeof createTokenRefreshBackoff>>();
 
 function miniMaxExpiresAt(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
@@ -243,12 +284,13 @@ function githubForbiddenForOtherReason(response: Response, body: Record<string, 
     || /rate limit|SAML|single sign-on|not accessible by integration/i.test(message);
 }
 
-async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor, signal: AbortSignal): Promise<TokenResponse> {
+async function copilotToken(githubToken: string, oauth: OAuthProviderDescriptor, signal: AbortSignal, onResponse?: (response: Response) => void): Promise<TokenResponse> {
   const response = await io.fetchImpl(`https://api.${githubCopilotDomain(oauth) ?? 'github.com'}/copilot_internal/v2/token`, {
     headers: { accept: 'application/json', authorization: `Bearer ${githubToken}`,
       'User-Agent': 'GitHubCopilotChat/0.35.0', 'Editor-Version': 'vscode/1.107.0',
       'Editor-Plugin-Version': 'copilot-chat/0.35.0', 'Copilot-Integration-Id': 'vscode-chat' }, signal,
   });
+  onResponse?.(response);
   const body = await readJsonObject(response);
   if (response.status === 404 || (response.status === 403 && !githubForbiddenForOtherReason(response, body))) {
     throw new Error('copilot_not_entitled');
@@ -264,11 +306,24 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   const fresh = readBlob(providerId);
   if (fresh === null || !isExpiringSoon(fresh) || !fresh.refresh_token) return;
   const refreshToken = fresh.refresh_token;
-  let res: Response;
+  if (refreshBackoffs.get(providerId)?.blocks(refreshToken, 'request') || ports.refreshAllowed?.() === false) return;
+  const generation = getGenericOAuthLoginGeneration(providerId);
+  const recordFailure = (response?: Response): void => {
+    if (getGenericOAuthLoginGeneration(providerId) !== generation || readBlob(providerId) !== fresh) return;
+    const backoff = refreshBackoffs.get(providerId) ?? createTokenRefreshBackoff(() => io.now());
+    refreshBackoffs.set(providerId, backoff);
+    backoff.recordFailure(refreshToken, response ? retryAfterDelayMs(response) : null);
+  };
+  let res: Response | undefined;
   try {
     if (providerOAuthContract(oauth) === 'copilot') {
-      const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS));
-      if (readBlob(providerId) === fresh) writeBlob(providerId, blobFromTokenResponse(tok, fresh));
+      const tok = await copilotToken(refreshToken, oauth, AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS), response => { res = response; });
+      if (readBlob(providerId) === fresh) {
+        const updated = blobFromTokenResponse(tok, fresh);
+        writeBlob(providerId, updated);
+        refreshBackoffs.delete(providerId);
+        log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
+      }
       return;
     }
     const nous = providerOAuthContract(oauth) === 'nous';
@@ -287,23 +342,30 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
       providerId,
       err: err instanceof Error ? err.message : String(err),
     });
+    recordFailure(res);
     return;
   }
   if (!res.ok) {
+    recordFailure(res);
     log.warn('generic oauth token 刷新失败', { providerId, status: res.status });
     return;
   }
-  let tok: TokenResponse;
+  let tok: TokenResponse | null = null;
   try {
     tok = normalizeProviderToken((await res.json()) as TokenResponse, oauth);
   } catch {
+  }
+  if (!tok?.access_token) {
+    recordFailure(res);
     return;
   }
-  if (!tok.access_token) return;
   if (readBlob(providerId) !== fresh) return;
-  if (!writeBlob(providerId, blobFromTokenResponse(tok, fresh))) {
+  const updated = blobFromTokenResponse(tok, fresh);
+  if (!writeBlob(providerId, updated)) {
     log.warn('generic oauth 刷新凭证落盘失败,仅内存态生效', { providerId });
   }
+  refreshBackoffs.delete(providerId);
+  log.info('generic oauth token 刷新成功', { ...credentialTiming(providerId, updated), placeholder: false });
 }
 
 function refreshGenericOAuthIfNeeded(
@@ -327,6 +389,7 @@ function refreshGenericOAuthIfNeeded(
 async function readGenericOAuthAccessToken(
   providerId: string,
   oauth: OAuthProviderDescriptor | undefined,
+  captureTiming?: (timing: OAuthCredentialTiming) => void,
 ): Promise<string | null> {
   const generation = getGenericOAuthLoginGeneration(providerId);
   const blob = readBlob(providerId);
@@ -342,6 +405,7 @@ async function readGenericOAuthAccessToken(
   if (current.expires_at !== undefined && io.now() >= current.expires_at) {
     throw new Error('provider_oauth_refresh_failed');
   }
+  if (captureTiming) captureTiming(credentialTiming(providerId, current));
   return current.access_token;
 }
 
@@ -575,6 +639,7 @@ async function runDeviceCodeGrant(
   }
   requestBody.set('client_id', oauth.clientId);
   if (oauth.scopes) requestBody.set('scope', oauth.scopes);
+  options?.window?.check();
   const authorizationResponse = await io.fetchImpl(oauth.deviceAuthorizationUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -603,6 +668,7 @@ async function runDeviceCodeGrant(
     throw new Error('invalid_device_authorization_response');
   }
   const expiresAt = io.now() + expiresInMs;
+  if (options?.window) await options.window.device({ phase: 'device-code', verificationUrl, userCode, expiresAt });
   presentManagementDeviceCode({ verificationUrl, userCode, expiresAt });
   try {
     options?.onProgress?.({
@@ -626,6 +692,7 @@ async function runDeviceCodeGrant(
     await io.sleep(Math.min(intervalMs, Math.max(0, expiresAt - io.now())), abort.signal);
     if (abort.signal.aborted) throw new Error('login_cancelled');
 
+    options?.window?.check();
     const response = await io.fetchImpl(oauth.tokenUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -727,8 +794,9 @@ async function runGenericOAuthLogin(
         providerId: provider.id,
         port: listener!.port,
       });
-      await openManagementAuthorization(authUrl.toString(), io.openExternal);
+      await openManagementAuthorization(authUrl.toString(), options?.window?.open ?? io.openExternal);
       const code = await codePromise;
+      options?.window?.check();
 
       const response = await io.fetchImpl(oauth.tokenUrl, {
         method: 'POST',
@@ -749,10 +817,14 @@ async function runGenericOAuthLogin(
     }
 
     if (abort.signal.aborted) throw new Error('login_cancelled');
+    if (options?.window?.beforeCommit) await options.window.beforeCommit();
     assertManagementAuthorizationCurrent();
+    options?.window?.check();
+    options?.assertCurrent?.();
     const persistedBlob = blobFromTokenResponse(tok);
     loginGenerations.set(provider.id, ++nextLoginGeneration);
-    if (!writeBlob(provider.id, persistedBlob)) {
+    refreshBackoffs.delete(provider.id);
+    if (!writeBlob(provider.id, persistedBlob, options?.window?.check)) {
       blobCache.set(provider.id, null);
       throw new Error('凭证写入本机安全存储失败,请检查系统钥匙串/加密服务后重试');
     }
@@ -775,7 +847,7 @@ async function runGenericOAuthLogin(
     log.info('generic oauth login success', { providerId: provider.id, scope: tok.scope });
     return { ok: true };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = options?.window ? 'login_failed' : err instanceof Error ? err.message : String(err);
     listener?.fail(msg);
     log.warn('generic oauth login failed', { providerId: provider.id, error: msg });
     return { ok: false, reason: abort.signal.aborted ? 'login_cancelled' : msg };
@@ -805,8 +877,10 @@ async function discoverGenericOAuthModels(
   oauth: OAuthProviderDescriptor,
   discoveryUrl?: string,
   agent?: AgentKind,
-  isCurrent: () => boolean = () => true,
+  isOwnerCurrent: () => boolean = () => true,
 ): Promise<DiscoveredModel[] | null> {
+  const login = getGenericOAuthLoginGeneration(providerId);
+  const isCurrent = () => isOwnerCurrent() && getGenericOAuthLoginGeneration(providerId) === login;
   const configuredUrl = discoveryUrl ?? oauth.modelsDiscoveryUrl;
   if (!configuredUrl || !isCurrent()) return null;
   let token: string | null;
@@ -825,6 +899,7 @@ async function discoverGenericOAuthModels(
   try {
     res = await io.fetchImpl(url, {
       headers,
+      ...(copilot ? { redirect: 'error' } : {}),
       signal: AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS),
     });
   } catch {
@@ -848,7 +923,12 @@ async function discoverGenericOAuthModels(
     return page.json();
   });
   return isCurrent() && models
-    ? issueModelSourceSnapshot(models, agent ?? 'claude-code', modelSourceRequestSignature(url, { headers }))
+    ? issueModelSourceSnapshot(
+      copilot && agent === 'pi' && providerOAuthContract(oauth) === 'copilot'
+        ? withCopilotAutoModel(models, json)
+        : models,
+      agent ?? 'claude-code', modelSourceRequestSignature(url, { headers }),
+    )
     : null;
 }
 return { readCopilotUsageCredential, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };

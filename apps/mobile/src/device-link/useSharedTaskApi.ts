@@ -7,10 +7,13 @@ import { visualMockSharedTaskTransportBlocker } from '@/debug/visualMock';
 import {
   isMobileAgentNetPrivateOwnedTask,
   joinMobileAgentNetSharedTask,
+  markMobileAgentNetOrdinaryOwnedTaskClosed,
   mobileAgentNetSharedTaskTransportBlocker,
   mobileAgentNetSharedTaskTransportPolicy,
   requestMobileAgentNetSharedTask,
+  retryMobileAgentNetSharedTask,
 } from './agentNetSharing';
+import { endSharedTaskAccess } from './remoteAccessTargets';
 
 export function useSharedTaskApi() {
   const { apiFetch, accountGeneration, deviceId } = useAuth();
@@ -36,12 +39,19 @@ export function useSharedTaskApi() {
     return {
       ...api,
       isPrivateOwner: isMobileAgentNetPrivateOwnedTask,
+      noteHostClosed: markMobileAgentNetOrdinaryOwnedTaskClosed,
       transportBlockReason: MOBILE_VISUAL_MOCK_ENABLED
         ? visualMockSharedTaskTransportBlocker
         : mobileAgentNetSharedTaskTransportBlocker,
       transportPolicy: MOBILE_VISUAL_MOCK_ENABLED
         ? undefined
         : mobileAgentNetSharedTaskTransportPolicy,
+      retryHost: MOBILE_VISUAL_MOCK_ENABLED ? undefined : retryMobileAgentNetSharedTask,
+      async leave(sharedTaskId: string) {
+        const left = await api.leave(sharedTaskId);
+        endSharedTaskAccess(sharedTaskId);
+        return left;
+      },
       async join(invitation: string, displayName: string) {
         return await joinMobileAgentNetSharedTask(invitation, displayName, context) ?? api.join(invitation, displayName);
       },

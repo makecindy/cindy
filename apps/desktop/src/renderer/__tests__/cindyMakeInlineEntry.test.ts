@@ -60,13 +60,14 @@ describe('Cindy Make composer presentation', () => {
     const condition = initializer(guard.condition.getText(ast));
     const prompts = ['pendingPlanReview', 'pendingPermission', 'pendingAskUser', 'pendingPluginSetup',
       'pendingIssueConfirm', 'pendingRenameSessionsConfirm', 'pendingGhostGrantConfirm'];
-    const hidesComposer = new Function('isSharedTaskPeer', 'remoteDeviceId', 'askUserViewerState', ...prompts,
+    const hidesComposer = new Function('decisionSending', 'isSharedTaskPeer', 'remoteDeviceId', 'askUserViewerState', ...prompts,
       `return Boolean(${condition.getText(ast)});`);
     for (const deviceId of [undefined, 'own-device', sharedTaskHostPeer('m', 'desktop')]) {
       for (const viewerState of ['expanded', 'minimized']) {
-        expect(hidesComposer(isSharedTaskPeer, deviceId, viewerState, ...prompts.map(() => false))).toBe(false);
+        expect(hidesComposer(false, isSharedTaskPeer, deviceId, viewerState, ...prompts.map(() => false))).toBe(false);
         for (const active of prompts) {
-          expect(hidesComposer(isSharedTaskPeer, deviceId, viewerState, ...prompts.map((name) => name === active)),
+          expect(hidesComposer(true, isSharedTaskPeer, deviceId, viewerState, ...prompts.map((name) => name === active))).toBe(false);
+          expect(hidesComposer(false, isSharedTaskPeer, deviceId, viewerState, ...prompts.map((name) => name === active)),
             `${deviceId ?? 'local'}: ${active}/${viewerState}`).toBe(
               deviceId !== sharedTaskHostPeer('m', 'desktop') &&
               ((active !== 'pendingIssueConfirm' && active !== 'pendingGhostGrantConfirm') || deviceId === undefined) &&
@@ -104,7 +105,7 @@ describe('Cindy Make composer presentation', () => {
       });
 
     const scope: Record<string, unknown> = {
-      isSharedTaskPeer, remoteDeviceId: undefined,
+      isSharedTaskPeer, remoteDeviceId: undefined, decisionSending: false,
       pendingPlanReview: null, pendingPermission: null, pendingAskUser: null, askUserViewerState: 'expanded',
       pendingPluginSetup: null, pendingIssueConfirm: null,
       pendingRenameSessionsConfirm: null, pendingGhostGrantConfirm: null,

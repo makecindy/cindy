@@ -1,12 +1,14 @@
 import { EventEmitter, once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DWClient, type DWClientDownStream } from 'dingtalk-stream';
+import { DWClient, TOPIC_ROBOT, type DWClientDownStream } from 'dingtalk-stream';
 import { WSClient } from '@wecom/aibot-node-sdk';
 import { WebSocketServer } from 'ws';
 import { expect, it, vi } from 'vitest';
 import { createIM } from '../createIM.js';
 import { DingTalkIM } from '../dingtalk/index.js';
+import { FeishuIM } from '../feishu/index.js';
+import { loadFeishuSdk } from '../feishu/sdk.js';
 import { WecomIM } from '../wecom/index.js';
 import type { IMHost } from '../types.js';
 
@@ -56,7 +58,7 @@ class Stream extends ControlledConnection {
   handshake = Promise.withResolvers<void>();
   callback?: (msg: DWClientDownStream) => void;
   socketCallBackResponse = vi.fn();
-  registerCallbackListener(_topic: string, cb: (msg: DWClientDownStream) => void) { this.callback = cb; return this; }
+  registerCallbackListener(topic: string, cb: (msg: DWClientDownStream) => void) { if (topic === TOPIC_ROBOT) this.callback = cb; return this; }
   async connect() { this.entered.resolve(); await this.handshake.promise; this.connected = true; }
 }
 
@@ -347,4 +349,62 @@ it('does not retry a failed strict DingTalk startup in the background', async ()
     expect(create).toHaveBeenCalledTimes(1);
     await im.dispose(true);
   } finally { vi.useRealTimers(); }
+});
+
+async function feishuWithGuard() {
+  const { WSClient } = await loadFeishuSdk();
+  const controller = new AbortController();
+  const { host } = fixture();
+  const im = new FeishuIM(host, {
+    secretKeyPrefix: 'test-',
+    ipc: false,
+    requestGuard: { signal: controller.signal, assertCurrent: () => controller.signal.throwIfAborted() },
+  });
+  im.getStatus();
+  const state = [...im.scope.slots].find(([key]) => key.description === 'feishu.ws')![1] as { client: InstanceType<typeof WSClient> };
+  const client = new WSClient({ appId: 'cli_0000000000000000', appSecret: 'fixture' });
+  state.client = client;
+  return { im, client, controller };
+}
+
+it('preserves strict close rejection when requestGuard aborts during an in-flight Feishu reconnect', async () => {
+  const { im, client, controller } = await feishuWithGuard();
+  Reflect.get(client, 'wsConfig').setWSInstance({ readyState: 3, removeAllListeners: vi.fn(), terminate: vi.fn() });
+  Reflect.set(client, 'isConnecting', true);
+  controller.abort();
+  await expect(im.dispose(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  await expect(im.dispose(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+});
+
+it('preserves strict close rejection when requestGuard aborts with an unverifiable Feishu socket', async () => {
+  const { im, client, controller } = await feishuWithGuard();
+  Reflect.set(Reflect.get(client, 'wsConfig'), 'getWSInstance', undefined);
+  vi.spyOn(client, 'close').mockImplementation(() => {});
+  controller.abort();
+  await expect(im.dispose(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  await expect(im.dispose(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+});
+
+it('waits for CLOSED on strict dispose after requestGuard aborts a closing Feishu socket', async () => {
+  const { im, client, controller } = await feishuWithGuard();
+  const socket = { readyState: 2, removeAllListeners: vi.fn(), terminate: vi.fn() };
+  Reflect.get(client, 'wsConfig').setWSInstance(socket);
+  const close = vi.spyOn(client, 'close');
+  controller.abort();
+  let settled = false;
+  const disposing = im.dispose(true).then(() => { settled = true; });
+  await turn();
+  expect(settled).toBe(false);
+  socket.readyState = 3;
+  await disposing;
+  expect(settled).toBe(true);
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('does not block non-strict dispose when requestGuard aborts a closing Feishu socket', async () => {
+  const { im, client, controller } = await feishuWithGuard();
+  const socket = { readyState: 2, removeAllListeners: vi.fn(), terminate: vi.fn() };
+  Reflect.get(client, 'wsConfig').setWSInstance(socket);
+  controller.abort();
+  await expect(im.dispose(false)).resolves.toBeUndefined();
 });

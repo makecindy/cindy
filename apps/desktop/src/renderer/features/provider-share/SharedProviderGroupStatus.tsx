@@ -12,12 +12,18 @@ import {
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { watchScreenLock } from '@/hooks/screenLock';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import {
   canProbeModelCatalogTransport,
+  invalidateModelCatalogTransportProbe,
   invokeModelCatalog,
+  isModelCatalogAccessRevokedError,
   isModelCatalogNotConnectedError,
   isModelCatalogOfflineError,
   isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
+  MODEL_CATALOG_TARGET_ACCESS_REVOKED,
   MODEL_CATALOG_TARGET_OFFLINE,
   modelCatalogTransportDeviceId,
   modelCatalogTransportErrorMessage,
@@ -46,11 +52,29 @@ export function SharedProviderGroupStatus({
     let queuedReload = false;
     let queuedTransportRecovery = false;
     let needsTransportRecovery = false;
+    let requestRevision = 0;
+    let refreshOwed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const owner = getDataOwnerGeneration();
     const transportDeviceId = modelCatalogTransportDeviceId(deviceId);
     const primaryTransport = requiresPrimaryDeviceLink(deviceId);
     const current = () => !cancelled && isDataOwnerIdCurrent(owner);
+    const lock = watchScreenLock(() => {
+      if (refreshOwed) void reload();
+    });
+    const handleRevoked = () => {
+      requestRevision += 1;
+      refreshOwed = false;
+      needsTransportRecovery = true;
+      queuedReload = false;
+      queuedTransportRecovery = false;
+      clearTimeout(timer);
+      if (current()) {
+        setSnapshot((previous) => ({ ...previous, states: null }));
+        setFailed(true);
+        setLoading(false);
+      }
+    };
     const requestReload = (transportRecoveryOnly = false) => {
       if (!current() || !isVisible()) return;
       if (pending) {
@@ -63,15 +87,21 @@ export function SharedProviderGroupStatus({
     const reload = async () => {
       if (!current() || pending || !isVisible()) return;
       clearTimeout(timer);
+      refreshOwed = false;
       queuedReload = false;
       queuedTransportRecovery = false;
+      const rev = ++requestRevision;
       const generation = getDataOwnerGeneration();
-      const canApply = () => current() && isDataOwnerGenerationCurrent(generation);
+      const canApply = () => current() && isDataOwnerGenerationCurrent(generation) && rev === requestRevision;
       pending = true;
       setLoading(true);
       try {
         const dl = window.electronAPI?.deviceLink;
         if (!dl) throw new Error('device-link IPC not available');
+        if (isModelCatalogTargetRevoked(deviceId)) {
+          needsTransportRecovery = true;
+          throw new Error(MODEL_CATALOG_TARGET_ACCESS_REVOKED);
+        }
         if (isModelCatalogTargetDisconnected(deviceId)) {
           needsTransportRecovery = true;
           throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
@@ -96,7 +126,11 @@ export function SharedProviderGroupStatus({
           states: readProviderMetadataContinuity(raw)?.stale ? states?.map(() => 'unknown') ?? null : states });
         setFailed(false);
       } catch (error) {
-        if (isModelCatalogNotConnectedError(error) || isModelCatalogOfflineError(error)) {
+        if (
+          isModelCatalogNotConnectedError(error)
+          || isModelCatalogOfflineError(error)
+          || isModelCatalogAccessRevokedError(error)
+        ) {
           needsTransportRecovery = true;
         }
         if (!canApply()) return;
@@ -110,7 +144,10 @@ export function SharedProviderGroupStatus({
           } else {
             setLoading(false);
             if (!compact && isVisible() && (!primaryTransport || !needsTransportRecovery)) {
-              timer = setTimeout(() => void reload(), REFRESH_MS);
+              timer = setTimeout(() => {
+                if (lock.locked()) refreshOwed = true;
+                else void reload();
+              }, REFRESH_MS);
             }
           }
         }
@@ -124,22 +161,33 @@ export function SharedProviderGroupStatus({
     const offStatus = primaryTransport
       ? dl?.onStatusChanged?.(({ status, directDataDeviceIds }) => {
           if (status === 'online' || directDataDeviceIds?.includes(transportDeviceId)) {
-            if (needsTransportRecovery || pending) requestReload(true);
+            if (needsTransportRecovery || pending) {
+              invalidateModelCatalogTransportProbe(transportDeviceId);
+              requestReload(true);
+            }
           }
         })
       : undefined;
     const offReopened = primaryTransport
       ? dl?.onPeerLinkReopened?.((event) => {
-          if (event.deviceId === transportDeviceId && (needsTransportRecovery || pending)) {
-            requestReload(true);
+          if (event.deviceId === transportDeviceId) {
+            invalidateModelCatalogTransportProbe(event.deviceId);
+            if (needsTransportRecovery || pending) requestReload(true);
           }
         })
       : undefined;
     const offControl = primaryTransport
       ? dl?.onControlTargetChanged?.((event) => {
           if (event.deviceId === transportDeviceId && event.enabled && (needsTransportRecovery || pending)) {
+            invalidateModelCatalogTransportProbe(event.deviceId);
             requestReload(true);
           }
+        })
+      : undefined;
+    const offAccessRevoked = primaryTransport
+      ? dl?.onAccessRevoked?.((event) => {
+          if (event.deviceId !== transportDeviceId) return;
+          handleRevoked();
         })
       : undefined;
     let wasDisconnected = isModelCatalogTargetDisconnected(deviceId);
@@ -151,15 +199,31 @@ export function SharedProviderGroupStatus({
           if (!disconnected && (needsTransportRecovery || pending)) requestReload(true);
         })
       : undefined;
+    let wasRevoked = isModelCatalogTargetRevoked(deviceId);
+    const offRevoked = primaryTransport
+      ? revokedDevicesStore.subscribe(() => {
+          const revoked = isModelCatalogTargetRevoked(deviceId);
+          if (revoked === wasRevoked) return;
+          wasRevoked = revoked;
+          if (revoked) {
+            handleRevoked();
+            return;
+          }
+          if (needsTransportRecovery || pending) requestReload(true);
+        })
+      : undefined;
     void reload();
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      lock.stop();
       offStatus?.();
       offReopened?.();
       offControl?.();
+      offAccessRevoked?.();
       offDisconnected?.();
+      offRevoked?.();
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [deviceId, providerId, refresh, compact]);

@@ -7,7 +7,6 @@ import { useTranslation } from "react-i18next";
 import type { ModelOptionsSheetViewProps } from "./ModelOptionsSheetView";
 import { ComposerNativeRow } from "./ComposerNativeRow";
 import { useDraftModelMemoryVersion } from "./draftModelMemory";
-import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import {
   buildRowMetaLine,
   effortLabelFor,
@@ -15,11 +14,11 @@ import {
   rowEffortOf,
   rowFastOn,
 } from "./modelPickerRows";
+import { codexEffortDescription } from "./modelQuickConfig";
 export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   useDraftModelMemoryVersion();
-  useSessionModelMirrorVersion();
   const meta = buildRowMetaLine({
     provider: p.provider,
     model: {
@@ -109,6 +108,7 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
             <ComposerNativeRow
               key={id}
               title={effortLabelFor(p.model, id, p.capabilities)}
+              subtitle={codexEffortDescription(t, p.agentKind, p.model.efforts, id, { topTiersOnly: true }) ?? undefined}
               selected={id === effort}
               disabled={p.disabled}
               onPress={() => {

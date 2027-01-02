@@ -96,6 +96,22 @@ describe('enterprise BYOK sync', () => {
     ]);
   });
 
+  it('accepts guide-only echo without granting plugin authority and rejects copy changes at the same revision', async () => {
+    const h = setup();
+    const response = (hint: string) => ({ ...directory(), schemaVersion: 3, capabilities: ['byok_upstream_guide_copy'],
+      providers: [{ ...provider(), upstreamAccess: { state: 'requires_application', reason: 'not_listed' }, upstreamGuide: { hint } }],
+    });
+    h.fetch.mockResolvedValueOnce(response('Initial guide')).mockResolvedValueOnce(credentials());
+    await expect(h.sync.sync()).resolves.toBe(false);
+    expect(h.sync.getStatus().state).toBe('ready');
+    expect(h.active()[0]?.provider.upstreamGuide).toEqual({ hint: 'Initial guide' });
+    expect(h.replace.mock.lastCall?.slice(3)).toEqual([false, false, new Set(['byok-a'])]);
+    h.fetch.mockResolvedValueOnce(response('Unexpected change'));
+    await expect(h.sync.sync()).resolves.toBe(false);
+    expect(h.sync.getStatus().state).toBe('failed');
+    expect(h.active()[0]?.provider.upstreamGuide).toEqual({ hint: 'Initial guide' });
+  });
+
   it('keeps its existing error handling for other HTTP statuses', async () => {
     const h = setup();
     h.fetch.mockRejectedValueOnce(new ServerApiError('RATE_LIMITED', 429, 'busy'));
@@ -181,7 +197,7 @@ describe('enterprise BYOK sync', () => {
   });
 
   it('persists only the current directory revision during a refresh', async () => {
-    const cache = { load: vi.fn(() => null), save: vi.fn() };
+    const cache = { load: vi.fn(() => null), save: vi.fn(), clearGuideCopy: vi.fn() };
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(directory())

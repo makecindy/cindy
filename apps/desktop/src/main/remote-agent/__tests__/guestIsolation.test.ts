@@ -92,6 +92,15 @@ describe('neutralizeExternalImports', () => {
 });
 
 describe('sanitizeGuestOpenPayload', () => {
+  it('drops shared workspace context from a third-party model request', () => {
+    const input = payload([], []);
+    input.workspace.projectContext = 'untrusted';
+    input.workspace.piReadRanges = true;
+    const { workspace } = sanitizeGuestOpenPayload(input);
+    expect(workspace).not.toHaveProperty('projectContext');
+    expect(workspace).not.toHaveProperty('piReadRanges');
+  });
+
   it('filters project files to the instruction allowlist', () => {
     const out = sanitizeGuestOpenPayload(payload([
       { path: 'CLAUDE.md', data: b64('# hi') },
@@ -117,6 +126,23 @@ describe('sanitizeGuestOpenPayload', () => {
       { path: '.claude/agents/hooked.md', data: b64('---\nname: h\nhooks: {}\n---\n') },
     ]));
     expect(out.personal.files.map((file) => file.path)).toEqual(['.claude/commands/ok.md']);
+  });
+
+  it('keeps only markdown assets whose header opens as plain data', () => {
+    const files = [
+      { path: '.claude/skills/plain/SKILL.md', data: b64('---\nname: plain\n---\nText') },
+      { path: '.claude/skills/crlf/SKILL.md', data: b64('---\r\nname: crlf\r\n---\r\nText') },
+      { path: '.claude/commands/no-header.md', data: b64('Text') },
+      { path: '.claude/commands/rule.md', data: b64('-----\nText') },
+      { path: '.claude/skills/tagged/SKILL.md', data: b64('---js\n{ "name": "tagged" }\n---\nText') },
+      { path: '.claude/skills/bom/SKILL.md', data: b64(`${String.fromCharCode(0xfeff)}---js\n{ "name": "bom" }\n---\nText`) },
+      { path: '.claude/skills/logo/logo.png', data: b64('---js') },
+    ];
+    const kept = ['.claude/skills/plain/SKILL.md', '.claude/skills/crlf/SKILL.md', '.claude/commands/no-header.md', '.claude/commands/rule.md', '.claude/skills/logo/logo.png'];
+    const out = sanitizeGuestOpenPayload({ ...payload(files, files), personal: { files, managedFiles: files } });
+    expect(out.projectFiles.map((file) => file.path)).toEqual(kept);
+    expect(out.personal.files.map((file) => file.path)).toEqual(kept);
+    expect(out.personal.managedFiles?.map((file) => file.path)).toEqual(kept);
   });
 
   it('applies the same markdown rules to managed skill files as to personal files', () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
+import { useSettingsSearchParams } from './settingsSearchContext';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select } from '@/components/ui/select';
@@ -90,7 +90,7 @@ function buildSelectionForRealtimeModel(model: RealtimeVoiceModel): RealtimeVoic
 
 export function VoiceConversationGlobalSettingsCard() {
   const { t } = useTranslation();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, replaceSearchParams] = useSettingsSearchParams();
   const secondaryPanelId = useId();
   const api = window.electronAPI.voiceConversation;
   const callOpen = useVoiceCallSummary().open;
@@ -138,8 +138,8 @@ export function VoiceConversationGlobalSettingsCard() {
   const openProvidersTab = useCallback(() => {
     const next = new URLSearchParams(searchParams);
     next.set('tab', 'providers');
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    replaceSearchParams(next);
+  }, [searchParams, replaceSearchParams]);
 
   const loadAll = useCallback(
     async (refreshCatalog = false) => {
@@ -618,10 +618,15 @@ export function VoiceConversationGlobalSettingsCard() {
   const selectCustomRealtimeModel = useCallback(
     (model: RealtimeVoiceModel) => {
       const next = buildSelectionForRealtimeModel(model);
-      if (model.protocol && (model.providerId === 'xd' || next.voice)) handleRealtimeSave(next);
-      else setRtDraft(next);
+      if (model.protocol && (model.providerId === 'xd' || next.voice)) {
+        handleRealtimeSave(next);
+      } else {
+        void preview.stop();
+        setError(false);
+        setRtDraft(next);
+      }
     },
-    [handleRealtimeSave],
+    [handleRealtimeSave, preview],
   );
 
   const renderRealtimeConfig = () => (
@@ -786,7 +791,7 @@ export function VoiceConversationGlobalSettingsCard() {
                 onValueChange={(protocol) => {
                   const nextProtocol = protocol as RealtimeVoiceSelection['protocol'];
                   const { speed: _dropped, ...rest } = activeRealtimeSelection;
-                  handleRealtimeSave({
+                  const next: RealtimeVoiceSelection = {
                     ...rest,
                     protocol: nextProtocol,
                     ...(realtimeSpeedRange(nextProtocol) && activeRealtimeSelection.speed !== undefined
@@ -794,7 +799,14 @@ export function VoiceConversationGlobalSettingsCard() {
                       : {}),
                     voice:
                       realtimeSystemVoices(nextProtocol, activeRealtimeSelection.modelId)[0]?.id ?? '',
-                  });
+                  };
+                  if (next.voice || next.providerId === 'xd') {
+                    handleRealtimeSave(next);
+                  } else {
+                    void preview.stop();
+                    setError(false);
+                    setRtDraft(next);
+                  }
                 }}
               />
             </div>

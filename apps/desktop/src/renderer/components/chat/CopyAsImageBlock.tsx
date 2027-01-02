@@ -15,13 +15,32 @@ interface CopyAsImageBlockProps {
   extractPlainText?: (node: HTMLElement) => string | undefined;
 }
 
+function originalCellText(cell: HTMLElement): string {
+  const original = cell.getAttribute('data-cindy-original-cell');
+  if (original !== null) return original;
+  if (!cell.querySelector('[data-cindy-message-addition], .katex')) return cell.innerText ?? cell.textContent ?? '';
+  const copy = cell.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll('[data-cindy-message-addition]').forEach(node => node.remove());
+  copy.querySelectorAll('.katex').forEach((node) => {
+    const tex = node.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
+    if (tex) node.replaceWith(tex);
+    else node.querySelectorAll('.katex-mathml').forEach(mathml => mathml.remove());
+  });
+  copy.querySelectorAll('br').forEach(node => node.replaceWith('\n'));
+  copy.querySelectorAll('p, div, li, blockquote, pre, h1, h2, h3, h4, h5, h6').forEach((node) => {
+    node.before('\n');
+    node.after('\n');
+  });
+  return copy.textContent ?? '';
+}
+
 export function tableToTsv(node: HTMLElement): string | undefined {
   const rows = Array.from(node.querySelectorAll('tr'));
   if (rows.length === 0) return undefined;
   return rows
     .map((row) =>
       Array.from(row.querySelectorAll('th, td'))
-        .map((cell) => (cell as HTMLElement).innerText.replace(/\s*\n\s*/g, ' ').trim())
+        .map((cell) => originalCellText(cell as HTMLElement).replace(/\s*[\t\n]\s*/g, ' ').trim())
         .join('\t'),
     )
     .join('\n');

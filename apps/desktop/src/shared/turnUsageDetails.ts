@@ -14,6 +14,7 @@ const tokenFields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCre
 export interface TurnUsageDetails extends UsageBillingSource {
   actualAmounts?: RegionalMoney[];
   userTurnAmounts?: RegionalMoney[];
+  userTurnConversationAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   videoSettlements?: VideoSettlementDisplay[];
   estimatedAmounts?: RegionalMoney[];
@@ -25,6 +26,7 @@ export interface TurnUsageDetails extends UsageBillingSource {
   durationMs?: number;
   turnDurationMs?: number;
   cacheHitRate: number | null;
+  cacheUsageUnavailable?: true;
   steps?: number;
   stepContextTokens?: number;
   maxRequestInputTokens?: number;
@@ -40,12 +42,14 @@ export interface TurnUsageDetails extends UsageBillingSource {
 export interface BuildTurnUsageDetailsInput extends UsageBillingSource {
   actualAmounts?: RegionalMoney[];
   userTurnAmounts?: RegionalMoney[];
+  userTurnConversationAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   videoSettlements?: VideoSettlementDisplay[];
   estimatedAmounts?: RegionalMoney[];
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
+  cacheUsageUnavailable?: true;
   cacheCreateTokens?: number;
   steps?: number;
   stepContextTokens?: number;
@@ -63,6 +67,7 @@ export interface BuildTurnUsageDetailsInput extends UsageBillingSource {
     | null
     | undefined
   >;
+  costUsdIsEstimate?: boolean;
   durationMs?: number;
   turnDurationMs?: number;
   firstUserRound?: boolean;
@@ -93,6 +98,7 @@ function uniqueModels(models: BuildTurnUsageDetailsInput['models']): string[] | 
 
 function sanitizePerModelCost(
   list: BuildTurnUsageDetailsInput['perModelCost'],
+  costUsdIsEstimate?: boolean,
 ): TurnUsageDetails['perModelCost'] {
   if (!list || !Array.isArray(list)) return undefined;
   const rows: NonNullable<TurnUsageDetails['perModelCost']> = [];
@@ -102,7 +108,7 @@ function sanitizePerModelCost(
     const structured = normalizeRegionalMoney(item.money);
     const legacy =
       typeof item.costUsd === 'number' && Number.isFinite(item.costUsd) && item.costUsd > 0
-        ? legacyUsdMoney(item.costUsd)
+        ? legacyUsdMoney(item.costUsd, costUsdIsEstimate)
         : undefined;
     const money = structured ?? legacy;
     if (!model || !money || money.amount <= 0) continue;
@@ -138,7 +144,7 @@ export function aggregateTurnUsageDetails(
 ): TurnUsageDetails | null {
   const details = detailsList.filter(
     (item): item is TurnUsageDetails =>
-      Boolean(item && (item.totalTokens > 0 || item.turnDurationMs !== undefined || item.additionalCosts?.length || item.userTurnAmounts?.length || item.actualAmounts?.length || item.perModelCost?.length || item.videoSettlements?.length)),
+      Boolean(item && (item.totalTokens > 0 || item.turnDurationMs !== undefined || item.additionalCosts?.length || item.userTurnAmounts?.length || item.userTurnConversationAmounts?.length || item.actualAmounts?.length || item.perModelCost?.length || item.videoSettlements?.length)),
   );
   if (details.length === 0) return null;
 
@@ -181,12 +187,13 @@ export function aggregateTurnUsageDetails(
   const maxRequestInputTokens =
     inputBearingDetails.length > 0 &&
     inputBearingDetails.every((item) => typeof item.maxRequestInputTokens === 'number' && item.maxRequestInputTokens > 0)
-      ? Math.max(...inputBearingDetails.map((item) => item.maxRequestInputTokens!))
+      ? inputBearingDetails.reduce((max, item) => Math.max(max, item.maxRequestInputTokens!), 0)
       : undefined;
 
   return buildTurnUsageDetails({
     inputTokens: details.reduce((sum, item) => sum + item.inputTokens, 0),
     outputTokens: details.reduce((sum, item) => sum + item.outputTokens, 0),
+    cacheUsageUnavailable: details.some(item => item.cacheUsageUnavailable) ? true : undefined,
     cacheReadTokens: details.reduce((sum, item) => sum + item.cacheReadTokens, 0),
     cacheCreateTokens: details.reduce((sum, item) => sum + item.cacheCreateTokens, 0),
     durationMs,
@@ -200,6 +207,7 @@ export function aggregateTurnUsageDetails(
     hasUnpricedUsage: details.some(item => item.hasUnpricedUsage),
     perModelCost: perModel,
     userTurnAmounts: details.at(-1)?.userTurnAmounts,
+    userTurnConversationAmounts: details.at(-1)?.userTurnConversationAmounts,
     additionalCosts: [...details].reverse().find(detail => detail.additionalCosts)?.additionalCosts,
     videoSettlements: [...details].reverse().find(detail => detail.videoSettlements)?.videoSettlements,
     firstUserRound: details.some((detail) => detail.firstUserRound === true),
@@ -224,6 +232,7 @@ export function mergeTurnUsageDetailsForMessage(
   return {
     ...base,
     ...(incoming.userTurnAmounts && { userTurnAmounts: incoming.userTurnAmounts }),
+    ...(incoming.userTurnConversationAmounts && { userTurnConversationAmounts: incoming.userTurnConversationAmounts }),
     ...((incoming.videoSettlements ?? existing.videoSettlements) && { videoSettlements: incoming.videoSettlements ?? existing.videoSettlements }),
     ...(turnDurationMs > 0 ? { turnDurationMs } : {}),
   };
@@ -244,15 +253,17 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
     .filter((value): value is RegionalMoney => value?.kind === 'actual-cost' && value.amount > 0);
   const userTurnAmounts = input.userTurnAmounts?.map(normalizeRegionalMoney)
     .filter((value): value is RegionalMoney => !!value && value.amount > 0);
+  const userTurnConversationAmounts = input.userTurnConversationAmounts?.map(normalizeRegionalMoney)
+    .filter((value): value is RegionalMoney => !!value && value.amount > 0);
   const estimatedAmounts = input.estimatedAmounts?.map(normalizeRegionalMoney)
     .filter((value): value is RegionalMoney => value?.kind === 'value-estimate' && value.amount > 0);
-  const perModelCost = sanitizePerModelCost(input.perModelCost);
+  const perModelCost = sanitizePerModelCost(input.perModelCost, input.costUsdIsEstimate);
   const videoSettlements = normalizeVideoSettlementDisplays(input.videoSettlements);
   const additionalCosts = input.additionalCosts?.map(normalizeRegionalMoney).filter((money): money is RegionalMoney => !!money);
-  if (totalTokens <= 0 && turnDurationMs === undefined && !additionalCosts?.length && !estimatedAmounts?.length && !actualAmounts?.length && !userTurnAmounts?.length && !perModelCost?.length && !videoSettlements?.length) return null;
+  if (totalTokens <= 0 && !input.cacheUsageUnavailable && turnDurationMs === undefined && !additionalCosts?.length && !estimatedAmounts?.length && !actualAmounts?.length && !userTurnAmounts?.length && !userTurnConversationAmounts?.length && !perModelCost?.length && !videoSettlements?.length) return null;
 
   const cacheDenominator = inputTokens + cacheReadTokens + cacheCreateTokens;
-  const cacheHitRate = cacheDenominator > 0 ? cacheReadTokens / cacheDenominator : null;
+  const cacheHitRate = !input.cacheUsageUnavailable && cacheDenominator > 0 ? cacheReadTokens / cacheDenominator : null;
   const model = sanitizeModel(input.model);
   const models = uniqueModels(input.models);
   const perModelTokens = normalizeModelTokenRows(input.perModelTokens, { inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens });
@@ -264,6 +275,7 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
     ...(videoSettlements ? { videoSettlements } : {}),
     ...(actualAmounts?.length && { actualAmounts }),
     ...(userTurnAmounts?.length && { userTurnAmounts }),
+    ...(userTurnConversationAmounts?.length && { userTurnConversationAmounts }),
     ...(estimatedAmounts?.length ? { estimatedAmounts } : {}),
     inputTokens,
     outputTokens,
@@ -271,6 +283,7 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
     cacheCreateTokens,
     totalTokens,
     cacheHitRate,
+    ...(input.cacheUsageUnavailable ? { cacheUsageUnavailable: true } : {}),
     ...(steps > 0 && stepContextTokens > 0 ? { steps, stepContextTokens } : {}),
     ...(maxRequestInputTokens > 0 ? { maxRequestInputTokens } : {}),
     ...(durationMs ? { durationMs } : {}),
@@ -285,19 +298,22 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
   };
 }
 
-export function normalizeTurnUsageDetails(value: unknown): TurnUsageDetails | undefined {
+export function normalizeTurnUsageDetails(value: unknown, costUsdIsEstimate = false): TurnUsageDetails | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   return (
     buildTurnUsageDetails({
       ...normalizeUsageBillingSource(raw),
+      costUsdIsEstimate,
       actualAmounts: Array.isArray(raw.actualAmounts) ? raw.actualAmounts : undefined,
       userTurnAmounts: Array.isArray(raw.userTurnAmounts) ? raw.userTurnAmounts : undefined,
+      userTurnConversationAmounts: Array.isArray(raw.userTurnConversationAmounts) ? raw.userTurnConversationAmounts : undefined,
       estimatedAmounts: Array.isArray(raw.estimatedAmounts) ? raw.estimatedAmounts : undefined,
       videoSettlements: normalizeVideoSettlementDisplays(raw.videoSettlements),
       additionalCosts: Array.isArray(raw.additionalCosts) ? raw.additionalCosts as RegionalMoney[] : undefined,
       inputTokens: typeof raw.inputTokens === 'number' ? raw.inputTokens : undefined,
       outputTokens: typeof raw.outputTokens === 'number' ? raw.outputTokens : undefined,
+      cacheUsageUnavailable: raw.cacheUsageUnavailable === true ? true : undefined,
       cacheReadTokens: typeof raw.cacheReadTokens === 'number' ? raw.cacheReadTokens : undefined,
       cacheCreateTokens:
         typeof raw.cacheCreateTokens === 'number' ? raw.cacheCreateTokens : undefined,

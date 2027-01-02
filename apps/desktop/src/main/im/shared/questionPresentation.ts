@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { IMMessageEvent, ImOutputDriver, TextChannelIM } from '@cindy/im';
+import type { FeishuIM, IMMessageEvent, ImOutputDriver, TextChannelIM } from '@cindy/im';
 import type { QuestionControls } from '../../maker-ipc/interactionRouter';
 import { createQuestionCard, type QuestionRequest } from './questionCard';
 import { imText } from './imText';
@@ -10,10 +10,18 @@ type Reply = Pick<IMMessageEvent, 'senderId' | 'text'> & Partial<IMMessageEvent>
 export function imQuestionRespondent(event: Pick<Reply, 'speaker' | 'senderId'>) {
   return event.speaker?.id ?? event.senderId;
 }
+export function imQuestionRespondentIsOwner(event: Pick<Reply, 'speaker' | 'senderId' | 'verifiedOwnerRespondentId'>,
+  authority?: 'owner' | 'guest' | 'unknown'): boolean | undefined {
+  if (event.speaker?.isOwner === false || authority === 'guest') return false;
+  if (event.speaker?.isOwner === true || authority === 'owner'
+    || (event.verifiedOwnerRespondentId && event.verifiedOwnerRespondentId === imQuestionRespondent(event))) return true;
+  return undefined;
+}
 type Pending = { code: string; lane: string; respondent: string; scope?: string;
-  messages: Set<string>; current(): boolean; answer(text: string): Promise<boolean> };
+  messages: Set<string>; current(): boolean; answer(text: string, isOwner?: boolean): Promise<boolean> };
 const pending = new WeakMap<TextChannelIM, Set<Pending>>();
-export function findImQuestionReply(im: TextChannelIM, event: Reply): (() => Promise<boolean>) | undefined {
+export function findImQuestionReply(im: TextChannelIM, event: Reply,
+  authority?: () => 'owner' | 'guest' | 'unknown' | undefined): (() => Promise<boolean>) | undefined {
   if (/^\s*[!/]/.test(event.text)) return;
   for (const entry of pending.get(im) ?? []) {
     const coded = event.text.trim().match(/^\[?(Q[0-9a-f]{8})\]?\s+([\s\S]+)$/i);
@@ -23,7 +31,7 @@ export function findImQuestionReply(im: TextChannelIM, event: Reply): (() => Pro
       || (entry.scope !== undefined && event.scopeKey !== entry.scope) || !entry.current()) {
       return async () => false;
     }
-    return () => entry.answer(coded ? coded[2] : event.text);
+    return () => entry.answer(coded ? coded[2] : event.text, imQuestionRespondentIsOwner(event, authority?.()));
   }
 }
 
@@ -35,9 +43,21 @@ export async function presentImQuestion(args: {
   const { output, request, controls } = args;
   const im = output.im;
   const initialStatus = im.getStatus?.();
+  const getAccountKey = (im as typeof im & Partial<Pick<FeishuIM, 'getQuestionAccountKey'>>)
+    .getQuestionAccountKey?.bind(im);
+  const accountKey = getAccountKey?.();
+  if (getAccountKey && accountKey === undefined) throw new Error('question account unavailable');
   let revoked = false;
-  const current = () => !revoked && args.current() && (initialStatus?.kind !== 'connected'
-    || im.getStatus?.().kind === 'connected' && (im.getStatus() as { appId?: string }).appId === initialStatus.appId);
+  let paused = false;
+  let settled = false;
+  const canPublish = () => {
+    if (revoked || paused || !args.current()) return false;
+    if (getAccountKey) return getAccountKey() === accountKey;
+    const status = im.getStatus?.();
+    return initialStatus?.kind !== 'connected' || (status?.kind === 'connected' && status.appId === initialStatus.appId);
+  };
+  const accountConnected = () => !getAccountKey || im.getStatus?.().kind === 'connected';
+  const current = () => !settled && canPublish() && accountConnected();
   const code = `Q${randomBytes(4).toString('hex')}`;
   const entries = pending.get(im) ?? new Set<Pending>();
   pending.set(im, entries);
@@ -45,7 +65,7 @@ export async function presentImQuestion(args: {
   let attempted = false;
   const messages = new Set<string>();
   const card = createQuestionCard(request, controls, async (spec, closed) => {
-    if (!current()) throw new Error('stale question session');
+    if (!canPublish() || (messageId && !accountConnected())) throw new Error('stale question session');
     if (output.kind === 'rich-card') {
       if (messageId) await output.im.updateInteractiveCard(messageId, spec, {
         questionRespondentId: args.respondent, questionClosed: closed,
@@ -64,21 +84,29 @@ export async function presentImQuestion(args: {
     }
   }, imText(output.kind === 'rich-card' ? 'imBot.text.questions.replyHint' : 'imBot.text.questions.textHint', { code }));
   const entry: Pending = { code, lane: args.lane, respondent: args.respondent, scope: args.scope,
-    messages, current, answer: text => card.replyText(text) };
+    messages, current, answer: (text, isOwner) => getAccountKey && !current()
+      ? Promise.resolve(false) : card.replyText(text, isOwner) };
   entries.add(entry);
   const unsubscribe = output.kind === 'rich-card' ? output.im.onCardAction(event => {
     if (event.messageId !== messageId || event.senderId !== args.lane || !current()) return;
     if ((event.actorId ?? event.senderId) !== args.respondent) return;
     void (event.buttonId === 'question:reply' && typeof event.payload?.answerText === 'string'
-      ? card.replyText(event.payload.answerText) : card.click(event.buttonId)).catch(args.warn);
+      ? card.replyText(event.payload.answerText, event.actorIsOwner)
+      : card.click(event.buttonId, event.actorIsOwner)).catch(args.warn);
   }) : () => {};
   const unsubscribeStatus = im.onStatusChange?.(status => {
-    if (['idle', 'offline', 'conflict', 'error'].includes(status.kind)
-      || (status.kind === 'connected' && initialStatus?.kind === 'connected' && status.appId !== initialStatus.appId)) {
+    if (status.kind === 'connecting') return;
+    if (getAccountKey && status.kind !== 'connected' && 'resumeKey' in status && status.resumeKey !== undefined) {
+      paused = true;
+    } else if (status.kind !== 'connected'
+      || (getAccountKey ? getAccountKey() !== accountKey
+        : initialStatus?.kind === 'connected' && status.appId !== initialStatus.appId)) {
       revoked = true; entries.delete(entry); unsubscribe();
+    } else {
+      paused = false;
     }
   });
-  const cleanup = () => { entries.delete(entry); unsubscribe(); unsubscribeStatus?.(); };
+  const cleanup = () => { settled = true; entries.delete(entry); unsubscribe(); unsubscribeStatus?.(); };
   void controls.settled.then(cleanup, cleanup);
   try { await card.ready; } catch (error) { cleanup(); throw error; }
 }

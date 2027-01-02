@@ -4,6 +4,7 @@ import {
   readHomeNavigationPreferences, saveHomeNavigationPreferences,
   type HomeNavigationPreferences, type HomeTeammatesViewMode, type LastTeammateIdentity,
 } from './homeViewPreferenceStore';
+import type { HomeFooterHintPreferences } from './homeFooterHints';
 import { startBoundedStartupRead } from './mobileHomeStartup';
 
 export function homeNavigationOwner(user: MobileUser | null): string {
@@ -11,21 +12,27 @@ export function homeNavigationOwner(user: MobileUser | null): string {
 }
 interface Snapshot {
   hydrated: boolean;
+  footerHintsReady: boolean;
   lastTeammate: LastTeammateIdentity | null;
   teammatesCollapsed: boolean;
   teammatesViewMode: HomeTeammatesViewMode;
   showCollapsedTeammateAvatars: boolean;
   inboxShowCollapsedTeammateAvatars: boolean;
+  taskSuggestionFooterDismissed: boolean;
+  inboxClearedHintHidden: boolean;
 }
 const initial: Snapshot = {
   hydrated: false,
+  footerHintsReady: false,
   lastTeammate: null,
   teammatesCollapsed: false,
   teammatesViewMode: 'list',
   showCollapsedTeammateAvatars: true,
   inboxShowCollapsedTeammateAvatars: true,
+  taskSuggestionFooterDismissed: false,
+  inboxClearedHintHidden: false,
 };
-type NavigationPatch = Partial<Omit<Snapshot, 'hydrated'>>;
+type NavigationPatch = Partial<Omit<Snapshot, 'hydrated' | 'footerHintsReady'>>;
 interface Entry { snapshot: Snapshot; edits: NavigationPatch; loading?: Promise<void> }
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
@@ -42,14 +49,15 @@ function publish(entry: Entry, patch: Partial<Snapshot>) {
 function hydrate(owner: string, entry: Entry): Promise<void> {
   if (entry.snapshot.hydrated) return Promise.resolve();
   if (entry.loading) return entry.loading;
-  const restore = (stored: HomeNavigationPreferences) => publish(entry, {
-    ...initial, ...stored, ...entry.edits, hydrated: true,
+  const restore = (stored: HomeNavigationPreferences, footerHintsReady = true) => publish(entry, {
+    ...initial, ...stored, ...entry.edits, hydrated: true, footerHintsReady,
   });
   const read = startBoundedStartupRead<HomeNavigationPreferences>(readHomeNavigationPreferences(owner), {});
   entry.loading = read.initial.then(({ value: stored, timedOut }) => {
-    restore(stored);
+    restore(stored, !timedOut);
     if (timedOut) void read.completion.then(result => {
       if (result.ok) restore(result.value);
+      else publish(entry, { footerHintsReady: true });
     });
   });
   return entry.loading;
@@ -77,6 +85,7 @@ export function useHomeMode(mode: 'tasks' | 'inbox' = 'tasks') {
   const selectTeammate = useCallback((identity: LastTeammateIdentity) => update({ lastTeammate: identity }), [update]);
   const setTeammatesCollapsed = useCallback((teammatesCollapsed: boolean) => update({ teammatesCollapsed }), [update]);
   const setTeammatesViewMode = useCallback((teammatesViewMode: HomeTeammatesViewMode) => update({ teammatesViewMode }), [update]);
+  const setFooterHints = useCallback((patch: HomeFooterHintPreferences) => update(patch), [update]);
   const avatarKey = mode === 'inbox' ? 'inboxShowCollapsedTeammateAvatars' : 'showCollapsedTeammateAvatars';
   const setShowCollapsedTeammateAvatars = useCallback((enabled: boolean) => update({ [avatarKey]: enabled }), [avatarKey, update]);
   return {
@@ -87,6 +96,7 @@ export function useHomeMode(mode: 'tasks' | 'inbox' = 'tasks') {
     setTeammatesCollapsed,
     setTeammatesViewMode,
     setShowCollapsedTeammateAvatars,
+    setFooterHints,
   };
 }
 

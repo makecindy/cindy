@@ -238,7 +238,18 @@ it('restores a saved custom model group on draft recovery and validates cold-sta
     effort: 'high',
   });
 
-  f.apply({ ...coldStartDraft, modelGroup: { id: 'src:merged:opus', name: 'Expanded' } }, [], undefined, 'mbp-16');
+  f.apply({
+    ...routedThenFailed,
+    modelGroup: { id: 'src:merged:opus', name: 'Expanded' },
+  }, [], undefined, 'mbp-16');
   expect(f.state.draft).not.toHaveProperty('modelGroup');
   expect(f.setModelGroupChoice).toHaveBeenLastCalledWith(null);
+  expect(f.setAttachedSourceRouteChoice).toHaveBeenLastCalledWith({
+    controlledDeviceId: 'mbp-16',
+    id: 'src:merged:opus',
+  });
+  expect(f.setPluginEngineChoice).toHaveBeenLastCalledWith(expect.objectContaining({
+    controlledDeviceId: 'mbp-16',
+    selection: expect.objectContaining({ modelId: 'gemini-3-pro' }),
+  }));
 });

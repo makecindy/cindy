@@ -24,10 +24,12 @@ export default {
     'lead-dialogue': { about: 'Use shared project, model and computer controls in a multi-computer team' },
     'lead-dialogue-local': { about: 'Use shared project and model controls without a redundant computer field on one computer' },
     narrow: { about: 'The template sidebar becomes a dropdown', viewport: { width: 940, height: 760 } },
+    'member-model-field': { about: 'Open the model list from the right-hand member editor' },
     selected: { about: 'Only the selected member editor mounts and exposes its settings directly' },
     'v5-add': { about: 'Entering Team opens the local computer add popover and restores focus on close' },
     'v5-canvas': { about: 'V5 canvas with a single team connector, both device protocols, and the member settings editor' },
     'add-member': { about: 'Add a Worker, a custom role, or a Buddy from the same picker' },
+    'route-effort': { about: 'Show the selected route effort in the draft and the effective effort on an existing Worker' },
     'role-reselect': { about: 'Re-selecting the current role preserves manual settings' },
     'buddy-model': { about: 'A Buddy starts with its own model and accepts an explicit override' },
     'favorites-storage-unavailable': { about: 'A host storage failure does not look like an empty saved-team list' },
@@ -88,7 +90,7 @@ export default {
       return page.evaluate(() => window.orcaTeamView.submitted());
     };
     const assertLocalColumns = async (columnSizes) => {
-      const cards = await localGrid.locator('[data-existing-team-member], button[aria-pressed]')
+      const cards = await localGrid.locator('[data-existing-team-member], button[data-team-action][aria-pressed]')
         .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
       const [gridBox, addBox] = await Promise.all([localGrid.boundingBox(), add.boundingBox()]);
       assert.equal(cards.length, columnSizes.reduce((sum, count) => sum + count, 0));
@@ -193,7 +195,8 @@ export default {
       if (ui.case === 'single-append') {
         assert.equal(await localGrid.locator(':scope > [data-existing-team-member]').count(), 2);
         assert.equal(await localGrid.locator(':scope > :nth-child(-n+2)[data-existing-team-member]').count(), 2);
-        assert.equal(await localGrid.locator('button[aria-pressed]').count(), 2);
+        assert.equal(await localGrid.locator('button[data-team-action][aria-pressed]').count(), 2);
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 2 }), exact: true }).count(), 1);
         await assertLocalColumns([3, 1]);
         assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.saveNew'), exact: true }).count(), 0);
         assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.save'), exact: true }).count(), 0);
@@ -628,6 +631,39 @@ export default {
       return;
     }
 
+    if (ui.case === 'member-model-field') {
+      await selectMember('reviewer');
+      await modelTrigger.waitFor();
+      if (ui.role !== 'before') {
+        const modelLabel = await ui.t('orca.rolePill.modelLabel');
+        await modelTrigger.locator('..').getByText(modelLabel, { exact: true }).waitFor();
+        assert.equal(await modelTrigger.getAttribute('data-model-field'), '');
+        assert.equal(await modelTrigger.locator('[data-composer-engine-mark="codex"]').count(), 1);
+        const permissionTrigger = settings.getByTestId('worker-permission-mode').locator('button[aria-haspopup]');
+        const shape = (node) => {
+          const style = getComputedStyle(node);
+          return [style.borderRadius, style.borderWidth, style.height, style.width];
+        };
+        assert.deepEqual(await modelTrigger.evaluate(shape), await permissionTrigger.evaluate(shape));
+        await project.waitFor();
+        const layout = button => {
+          const [mark, label] = button.children;
+          const icon = mark.querySelector('svg') ?? mark;
+          const left = button.getBoundingClientRect().left;
+          return [icon.getBoundingClientRect().left - left, mark.getBoundingClientRect().width,
+            label.getBoundingClientRect().left - left].map(Math.round);
+        };
+        const modelLayout = await modelTrigger.evaluate(layout);
+        assert.deepEqual(await permissionTrigger.evaluate(layout), modelLayout);
+        assert.deepEqual(await project.evaluate(layout), modelLayout);
+      }
+      await ui.capture('model-field', { locator: settings });
+      await modelTrigger.click();
+      const models = page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') });
+      await models.getByRole('option').first().waitFor();
+      return;
+    }
+
     if (ui.case === 'selected') {
       await selectMember('tester');
       await task.waitFor();
@@ -707,6 +743,16 @@ export default {
       assert.equal(members[2].values.selectedRole, 'Build engineer');
       assert.equal(members[3].values.selectedBotKey, 'local:planner');
       await ui.capture('new-role-and-buddy');
+      return;
+    }
+
+    if (ui.case === 'route-effort') {
+      const low = await ui.t('effortLevels.low');
+      const high = await ui.t('effortLevels.high');
+      await local.getByRole('button', { name: await role('reviewer'), exact: true })
+        .getByText(new RegExp(low + '$')).waitFor();
+      await local.locator('[data-existing-team-member]').getByText(new RegExp(high + '$')).waitFor();
+      await ui.capture('route-effort');
       return;
     }
 

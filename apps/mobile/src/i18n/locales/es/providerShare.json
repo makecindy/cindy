@@ -8,9 +8,19 @@
   },
   "link": {
     "title": "Uso compartido de proveedores",
-    "heading": "Abre este enlace en una computadora",
-    "body": "El uso compartido de proveedores solo se puede solicitar y utilizar en {{appName}} en una computadora. Envía el enlace a tu computadora y ábrelo allí, o pégalo en Configuración → Proveedores → Proveedores compartidos conmigo.",
-    "note": "Los enlaces para compartir caducan 5 minutos después de su creación y funcionan solo una vez.",
+    "heading": "{{owner}} te invita a usar {{provider}}",
+    "body": "Se aceptará en {{device}}. Las conversaciones y los archivos leídos pasarán por el equipo de quien comparte el proveedor. El uso se cargará a su cuenta.",
+    "accept": "Aceptar invitación",
+    "choose": "Elige un equipo para aceptar la invitación",
+    "login": "Inicia sesión y vuelve a abrir el enlace.",
+    "offline": "Mantén en línea un equipo de tu cuenta con control remoto habilitado e inténtalo de nuevo.",
+    "update": "Actualiza Cindy en el equipo receptor o copia el enlace y ábrelo allí.",
+    "invalid": "El enlace no es válido o ha caducado. Solicita uno nuevo.",
+    "self": "Es tu propio proveedor. Ya tienes acceso.",
+    "approved": "Invitación aceptada. Elige el proveedor en la lista de modelos de {{device}}.",
+    "pending": "Esperando aprobación. El código de vinculación es {{code}}.",
+    "uncertain": "No se pudo confirmar la aceptación. Revisa primero la lista de modelos del equipo.",
+    "note": "Los enlaces caducan 24 horas después de crearse y solo funcionan una vez.",
     "copy": "Copiar enlace compartido",
     "copied": "Enlace para compartir copiado",
     "copyFailed": "No se pudo copiar el enlace para compartir. Inténtalo de nuevo en un momento."
@@ -31,11 +41,14 @@
       "pendingCount_other": "{{count}} solicitudes de uso compartido en espera",
       "shareOther": "Compartir otro proveedor",
       "emptyTitle": "No hay computadoras para administrar",
-      "emptyCopy": "Mantén Cindy en línea en una computadora que permita el control remoto y aquí podrás consultar la cuota, crear enlaces para compartir y atender solicitudes.",
+      "emptyCopy": "Mantén Cindy en línea en un ordenador que permita control remoto para consultar cuotas, crear enlaces y gestionar miembros aquí.",
       "unreachable": "Sin conexión o sin control remoto permitido: {{devices}}. Aparecerán aquí cuando se pueda conectar con ellas.",
       "needsUpdate": "Actualiza Cindy en {{devices}} para administrar el uso compartido desde tu teléfono.",
       "failed": "No se pudieron cargar los detalles para compartir de {{devices}}. Desliza hacia abajo para volver a intentarlo.",
-      "note": "Los recursos compartidos se guardan en la computadora del proveedor, que debe estar en línea mientras los administras."
+      "note": "Los recursos compartidos se guardan en la computadora del proveedor, que debe estar en línea mientras los administras.",
+      "unusedLinksCount_one": "{{count}} enlace sin usar",
+      "unusedLinksCount_many": "{{count}} enlaces sin usar",
+      "unusedLinksCount_other": "{{count}} enlaces sin usar"
     },
     "pick": {
       "title": "Elige un proveedor para compartir",
@@ -56,11 +69,17 @@
       "expired": "Caducado",
       "waiting": "Esperando su solicitud…",
       "checking": "Comprobando este proveedor…",
-      "footer": "El enlace funciona una sola vez y caduca 5 minutos después de crearlo. Tras enviarlo, quédate en esta página: cuando llegue la solicitud, compara el código de emparejamiento de arriba antes de aprobar.",
+      "footer": "El enlace funciona una sola vez y caduca a las 24 horas. Después de enviarlo puedes salir de esta página: podrán abrirlo para unirse directamente.",
       "gateInvocation": "“Permitir uso remoto” está desactivado para este proveedor, por lo que los recursos compartidos existentes se pausan y no se pueden crear nuevos enlaces.",
       "gateMissing": "No se encuentra este proveedor en esa computadora. Es posible que se haya eliminado.",
       "failed": "No se pudo crear el enlace para compartir. Inténtalo de nuevo en un momento.",
-      "needsUpdate": "Para crear enlaces desde tu teléfono, hay que actualizar Cindy en la computadora del proveedor o el servicio de uso compartido."
+      "needsUpdate": "Para crear enlaces desde tu teléfono, hay que actualizar Cindy en la computadora del proveedor o el servicio de uso compartido.",
+      "expiresInHours": "Caduca en {{hours}} h",
+      "expiresInHoursMinutes": "Caduca en {{hours}} h {{minutes}} min",
+      "unusedTitle": "Enlaces sin usar",
+      "createdAt": "Creado {{time}}",
+      "revoke": "Revocar",
+      "revoked": "Enlace revocado; ya no funciona"
     },
     "pending": {
       "title": "Pendiente",
@@ -70,7 +89,7 @@
       "pairingAria": "Código de emparejamiento {{digits}}",
       "pairingHint": "Antes de aprobar, puedes preguntarle por el canal por el que le enviaste el enlace: “¿Qué código de emparejamiento ves?”. Aprueba si coincide.",
       "callout": "Una vez aprobado, {{name}} puede usar los modelos de {{provider}} en sus propias tareas. El Agent se ejecuta en la computadora que aloja este proveedor y el uso cuenta para tu {{provider}}. Puedes pausar o quitar el acceso en cualquier momento en “{{provider}} · Remoto y compartido”.",
-      "calloutGroup": "Una vez aprobado, {{name}} puede usar los modelos de {{provider}} en sus propias tareas. El grupo de proveedores elige la computadora que ejecuta el Agent y el uso cuenta para tu {{provider}}. Puedes pausar o quitar el acceso en cualquier momento en “{{provider}} · Remoto y compartido”.",
+      "calloutGroup": "Una vez aprobado, {{name}} puede usar los modelos de {{provider}} en sus propias tareas. El grupo de equipos elige la computadora que ejecuta el Agent y el uso cuenta para tu {{provider}}. Puedes pausar o quitar el acceso en cualquier momento en “{{provider}} · Remoto y compartido”.",
       "calloutClaudeEmail": "Mientras {{name}} lo usa, el Agent puede ver la dirección de correo electrónico con la que inicias sesión en Claude.",
       "calloutUnknown": "Si no reconoces a esta persona, rechaza la solicitud; el enlace deja de funcionar una vez rechazada.",
       "approve": "Aprobar uso compartido",
@@ -125,8 +144,17 @@
       "statusRunning_many": "Activo · Tareas {{count}} en ejecución",
       "statusRunning_other": "Activo · {{count}} tareas en ejecución",
       "statusPaused": "En pausa",
-      "empty": "Aún no lo has compartido con nadie. Crea un enlace para compartir y envíalo; cuando soliciten acceso y lo apruebes, aparecerán aquí.",
-      "footer": "Para pausar o eliminar un recurso compartido, o cambiar el grupo de proveedores, usa Configuración → Proveedores en una computadora."
+      "empty": "Todavía no lo has compartido con nadie. Crea un enlace y envíalo; cuando lo abran, aparecerán aquí y podrás pausar o quitar su acceso en cualquier momento.",
+      "footer": "Puedes pausar, reanudar o quitar miembros aquí en cualquier momento. Para ajustar grupos de equipos o límites de uso, usa Configuración → Proveedores en un ordenador.",
+      "pause": "Pausar",
+      "resume": "Reanudar",
+      "remove": "Quitar",
+      "paused": "Uso compartido pausado para {{name}}",
+      "resumed": "Uso compartido reanudado para {{name}}",
+      "removed": "Uso compartido quitado para {{name}}",
+      "removeConfirmTitle": "¿Quitar uso compartido con {{name}}?",
+      "removeConfirmBody": "{{name}} perderá inmediatamente el acceso a {{provider}} y se detendrá cualquier tarea en ejecución. Para volver a compartir, necesitarás un enlace nuevo.",
+      "removeConfirm": "Quitar"
     }
   }
 }

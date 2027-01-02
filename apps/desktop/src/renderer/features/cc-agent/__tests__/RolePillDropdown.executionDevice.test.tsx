@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
+import { EditWorkerPopover } from '../EditWorkerPopover';
 import type { WorkerInfo } from '../hooks/useWorkers';
 import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 
@@ -141,10 +143,107 @@ describe('RolePillDropdown worker on another computer', () => {
       ? screen.getByRole('button', { name: /^开发\s*#frontend.*Opus 5\.5/ })
       : frontendTrigger;
     expect(screen.getByRole('button', { name: /^开发\s*#backend/ })).toBeTruthy();
+    expect(within(frontendTrigger).getByText('frontend', { selector: '[aria-hidden="true"] > span' })).toBeTruthy();
     fireEvent.click(within(frontendRow.parentElement!).getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' }));
     await waitFor(() => expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
       title: '归档 Worker 开发 #frontend？',
     })));
+  });
+
+  it('keeps the built-in role name from shrinking beside a long identifier', () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    const label = 'frontend-component-documentation';
+    const developer = worker({ role: 'developer', label });
+    const first = worker({ workerId: 'custom-a', sessionId: 'custom-a', role: '前端开发', label: 'frontend', focused: false });
+    const second = worker({ workerId: 'custom-b', sessionId: 'custom-b', role: '前端开发', label: 'frontend-2', focused: false });
+    render(<WorkerListToolbar
+      worker={developer}
+      workers={[developer, first, second]}
+      selectedWorkerId={developer.workerId}
+      activeWorkerCount={3}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const builtin = within(screen.getByRole('button', { name: `开发 #${label}` }));
+    expect(builtin.getByText('开发').classList.contains('shrink-0')).toBe(true);
+    expect(Array.from(builtin.getByText(label).classList)).toEqual(expect.arrayContaining(['min-w-0', 'truncate']));
+    for (const name of ['前端开发 #frontend', '前端开发 #frontend-2']) {
+      const role = within(screen.getByRole('button', { name })).getByText('前端开发');
+      expect(role.classList.contains('shrink-0')).toBe(false);
+    }
+  });
+
+  it('shows the short pill label and one full identifier in the details, and copies the raw value', async () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    onTestFinished(() => {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    });
+    const member = worker({ role: 'developer', label: 'developer-4-next' });
+    render(<WorkerListToolbar
+      worker={member}
+      workers={[member]}
+      selectedWorkerId={member.workerId}
+      activeWorkerCount={1}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const name = '开发 #developer-4-next';
+    const tab = screen.getByRole('button', { name });
+    const visibleSuffix = within(tab).getByText('4-next');
+    expect(visibleSuffix.parentElement?.getAttribute('aria-hidden')).toBe('true');
+    vi.useFakeTimers();
+    try {
+      fireEvent(tab, Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }));
+      act(() => vi.advanceTimersByTime(250));
+    } finally {
+      vi.useRealTimers();
+    }
+    const details = within(screen.getByRole('dialog', { name }));
+    expect(details.getByRole('heading', { name }).textContent).toBe('开发');
+    expect(details.getAllByText('#developer-4-next')).toHaveLength(1);
+    fireEvent.click(details.getByRole('button', { name: 'orca.rolePill.copyIdentifier' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith('developer-4-next'));
+  });
+
+  it('retains a companion role in details when there is no Worker identifier', () => {
+    const bot = { id: 'review-buddy', name: '审阅伙伴', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet' };
+    const developer = worker({ role: 'developer', bot });
+    const reviewer = worker({ workerId: 'b', sessionId: 'b', role: 'reviewer', focused: false, bot });
+    render(<WorkerListToolbar
+      worker={developer}
+      workers={[developer, reviewer]}
+      selectedWorkerId={developer.workerId}
+      activeWorkerCount={2}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const name = '审阅伙伴 · 审查';
+    const tab = screen.getByRole('button', { name });
+    vi.useFakeTimers();
+    try {
+      fireEvent(tab, Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }));
+      act(() => vi.advanceTimersByTime(250));
+    } finally {
+      vi.useRealTimers();
+    }
+    const details = within(screen.getByRole('dialog', { name }));
+    expect(details.getByRole('heading', { name }).textContent).toBe(name);
+    expect(details.queryByText('orca.rolePill.identifier')).toBeNull();
   });
 
   it('shows distinct dropdown labels for the same Bot, model and execution computer', async () => {
@@ -387,6 +486,97 @@ describe('RolePillDropdown worker on another computer', () => {
     expect(screen.queryByText('orca.rolePill.unknownDevice')).toBeNull();
     expect(screen.getAllByText('Opus 5.5').length).toBeGreaterThan(0);
   });
+  it('navigates the detail pencil and copy action before returning to the stable capsule', () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    const member = worker({ role: 'developer', label: 'developer-2' });
+    const onEdit = vi.fn(() => expect(document.activeElement).toBe(tab));
+    const toolbar = (canEdit: boolean) => <WorkerListToolbar worker={member} workers={[member]}
+      selectedWorkerId={member.workerId} activeWorkerCount={1} softLimit={4} hardLimit={8}
+      onSwitchFocus={vi.fn()} onOpenCreate={vi.fn()} onArchiveWorker={vi.fn()} onEditWorker={canEdit ? onEdit : undefined} />;
+    const view = render(toolbar(true));
+    const tab = screen.getByRole('button', { name: '开发 2' });
+    const hover = () => {
+      vi.useFakeTimers();
+      try {
+        fireEvent(tab, Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' }));
+        act(() => vi.advanceTimersByTime(250));
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    hover();
+    const dialog = within(screen.getByRole('dialog', { name: '开发 2' }));
+    const edit = dialog.getByRole('button', { name: 'orca.rolePill.editWorkerAria' });
+    const copy = dialog.getByRole('button', { name: 'orca.rolePill.copyIdentifier' });
+    fireEvent.keyDown(tab, { key: 'Tab' });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.keyDown(edit, { key: 'Tab' });
+    expect(document.activeElement).toBe(copy);
+    fireEvent.keyDown(copy, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.keyDown(edit, { key: 'Escape' });
+    expect(document.activeElement).toBe(tab);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    hover();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.editWorkerAria' }));
+    expect(onEdit).toHaveBeenCalledWith(member.workerId, expect.any(Function));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    view.rerender(toolbar(false));
+    hover();
+    expect(screen.queryByRole('button', { name: 'orca.rolePill.editWorkerAria' })).toBeNull();
+  });
+
+  it('restores the pencil opener after closing in a hidden window without an animation event', async () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const getComputedStyle = window.getComputedStyle.bind(window);
+    const styles = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudoElement) => {
+      const style = getComputedStyle(element, pseudoElement);
+      if (element.matches('.modal-scrim, .modal-panel')) {
+        Object.defineProperty(style, 'animationName', {
+          get: () => element.getAttribute('data-state') === 'closed' ? 'modal-fade-out' : 'modal-panel-in',
+        });
+      }
+      return style;
+    });
+    onTestFinished(() => { visibility.mockRestore(); styles.mockRestore(); });
+
+    const member = worker({ role: 'developer', label: 'developer-2' });
+    function Harness() {
+      const [restoreFocus, setRestoreFocus] = useState<(() => void) | undefined>();
+      return <>
+        <WorkerListToolbar worker={member} workers={[member]} selectedWorkerId={member.workerId}
+          activeWorkerCount={1} softLimit={4} hardLimit={8} onSwitchFocus={vi.fn()}
+          onOpenCreate={vi.fn()} onArchiveWorker={vi.fn()} onEditWorker={(_, restore) => setRestoreFocus(() => restore)} />
+        <EditWorkerPopover open={!!restoreFocus} worker={member} restoreFocus={restoreFocus}
+          onClose={() => setRestoreFocus(undefined)} onSave={async () => true} />
+      </>;
+    }
+
+    render(<Harness />);
+    const tab = screen.getByRole('button', { name: '开发 2' });
+    const matches = tab.matches.bind(tab);
+    const focusVisible = vi.spyOn(tab, 'matches').mockImplementation(selector => selector === ':focus-visible' || matches(selector));
+    onTestFinished(() => { focusVisible.mockRestore(); });
+    act(() => tab.focus());
+    const pencil = within(screen.getByRole('dialog', { name: '开发 2' })).getByRole('button', { name: 'orca.rolePill.editWorkerAria' });
+    pencil.focus();
+    fireEvent.click(pencil);
+    const dialog = await screen.findByRole('dialog', { name: 'orca.editWorker.title' });
+    const scrim = dialog.closest('.modal-scrim');
+    expect(scrim).toBeTruthy();
+    const close = within(dialog).getByRole('button', { name: 'orca.editWorker.closeAria' });
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    fireEvent.click(close);
+
+    expect(scrim?.isConnected).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(tab));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
 });
 
 describe('Worker project badge device boundary', () => {

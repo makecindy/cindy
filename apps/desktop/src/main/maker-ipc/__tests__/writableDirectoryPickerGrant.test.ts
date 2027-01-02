@@ -29,7 +29,9 @@ describe('Desktop document policy exports', () => {
         HOST_IPC_DOCUMENT_POLICY.requiresDocumentConnection(channel), HOST_IPC_DOCUMENT_POLICY.requiresDocumentLifetime(channel)]);
     }
     expect(LEGACY_DOCUMENT_CONNECTION_CHANNELS.every(requiresDocumentConnection)).toBe(true);
-    expect(LEGACY_DOCUMENT_LIFETIME_CHANNELS.filter(requiresDocumentConnection)).toEqual([]);
+    const upgraded = new Set(HOST_IPC_ENTRIES.filter(entry => entry.documentScope === 'connection').map(entry => entry.channel));
+    expect(LEGACY_DOCUMENT_LIFETIME_CHANNELS.filter(requiresDocumentConnection))
+      .toEqual(LEGACY_DOCUMENT_LIFETIME_CHANNELS.filter(channel => upgraded.has(channel)));
     expect(LEGACY_DOCUMENT_LIFETIME_CHANNELS.every(requiresDocumentLifetime)).toBe(true);
   });
 });

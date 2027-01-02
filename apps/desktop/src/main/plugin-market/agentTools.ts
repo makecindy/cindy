@@ -1,5 +1,7 @@
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
+import type { PluginAgentSource } from '@cindy/plugin-protocol';
 import type { PluginMarketService } from './service.js';
+import type { PluginMarketItem } from '../../shared/pluginMarket.js';
 import { catalogItem } from './agentCatalogItem.js';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
@@ -14,15 +16,15 @@ import {
 interface InstalledState {
   exists: boolean;
   errorCode: string | null;
-  ghost?: Pick<InstalledGhost, 'manifest' | 'namespace' | 'namespaceState' | 'approval'>;
+  ghost?: Pick<InstalledGhost, 'manifest' | 'namespace' | 'namespaceState' | 'approval' | 'enabled'>;
 }
 
-interface MarketSelection { pluginId: string; releaseId: string }
+interface MarketSelection { pluginId: string; releaseId: string; source?: PluginAgentSource }
 interface UpdateTarget { ghostId: string; namespace: string | null }
 
 export interface PluginMarketAgentDeps {
-  market: Pick<PluginMarketService, 'query' | 'detail' | 'install'>;
-  installedState(ghostId: string, namespace?: string | null): InstalledState;
+  market: Pick<PluginMarketService, 'query' | 'detail' | 'install'> & Partial<Pick<PluginMarketService, 'captureInstallationReporter'>>;
+  installedState(ghostId: string, namespace?: string | null, scope?: PluginMarketItem['scope']): InstalledState;
   loadedVersion?(ghost: InstalledGhost, current: () => boolean): string | null | Promise<string | null>;
   captureRead(): () => void;
   captureInstall(signal?: AbortSignal): {
@@ -43,7 +45,7 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
       assertCurrent();
       return {
         ok: true,
-        items: snapshot.items.map(item => catalogItem(item, deps.installedState(item.ghostId, item.namespace))),
+        items: snapshot.items.map(item => catalogItem(item, deps.installedState(item.ghostId, item.namespace, item.scope))),
         has_more: snapshot.nextCursor !== null,
         complete:
           !snapshot.unavailableReason &&
@@ -64,17 +66,18 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
         const authority = deps.captureInstall(signal);
         release = authority.release;
         authority.assertCurrent();
+        const installReporter = deps.market.captureInstallationReporter?.() ?? null;
         const detail = await deps.market.detail(request.pluginId, { usage: 'none' });
         authority.assertCurrent();
         if (detail.releaseId !== request.releaseId ||
             (target && (target.ghostId !== detail.ghostId || target.namespace !== detail.namespace))) {
           throwIpcError('PRECONDITION_FAILED', 'Plugin release changed after selection');
         }
-        const installed = deps.installedState(detail.ghostId, detail.namespace);
+        const installed = deps.installedState(detail.ghostId, detail.namespace, detail.scope);
         if (!target && installed.exists) return {
           ok: true, status: 'already-installed',
           plugin: catalogItem(detail, installed),
-          ghost_id: detail.ghostId,
+          ghost_id: installed.ghost?.manifest.id ?? detail.ghostId,
         };
         const previous = target ? installed.ghost : undefined;
         if (target && (!previous || previous.namespaceState !== 'confirmed' ||
@@ -90,7 +93,7 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
         claimedInstall = key;
         const assertCurrent = () => {
           authority.assertCurrent();
-          if (!target && deps.installedState(detail.ghostId, detail.namespace).exists) {
+          if (!target && deps.installedState(detail.ghostId, detail.namespace, detail.scope).exists) {
             throwIpcError('PRECONDITION_FAILED', 'Plugin appeared during installation; inspect it before continuing');
           }
         };
@@ -103,7 +106,8 @@ export function createPluginMarketAgentTools(deps: PluginMarketAgentDeps) {
             allowSourceReplacement: false,
           },
           { consent: { prompt: authority.consentPrompt(detail.author), initiator: 'agent' }, assertCurrent,
-            installSource: 'agent_recommendation' },
+            installReporter, ...(!target ? { installSource: 'agent_recommendation' } : {}),
+            ...(!target && installReporter ? { agentSource: request.source ?? 'unknown' } : {}) },
         );
         const loadedVersion = previous ? await deps.loadedVersion?.(result.ghost, () => {
           try { authority.assertCurrent(); return true; } catch { return false; }

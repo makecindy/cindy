@@ -7,6 +7,8 @@ export type WebContentsHubEventName =
   | 'render-process-gone'
   | 'did-navigate'
   | 'did-frame-navigate'
+  | 'did-fail-provisional-load'
+  | 'did-fail-load'
   | 'did-stop-loading'
   | 'destroyed';
 

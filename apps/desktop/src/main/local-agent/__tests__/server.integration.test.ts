@@ -12,9 +12,9 @@ vi.mock('../../utils/atomicWriteFile.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../utils/atomicWriteFile.js')>();
   return {
     ...actual,
-    atomicWriteFileSync: (file: string, contents: string) => {
+    atomicWriteFileSync: (...[file, contents, options]: Parameters<typeof actual.atomicWriteFileSync>) => {
       if (grantWrites.fail && file.endsWith('grants.json')) throw new Error('disk rejected write');
-      actual.atomicWriteFileSync(file, contents);
+      actual.atomicWriteFileSync(file, contents, options);
     },
   };
 });
@@ -41,6 +41,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
+const approveCurrent: LocalAgentServerDeps['approve'] = async (signal, _client, register) => {
+  register(() => !signal.aborted);
+  return true;
+};
+
 async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-agent-test-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
@@ -56,7 +61,7 @@ async function fixture(overrides: Partial<LocalAgentServerDeps> = {}) {
     version: 'test',
     scope: () => 'owner',
     models: async () => [model],
-    approve: async () => true,
+    approve: approveCurrent,
     open,
     warn: () => {},
     ...overrides,
@@ -365,8 +370,8 @@ describe('local application authorization and lifecycle', () => {
     expect((await fs.readdir(f.directory)).sort()).toEqual(['discovery.json']);
   });
   it('verifies code identity without a token, keeps separate target grants, and rejects expired codes', async () => {
-    const approveA = vi.fn(async () => true),
-      approveB = vi.fn(async () => true);
+    const approveA = vi.fn(approveCurrent),
+      approveB = vi.fn(approveCurrent);
     const a = await fixture({
       approve: approveA,
       instanceInfo: { kind: 'development', region: 'cn' },
@@ -420,7 +425,7 @@ describe('local application authorization and lifecycle', () => {
   });
   it('does not treat an installed or unknown old endpoint as development, preserving explicit legacy access', async () => {
     for (const instanceInfo of [undefined, { kind: 'installed' as const, region: 'cn' as const }]) {
-      const approve = vi.fn(async () => true);
+      const approve = vi.fn(approveCurrent);
       const f = await fixture({ instanceInfo, approve });
       const client = LocalAgentClient.fromConnectionCode(
         formatLocalAgentConnectionCode(f.server().rpc),
@@ -741,11 +746,11 @@ describe('local application authorization and lifecycle', () => {
   });
 
   it('authorizes unrelated clients and namespaces identical session and request IDs by grant', async () => {
-    const approve = vi.fn(async () => true);
+    const approve = vi.fn(approveCurrent);
     const f = await fixture({ approve });
     const alpha = await f.connect({ id: 'org.example.notes', name: 'Notes' });
     const beta = await f.connect({ id: 'org.example.board', name: 'Board', version: '1.2' });
-    expect(approve.mock.calls.map((args: any[]) => args[1].name)).toEqual(['Notes', 'Board']);
+    expect(approve.mock.calls.map(([, client]) => client.name)).toEqual(['Notes', 'Board']);
     expect(
       f
         .server()
@@ -922,6 +927,12 @@ describe('local application authorization and lifecycle', () => {
     await f.server().revokeAll();
     expect((await f.rpc('models', {}, secret)).error.code).toBe('UNAUTHORIZED');
   });
+  it('rejects a bare confirmation without a registered recipient at publication', async () => {
+    const f = await fixture({ approve: async () => true });
+    expect((await f.pair()).response.result).toEqual({ state: 'denied' });
+    expect(f.server().connections()).toEqual([]);
+    expect(await fs.readdir(f.directory)).toEqual(['discovery.json']);
+  });
   it('denial and an account switch during consent never mint a usable credential', async () => {
     const denied = await fixture({ approve: async () => false });
     expect((await denied.pair()).response.result).toEqual({ state: 'denied' });
@@ -935,6 +946,117 @@ describe('local application authorization and lifecycle', () => {
     });
     expect((await changed.pair()).response.result.token).toBeUndefined();
     expect(changed.server().connections()).toEqual([]);
+  });
+  it('advertises and serves pairing methods before authorization', async () => {
+    const f = await fixture({
+      approve: (signal) =>
+        new Promise<boolean>((resolve) =>
+          signal.addEventListener('abort', () => resolve(false), { once: true }),
+        ),
+    });
+    const methods = (await f.rpc('capabilities')).result.methods as string[];
+    for (const name of ['connect/start', 'connect/poll', 'connect/cancel'])
+      expect(methods.filter((method) => method === name)).toHaveLength(1);
+    for (const name of [
+      'models',
+      'session/open',
+      'send',
+      'steer',
+      'interrupt',
+      'instructions',
+      'events',
+      'tool/reply',
+      'session/close',
+      'connect/revoke',
+    ])
+      expect(methods).toContain(name);
+    const pair = (await f.rpc('connect/start', { client: 'HHH' })).result;
+    expect(pair.id).toEqual(expect.any(String));
+    expect((await f.rpc('connect/poll', { id: pair.id, claim: pair.claim })).result).toEqual({
+      state: 'waiting',
+    });
+    expect(await f.rpc('connect/cancel', { id: pair.id, claim: pair.claim })).toEqual({ result: {} });
+    expect((await f.rpc('connect/poll', { id: pair.id, claim: pair.claim })).error.code).toBe(
+      'PAIR_EXPIRED',
+    );
+  });
+  it('clears denied pairing slots on poll and counts only waiting pairings toward BUSY', async () => {
+    const denied = await fixture({ approve: async () => false });
+    for (let i = 0; i < 10; i++) {
+      const started = await denied.rpc('connect/start', { client: `Denied-${i}` });
+      expect(started.error).toBeUndefined();
+      await fetch(started.result.url);
+      const firstPoll = await denied.rpc('connect/poll', {
+        id: started.result.id,
+        claim: started.result.claim,
+      });
+      expect(firstPoll.result).toEqual({ state: 'denied' });
+      const secondPoll = await denied.rpc('connect/poll', {
+        id: started.result.id,
+        claim: started.result.claim,
+      });
+      expect(secondPoll.error.code).toBe('PAIR_EXPIRED');
+    }
+    const pendingResolvers: Array<() => void> = [];
+    const busy = await fixture({
+      approve: async (signal) =>
+        new Promise<boolean>((resolve) => {
+          const done = () => resolve(false);
+          pendingResolvers.push(done);
+          signal.addEventListener('abort', done, { once: true });
+        }),
+    });
+    for (let i = 0; i < 8; i++) {
+      const started = await busy.rpc('connect/start', { client: `Waiting-${i}` });
+      expect(started.error).toBeUndefined();
+    }
+    expect((await busy.rpc('connect/start', { client: 'Waiting-overflow' })).error.code).toBe(
+      'BUSY',
+    );
+    for (const done of pendingResolvers) done();
+  });
+  it('expires unpolled denied pairings after the short denied TTL', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const denied = await fixture({ approve: async () => false });
+      const started = await denied.rpc('connect/start', { client: 'Unpolled' });
+      await fetch(started.result.url);
+      vi.setSystemTime(Date.now() + 10_001);
+      const latePoll = await denied.rpc('connect/poll', {
+        id: started.result.id,
+        claim: started.result.claim,
+      });
+      expect(latePoll.error.code).toBe('PAIR_EXPIRED');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('evicts denied pairings before an unpolled approved pairing when tracked pairs hit capacity', async () => {
+    let allowFirst = true;
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register?.(() => true);
+        if (allowFirst) {
+          allowFirst = false;
+          return true;
+        }
+        return false;
+      },
+    });
+    const approvedStart = await f.rpc('connect/start', { client: 'Approved-Unpolled' });
+    await fetch(approvedStart.result.url);
+    for (let i = 0; i < 66; i++) {
+      const deniedStart = await f.rpc('connect/start', { client: `Denied-${i}` });
+      expect(deniedStart.error).toBeUndefined();
+      await fetch(deniedStart.result.url);
+    }
+    const approvedPoll = await f.rpc('connect/poll', {
+      id: approvedStart.result.id,
+      claim: approvedStart.result.claim,
+    });
+    expect(approvedPoll.error).toBeUndefined();
+    expect(approvedPoll.result.state).toBe('approved');
+    expect(typeof approvedPoll.result.token).toBe('string');
   });
   it('cancels the native consent when HHH abandons pairing without creating a grant', async () => {
     let signal: AbortSignal | undefined;
@@ -1091,5 +1213,127 @@ describe('local application authorization and lifecycle', () => {
     const poll = f.rpc('events', { sessionId: 'run', cursor: 2 }, secret);
     await f.server().revokeAll();
     expect((await poll).error).toBeDefined();
+  });
+  it('persists createVisibleSessions directly from always authorization and exposes visible sessions on first open', async () => {
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register(() => true);
+        return { mode: 'always', createVisibleSessions: true };
+      },
+      open: async (input) => ({
+        id: 'native-visible',
+        resumed: false,
+        visibleSessionId: input.visibleSession ? 'visible-1' : undefined,
+        call: async () => ({}),
+        close: async () => {},
+      }),
+    });
+    const secret = await f.connect({ id: 'org.example.notes', name: 'Notes' });
+    expect(f.server().connections()).toEqual([
+      expect.objectContaining({ name: 'Notes', createVisibleSessions: true }),
+    ]);
+    const opened = await f.start(secret);
+    expect(opened.result.cindySessionId).toBe('visible-1');
+    const stored = JSON.parse(await fs.readFile(path.join(f.directory, 'grants.json'), 'utf8'));
+    expect(stored.grants).toEqual([
+      expect.objectContaining({ name: 'Notes', createVisibleSessions: true }),
+    ]);
+  });
+  it('keeps once authorization in memory for a single session and rejects a second task', async () => {
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register(() => true);
+        return { mode: 'once', createVisibleSessions: true };
+      },
+      open: async (input) => ({
+        id: 'native-once',
+        resumed: false,
+        visibleSessionId: input.visibleSession ? 'visible-once' : undefined,
+        call: async () => ({}),
+        close: async () => {},
+      }),
+    });
+    const secret = await f.connect();
+    expect(f.server().connections()).toEqual([]);
+    expect(await fs.readdir(f.directory)).toEqual(['discovery.json']);
+    expect((await f.rpc('models', {}, secret)).error).toBeUndefined();
+    const opened = await f.start(secret, 'first');
+    expect(opened.error).toBeUndefined();
+    expect(opened.result.cindySessionId).toBe('visible-once');
+    expect((await f.rpc('send', { sessionId: 'first', parts: [{ type: 'text', text: 'hi' }] }, secret)).error).toBeUndefined();
+    expect((await f.rpc('models', {}, secret)).error.code).toBe('UNAUTHORIZED');
+    expect((await f.start(secret, 'second')).error.code).toBe('UNAUTHORIZED');
+    expect((await f.rpc('session/close', { sessionId: 'first' }, secret)).error).toBeUndefined();
+    expect((await f.rpc('models', {}, secret)).error.code).toBe('UNAUTHORIZED');
+  });
+  it('expires unused once authorization after idle TTL and does not burn it when session open fails', async () => {
+    let failFirst = true;
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register(() => true);
+        return { mode: 'once', createVisibleSessions: false };
+      },
+      open: async () => {
+        if (failFirst) {
+          failFirst = false;
+          throw new Error('temporary failure');
+        }
+        return {
+          id: 'native-retry',
+          resumed: false,
+          call: async () => ({}),
+          close: async () => {},
+        };
+      },
+    });
+    const retrySecret = await f.connect();
+    expect((await f.start(retrySecret, 'attempt-1')).error).toBeDefined();
+    expect((await f.start(retrySecret, 'attempt-2')).error).toBeUndefined();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const idleSecret = await f.connect();
+      vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+      expect((await f.rpc('models', {}, idleSecret)).error.code).toBe('UNAUTHORIZED');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps revokeConfirmed working when an ephemeral grant finishes during confirmation and drops ephemeral grants on close failure', async () => {
+    let mode: 'always' | 'once' = 'always';
+    let failClose = false;
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register(() => true);
+        return { mode, createVisibleSessions: false };
+      },
+      open: async () => ({
+        id: 'native-close-guard',
+        resumed: false,
+        call: async () => ({}),
+        close: async () => {
+          if (failClose) throw new Error('close failed');
+        },
+      }),
+    });
+    const permanent = await f.connect({ id: 'org.example.perm', name: 'Perm' });
+    mode = 'once';
+    const ephemeral = await f.connect({ id: 'org.example.once', name: 'Once' });
+    const [firstOpen, secondOpen] = await Promise.all([
+      f.start(ephemeral, 'race-1'),
+      f.start(ephemeral, 'race-2'),
+    ]);
+    expect([firstOpen.error, secondOpen.error].filter(Boolean)).toHaveLength(1);
+    const activeId = firstOpen.error ? 'race-2' : 'race-1';
+    const authority = f.server().captureGrantAuthority(undefined);
+    expect(authority()).toBe(true);
+    failClose = true;
+    const closeResult = await f.rpc('session/close', { sessionId: activeId }, ephemeral);
+    failClose = false;
+    expect(closeResult.error.code).toBe('RUNTIME_CLOSE_UNCONFIRMED');
+    expect((await f.rpc('models', {}, ephemeral)).error.code).toBe('UNAUTHORIZED');
+    expect(authority()).toBe(true);
+    expect(await f.server().revokeConfirmed(undefined, () => {})).toBe(true);
+    expect((await f.rpc('models', {}, permanent)).error.code).toBe('UNAUTHORIZED');
+    expect(f.server().connections()).toEqual([]);
   });
 });

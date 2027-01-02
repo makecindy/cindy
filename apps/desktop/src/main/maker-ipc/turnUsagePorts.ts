@@ -16,6 +16,7 @@ type UsageBroadcasterCore = typeof import('../usageBroadcasterCore.js');
 export interface TurnUsagePorts {
   isOpenAiSubscriptionProviderId: DesktopCodexAccountAuth['isOpenAiSubscriptionProviderId'];
   readClaudeApiKey: DesktopAuthAdapters['readClaudeApiKey'];
+  loadDeviceProviders(deviceId: string): Promise<unknown>;
   getCodexProxyAuthInjection: DesktopCodexProxyHost['getCodexProxyAuthInjection'];
   recordSessionTurnSpend: SessionSpendCore['recordSessionTurnSpend'];
   recordSessionTurnTokens: SessionSpendCore['recordSessionTurnTokens'];
@@ -61,6 +62,7 @@ function port<K extends keyof TurnUsagePorts>(name: K, skipped?: () => ReturnTyp
 
 export const isOpenAiSubscriptionProviderId = port('isOpenAiSubscriptionProviderId');
 export const readClaudeApiKey = port('readClaudeApiKey');
+export const loadDeviceProviders = port('loadDeviceProviders', () => Promise.resolve());
 export const getCodexProxyAuthInjection = port('getCodexProxyAuthInjection');
 export const recordSessionTurnSpend = port('recordSessionTurnSpend', () => Promise.resolve());
 export const recordSessionTurnTokens = port('recordSessionTurnTokens', () => Promise.resolve());

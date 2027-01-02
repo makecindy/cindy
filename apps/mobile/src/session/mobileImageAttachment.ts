@@ -1,3 +1,4 @@
+import { runMobileImageWork } from './mobileImageWorkQueue';
 import { i18n } from '@/i18n';
 import { extractRemoteFileExt } from '@/session/attachments';
 import type { MobileAttachmentUploadCandidate } from '@/session/mobileAttachmentUpload';
@@ -19,7 +20,7 @@ export type MobileImageAttachmentCandidate = MobileAttachmentUploadCandidate & {
   uri: string;
   width?: number | null;
   height?: number | null;
-  resolve?: () => Promise<{
+  resolve?: (signal?: AbortSignal) => Promise<{
     uri: string;
     name: string;
     mimeType: string;
@@ -68,8 +69,8 @@ export function buildMobileImageAttachmentCandidate(
   const resize = planMobileImageLongEdgeResize(asset.width, asset.height);
   return {
     ...candidate,
-    resolve: async () => ({
-      uri: resize ? await convert(uri, { resize }) : await convert(uri),
+    resolve: async (signal) => ({
+      uri: await runMobileImageWork(uri, signal, () => resize ? convert(uri, { resize }) : convert(uri)),
       name: replaceImageFileExt(name, 'jpg'),
       mimeType: 'image/jpeg',
       size: 0,
@@ -90,13 +91,16 @@ export async function convertMobileImageToJpegNative(
 ): Promise<string> {
   const { ImageManipulator, SaveFormat } = await import('expo-image-manipulator');
   const context = ImageManipulator.manipulate(uri);
-  if (options?.resize) context.resize(options.resize);
-  const image = await context.renderAsync();
   try {
-    const saved = await image.saveAsync({ compress: IMAGE_JPEG_COMPRESS, format: SaveFormat.JPEG });
-    return saved.uri;
+    if (options?.resize) context.resize(options.resize);
+    const image = await context.renderAsync();
+    try {
+      const saved = await image.saveAsync({ compress: IMAGE_JPEG_COMPRESS, format: SaveFormat.JPEG });
+      return saved.uri;
+    } finally {
+      image.release();
+    }
   } finally {
-    image.release();
     context.release();
   }
 }

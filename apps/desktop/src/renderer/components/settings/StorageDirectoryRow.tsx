@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Copy, Folder, Info, MoreHorizontal, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -22,55 +22,59 @@ export function useOwnerScopedDirectory<TState>(
   onError: (error: unknown) => void,
 ) {
   const ownerGeneration = useOptionalDataOwnerGeneration();
-  const [loaded, setLoaded] = useState<{ generation: number; value: TState } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const pending = useRef(false);
+  const scope = useMemo(() => ({ api, ownerGeneration }), [api, ownerGeneration]);
+  const [loaded, setLoaded] = useState<{ scope: typeof scope; value: TState } | null>(null);
+  const [busyScope, setBusyScope] = useState<typeof scope | null>(null);
+  const mountedScope = useRef<typeof scope | null>(null);
+  const pending = useRef<typeof scope | null>(null);
   const revision = useRef(0);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const state = loaded?.scope === scope ? loaded.value : null;
 
-  const state = loaded?.generation === ownerGeneration ? loaded.value : null;
+  useLayoutEffect(() => {
+    mountedScope.current = scope;
+    return () => {
+      mountedScope.current = null;
+    };
+  }, [scope]);
 
   useEffect(() => {
     if (!api) return;
-    let active = true;
     const request = ++revision.current;
     void api
       .get()
       .then((value) => {
-        if (active && request === revision.current) {
-          setLoaded({ generation: ownerGeneration, value });
+        if (mountedScope.current === scope && request === revision.current) {
+          setLoaded({ scope, value });
         }
       })
       .catch((error) => {
-        if (active) onErrorRef.current(error);
+        if (mountedScope.current === scope && request === revision.current) onErrorRef.current(error);
       });
-    return () => {
-      active = false;
-      revision.current += 1;
-    };
-  }, [api, ownerGeneration]);
+  }, [api, scope]);
 
   const update = async (action: 'choose' | 'reset') => {
-    if (!api || pending.current) return;
-    pending.current = true;
+    if (!api || mountedScope.current !== scope || pending.current === scope) return;
+    pending.current = scope;
     const request = ++revision.current;
-    const generation = ownerGeneration;
-    setBusy(true);
+    setBusyScope(scope);
     try {
       const value = await api[action]();
-      if (request === revision.current) {
-        setLoaded({ generation, value });
+      if (mountedScope.current === scope && request === revision.current) {
+        setLoaded({ scope, value });
       }
     } catch (error) {
-      onErrorRef.current(error);
+      if (mountedScope.current === scope && request === revision.current) onErrorRef.current(error);
     } finally {
-      pending.current = false;
-      setBusy(false);
+      if (pending.current === scope) {
+        pending.current = null;
+        if (mountedScope.current === scope) setBusyScope(null);
+      }
     }
   };
 
-  return { state, busy, update };
+  return { state, busy: busyScope === scope, update };
 }
 
 export type StorageDirectoryPathDisplay =

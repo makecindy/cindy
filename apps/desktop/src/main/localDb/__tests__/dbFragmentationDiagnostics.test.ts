@@ -5,7 +5,10 @@ import Database from 'better-sqlite3';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { inspectDatabaseFragmentation } from '../dbFragmentationDiagnostics';
+import {
+  formatDbstatDiagnosticSummary,
+  inspectDatabaseFragmentation,
+} from '../dbFragmentationDiagnostics';
 
 describe('inspectDatabaseFragmentation', () => {
   let tmpDir: string;
@@ -73,9 +76,51 @@ describe('inspectDatabaseFragmentation', () => {
       expect(report.pageCount).toBeGreaterThan(0);
       expect(report.dbstatUnusedBytes).toBeNull();
       expect(report.topObjects).toEqual([]);
+      expect(report.trackedTables).toEqual([]);
     } finally {
       missingDbstat.mockRestore();
     }
+  });
+
+  it('aggregates tracked table families including FTS5 shadow tables and strips file paths from diagnostic summaries', () => {
+    const db = new Database(dbFilePath);
+    try {
+      db.exec(`
+        CREATE TABLE messages (id TEXT PRIMARY KEY, content TEXT NOT NULL);
+        CREATE VIRTUAL TABLE messages_fts USING fts5(content);
+        CREATE TABLE chat_cache_messages (namespace TEXT, room_id TEXT, message_id TEXT, payload TEXT);
+        CREATE TABLE subagent_transcript_entries (sequence INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, entry TEXT);
+        CREATE TABLE chat_messages_vec_v1_chunks (id INTEGER PRIMARY KEY, blob BLOB);
+      `);
+      for (let i = 0; i < 40; i += 1) {
+        db.prepare('INSERT INTO messages VALUES (?, ?)').run(`m-${i}`, 'msg '.repeat(120));
+        db.prepare('INSERT INTO messages_fts (content) VALUES (?)').run(`searchable token ${i} `.repeat(30));
+        db.prepare('INSERT INTO chat_cache_messages VALUES (?, ?, ?, ?)').run('ns', 'r1', `cm-${i}`, 'p'.repeat(500));
+        db.prepare('INSERT INTO subagent_transcript_entries (run_id, entry) VALUES (?, ?)').run('run-1', 'e'.repeat(400));
+        db.prepare('INSERT INTO chat_messages_vec_v1_chunks VALUES (?, ?)').run(i + 1, Buffer.alloc(512, 1));
+      }
+    } finally {
+      db.close();
+    }
+
+    const report = inspectDatabaseFragmentation(dbFilePath, { topLimit: 5 });
+    const trackedNames = report.trackedTables.map(row => row.name);
+    expect(trackedNames).toEqual(expect.arrayContaining([
+      'messages',
+      'messages_fts',
+      'chat_cache_messages',
+      'subagent_transcript_entries',
+      'chat_messages_vec_v1',
+    ]));
+    for (const row of report.trackedTables) {
+      expect(row.pages).toBeGreaterThan(0);
+      expect(row.totalBytes).toBeGreaterThan(0);
+    }
+
+    const summary = formatDbstatDiagnosticSummary(report);
+    expect('dbFilePath' in summary).toBe(false);
+    expect(JSON.stringify(summary)).not.toContain(tmpDir);
+    expect(summary.trackedTables).toEqual(report.trackedTables);
   });
 
   it('reads safely alongside an active WAL writer without writing application data or triggering a checkpoint', () => {

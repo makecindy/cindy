@@ -1,9 +1,22 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+
+const watchRecycleJournalMock = vi.hoisted(() => vi.fn());
+
+vi.mock('../recycleJournal', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../recycleJournal')>()),
+  watchRecycleJournal: watchRecycleJournalMock,
+}));
+
 import { isEmptiedWorktree } from '../emptiedWorktree';
-import { createManagedRecycler } from '../recycleMaintenanceCore';
+import { createManagedRecycler, WorktreeRecycleMaintenance } from '../recycleMaintenanceCore';
+
+afterEach(() => {
+  watchRecycleJournalMock.mockReset();
+  vi.useRealTimers();
+});
 
 it('uses the selected physical filesystem for directory contents, including an asar-named file', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'physical-recycle-'));
@@ -35,4 +48,28 @@ it('propagates a refused packaged-instance barrier before entering the managed r
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+it('keeps a pre-resolution watcher failure retryable', async () => {
+  vi.useFakeTimers();
+  const close = vi.fn();
+  watchRecycleJournalMock.mockImplementationOnce(async (_onChange, onError) => {
+    onError(Object.assign(new Error('temporarily unavailable'), { code: 'EBUSY' }));
+    return close;
+  });
+  const maintenance = new WorktreeRecycleMaintenance({
+    isReady: () => true,
+    recycleCurrentSession: async () => {},
+  }, {
+    recycleManagedWorktree: async () => true,
+    physicalFs: fs,
+  });
+
+  await (maintenance as unknown as { ensureWatcher(): Promise<void> }).ensureWatcher();
+
+  expect(close).toHaveBeenCalledTimes(1);
+  expect((maintenance as unknown as { stopWatching: unknown }).stopWatching).toBeNull();
+  expect((maintenance as unknown as { watchFailures: number }).watchFailures).toBe(1);
+  expect((maintenance as unknown as { watchRetryAt: number }).watchRetryAt).toBeGreaterThan(Date.now());
+  maintenance.stop();
 });

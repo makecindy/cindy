@@ -269,6 +269,56 @@ describe('desktop task digest error sources', () => {
     expect(readRemoteRuntime).toHaveBeenCalledTimes(reads);
   });
 
+  it('checks the runtime when a listed idle task still carries an action summary', async () => {
+    const { host, read } = setup();
+    const readRemoteRuntime = vi.fn(async () => ({
+      ok: true as const,
+      runtime: { phase: 'error', currentTurnActive: false, attention: true, source: 'persisted' },
+    }));
+    Object.assign(host, { readRemoteRuntime });
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'local-db:sessions:get' ? row :
+      channel === 'maker:list-active' ? { format: 'active-sessions-v2', sessions: [{
+        sessionId: 'task', isTurnRunning: false, activityPhase: 'idle', activityAttention: false,
+        activityCurrentActionSummary: '正在运行',
+      }] } :
+      channel === 'maker:input:get-projection' ? { queuedCount: 0, queuePaused: false } :
+      channel === DL_HISTORY_MESSAGES_CHANNEL ? { items: [], terminal: null } : [],
+    }));
+
+    const result = await read({ sessionId: 'laptop::task', callerSessionId: 'caller' });
+
+    expect(result).toMatchObject({ ok: true, digest: { phase: 'errored', queued_count: 0, error: null } });
+    expect(readRemoteRuntime).toHaveBeenCalledTimes(1);
+    expect(readRemoteRuntime).toHaveBeenCalledWith('laptop', 'task', 'caller');
+  });
+
+  it('keeps the listed idle action summary when the runtime is idle too', async () => {
+    const { host, read } = setup();
+    const readRemoteRuntime = vi.fn(async () => ({
+      ok: true as const,
+      runtime: { phase: 'idle', currentTurnActive: false, source: 'persisted' },
+    }));
+    Object.assign(host, { readRemoteRuntime });
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'local-db:sessions:get' ? row :
+      channel === 'maker:list-active' ? { format: 'active-sessions-v2', sessions: [{
+        sessionId: 'task', isTurnRunning: false, activityPhase: 'idle', activityAttention: false,
+        activityCurrentActionSummary: '上次运行已正常结束',
+      }] } :
+      channel === 'maker:input:get-projection' ? { queuedCount: 0, queuePaused: false } :
+      channel === DL_HISTORY_MESSAGES_CHANNEL ? { items: [], terminal: null } : [],
+    }));
+
+    const result = await read({ sessionId: 'laptop::task', callerSessionId: 'caller' });
+
+    expect(result).toMatchObject({
+      ok: true,
+      digest: { phase: 'idle', queued_count: 0, current_action_summary: '上次运行已正常结束', error: null },
+    });
+    expect(readRemoteRuntime).toHaveBeenCalledTimes(1);
+  });
+
   it('uses one caller-scoped remote runtime snapshot for phase and queue block when history has no terminal event', async () => {
     const { host, read } = setup();
     const runtime = {
@@ -792,5 +842,37 @@ describe('desktop task digest worktree provisioning visibility', () => {
       digest: { phase: 'running', current_action_summary: '正在运行工具' },
     });
     expect(readRemoteRuntime).not.toHaveBeenCalled();
+  });
+
+  it('does not treat synthetic manual unread rows in maker:list-active v2 as successful completions', async () => {
+    const { host, read } = setup('idle', null);
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({
+      ok: true,
+      result: channel === 'local-db:sessions:get' ? row :
+        channel === 'maker:list-active' ? {
+          format: 'active-sessions-v2',
+          sessions: [{
+            sessionId: 'task',
+            isTurnRunning: false,
+            activityPhase: 'completed',
+            activityAttention: true,
+            activityCompletionToken: 'manual:1',
+          }],
+        } :
+        channel === DL_HISTORY_MESSAGES_CHANNEL ? {
+          items: [{
+            sessionId: 'task',
+            role: 'error',
+            content: JSON.stringify({ message: 'rate limited' }),
+            createdAt: 150,
+          }],
+          terminal: { status: 'error', createdAt: 150 },
+        } : [],
+    }));
+    const result = await read({ sessionId: 'mac-mini::task', callerSessionId: 'caller' });
+    expect(result).toMatchObject({
+      ok: true,
+      digest: { phase: 'errored', error: 'rate limited' },
+    });
   });
 });

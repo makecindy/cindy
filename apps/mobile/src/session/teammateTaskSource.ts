@@ -33,6 +33,16 @@ export function taskTeammateId(
   return session.taskTeammate?.id ?? session.companion?.id ?? session.createdBySession?.botId ?? undefined;
 }
 
+export function taskCreatorTeammateKey(
+  session: RemoteSession,
+  cloudIds: ReadonlySet<string>,
+  cindyIds: ReadonlySet<string>,
+): string | undefined {
+  const id = taskTeammateId(session);
+  if (!id) return undefined;
+  return taskTeammateKey(id, session.createdBySession?.deviceId ?? session.deviceLinkDeviceId ?? '', cloudIds, cindyIds);
+}
+
 export function isTeammateTask(session: Pick<RemoteSession, 'source' | 'companion'>): boolean {
   return session.source === 'bot' && !!session.companion?.id
     && (session.companion.role === 'routine' || session.companion.role === 'channel' || session.companion.role === 'group');

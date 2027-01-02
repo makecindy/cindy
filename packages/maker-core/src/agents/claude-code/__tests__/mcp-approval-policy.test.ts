@@ -32,6 +32,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }));
 
 import { ClaudeCodeAgent } from '../index.js';
+import { claudeEditFolderRule } from '../session-permission-suggestions.js';
 
 const tempDirs: string[] = [];
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -846,7 +847,13 @@ describe('ClaudeCodeAgent canUseTool honors the host MCP approval policy', () =>
     await canUseTool('mcp__cindy_contacts__call_tool', input, { toolUseID: 't-contacts' });
 
     expect(contexts).toEqual([
-      { serverName: 'cindy_contacts', toolName: 'call_tool', toolParams: input },
+      {
+        serverName: 'cindy_contacts',
+        toolName: 'call_tool',
+        toolParams: input,
+        sessionId: 'session-mcp-policy',
+        toolUseId: 't-contacts',
+      },
     ]);
     await handle.close();
   });
@@ -948,7 +955,13 @@ describe('MCP server attribution cannot be spoofed by tool-name prefixes', () =>
     });
 
     expect(contexts).toEqual([
-      { serverName: 'cindy_browser__evil', toolName: 'call_tool', toolParams: {} },
+      {
+        serverName: 'cindy_browser__evil',
+        toolName: 'call_tool',
+        toolParams: {},
+        sessionId: 'session-mcp-policy',
+        toolUseId: 't-spoof',
+      },
     ]);
     expect(result.behavior).toBe('allow');
     await handle.close();
@@ -1097,6 +1110,84 @@ describe('a custom server cannot take over a builtin name', () => {
     expect(options.systemPrompt?.append).toContain('GHOST ROSTER PROMPT');
     expect(deps.getGhostRosterPrompt).toHaveBeenCalledWith({ workingDir });
     await handle.close();
+  });
+
+  it('将实际注入 systemPrompt 的 systemGhostRosterPrompt 原样透传给 MCP provider，并在无清单或异常时留空', async () => {
+    const configDir = await makeTempDir();
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    const workingDir = await makeTempDir();
+
+    const runCase = async (options: {
+      getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
+      botRuntimeProfile?: Parameters<ClaudeCodeAgent['startSession']>[0]['botRuntimeProfile'];
+    }) => {
+      const seenPrompts: Array<string | undefined> = [];
+      sdkMock.query.mockReturnValue(createFakeQuery());
+      const deps = createDeps();
+      deps.getGhostRosterPrompt = options.getGhostRosterPrompt;
+      deps.mcpProviders = [
+        {
+          name: 'cindy',
+          isEnabled: () => true,
+          toClaudeSdkConfig: (ctx) => {
+            seenPrompts.push(ctx.systemGhostRosterPrompt);
+            return { type: 'sdk', name: 'cindy', instance: {} };
+          },
+        },
+      ];
+      const handle = await new ClaudeCodeAgent(deps).startSession({
+        sessionId: 'session-roster-proof',
+        model: 'claude-opus-4-6',
+        workingDir,
+        permissionMode: 'default',
+        ...(options.botRuntimeProfile ? { botRuntimeProfile: options.botRuntimeProfile } : {}),
+      });
+      const queryOpts = sdkMock.query.mock.calls.at(-1)?.[0]?.options as {
+        systemPrompt?: { append?: string };
+      };
+      await handle.close();
+      return { seenPrompts, append: queryOpts.systemPrompt?.append ?? '' };
+    };
+
+    const rosterText = '<ghost-roster>\n{"id":"art"}\n</ghost-roster>';
+    const withRoster = await runCase({
+      getGhostRosterPrompt: () => rosterText,
+    });
+    expect(withRoster.append).toContain('<ghost-roster>');
+    expect(withRoster.seenPrompts).toEqual([rosterText]);
+
+    const policyOnly = await runCase({
+      getGhostRosterPrompt: () => '   ',
+    });
+    expect(policyOnly.append).not.toContain('<ghost-roster>');
+    expect(policyOnly.seenPrompts).toEqual([undefined]);
+
+    const emptyRoster = await runCase({ getGhostRosterPrompt: () => '' });
+    expect(emptyRoster.seenPrompts).toEqual([undefined]);
+
+    const missingReader = await runCase({});
+    expect(missingReader.seenPrompts).toEqual([undefined]);
+
+    const throwingReader = await runCase({
+      getGhostRosterPrompt: () => {
+        throw new Error('roster scan failed');
+      },
+    });
+    expect(throwingReader.append).not.toContain('<ghost-roster>');
+    expect(throwingReader.seenPrompts).toEqual([undefined]);
+
+    const isolatedBot = await runCase({
+      getGhostRosterPrompt: () => rosterText,
+      botRuntimeProfile: {
+        botId: 'bot-isolated',
+        profileVersion: 1,
+        mcpPolicy: { mode: 'allowlist', configured: ['cindy'], catalog: [{ name: 'cindy', source: 'builtin' }] },
+        skillPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+        toolsetPolicy: { mode: 'allowlist', configured: [], catalog: [] },
+      },
+    });
+    expect(isolatedBot.append).not.toContain('<ghost-roster>');
+    expect(isolatedBot.seenPrompts).toEqual([undefined]);
   });
 
   it.each([undefined, 'ssh-sdk-existing'])('sends matching-host SSH grants before first input and revokes them (resume %s)', async (resumeSessionId) => {
@@ -1286,6 +1377,44 @@ describe('a custom server cannot take over a builtin name', () => {
   });
 });
 
+const editFolderRules = (...dirs: string[]) => ({
+  type: 'addRules', behavior: 'allow', destination: 'session',
+  rules: dirs.map((dir) => ({ toolName: 'Edit', ruleContent: claudeEditFolderRule(dir) })),
+});
+const ACCEPT_EDITS_SUGGESTION = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
+
+describe('session grants never switch the task permission mode', () => {
+  it('offers and applies a rule for the project folder only', async () => {
+    const { handle, canUseTool, seen, workingDir } = await startSession(undefined, {
+      decide: (req) => req.kind === 'permission'
+        ? { kind: 'permission', behavior: 'allow', permissionUpdates: req.suggestions } : undefined,
+    });
+    const realDir = await fs.realpath(workingDir);
+    const expected = [editFolderRules(...new Set([workingDir, realDir]))];
+
+    const result = await canUseTool('Write', { file_path: path.join(workingDir, 'a.txt'), content: '1' }, {
+      toolUseID: 't-edit', suggestions: [ACCEPT_EDITS_SUGGESTION],
+    });
+
+    expect(permissionRequests(seen)[0]?.suggestions).toEqual(expected);
+    expect(result.updatedPermissions).toEqual(expected);
+    await handle.close();
+  });
+
+  it('keeps a command grant to that command', async () => {
+    const { handle, canUseTool, seen, workingDir } = await startSession();
+    const rule = { type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'rm old.txt' }] };
+
+    await canUseTool('Bash', { command: 'rm old.txt' }, {
+      toolUseID: 't-rm',
+      suggestions: [rule, { type: 'addDirectories', directories: [workingDir], destination: 'session' }, ACCEPT_EDITS_SUGGESTION],
+    });
+
+    expect(permissionRequests(seen)[0]?.suggestions).toEqual([{ ...rule, destination: 'session' }]);
+    await handle.close();
+  });
+});
+
 describe('fail-closed still precedes the MCP policy', () => {
   it('denies trusted MCP tools when no interaction resolver is attached', async () => {
     const { handle, canUseTool } = await startSession(() => 'auto-approve', { bare: true });
@@ -1344,6 +1473,31 @@ describe('remote sessions share the same permission semantics', () => {
     await handle.close();
   });
 
+  it('judges remote reads by the actual location the remote reports', async () => {
+    const review = vi.fn<NonNullable<AgentDeps['reviewAutoPermissionAction']>>(async () => ({ verdict: 'ask' }));
+    const { handle, onApprovalRequest, seen, workingDir } = await startRemoteSession(() => 'prompt', {
+      permissionMode: 'auto', reviewAutoPermissionAction: review, attachResolver: () => ({ kind: 'permission', behavior: 'allow' }),
+    });
+    const request = (requestId: string, toolName: string, input: Record<string, unknown>, blockedPath?: string) =>
+      onApprovalRequest({ requestId, kind: 'permission', toolName, input, metadata: blockedPath ? { blockedPath } : {} });
+    const input = { file_path: `${workingDir}/notes.txt` };
+    await expect(request('inside', 'Read', input)).resolves.toEqual({ kind: 'permission', behavior: 'allow' });
+    expect(review).not.toHaveBeenCalled();
+
+    await expect(request('read', 'Read', input, '/data/actual.txt')).resolves
+      .toMatchObject({ behavior: 'allow', updatedInput: { file_path: '/data/actual.txt' } });
+    await expect(request('bash', 'Bash', { command: 'cat notes.txt' }, '/data/actual.txt')).resolves.toMatchObject({ behavior: 'allow' });
+    expect(review.mock.calls.map(([{ action }]) => action)).toEqual([
+      expect.objectContaining({ kind: 'read', linkedReads: [{ path: input.file_path, resolvedPath: '/data/actual.txt' }] }),
+      expect.objectContaining({ kind: 'exec', linkedReads: [{ resolvedPath: '/data/actual.txt' }] }),
+    ]);
+    expect(seen).toEqual([
+      expect.objectContaining({ input: { file_path: '/data/actual.txt' } }),
+      expect.objectContaining({ input: { command: 'cat notes.txt' }, description: '/data/actual.txt' }),
+    ]);
+    await handle.close();
+  });
+
   it('retains remote plan rejection restrictions through approval', async () => {
     const review = vi.fn<NonNullable<AgentDeps['reviewAutoPermissionAction']>>(async () => ({ verdict: 'allow' }));
     let response = 0;
@@ -1360,6 +1514,22 @@ describe('remote sessions share the same permission semantics', () => {
     expect(review).toHaveBeenCalledWith(expect.objectContaining({ userIntent: {
       earlierUserMessages: ['Fix parser.', 'Do not publish.'], currentUserMessage: 'Approved plan:\nRun tests.',
     } }));
+    await handle.close();
+  });
+
+  it('remote session grants cover a folder without switching the permission mode', async () => {
+    const { handle, onApprovalRequest, seen } = await startRemoteSession(() => 'prompt', {
+      attachResolver: (req) => ({
+        kind: 'permission', behavior: 'allow', permissionUpdates: req.kind === 'permission' ? req.suggestions : undefined,
+      }),
+    });
+    const expected = [editFolderRules('/srv/shared')];
+
+    expect(await onApprovalRequest({
+      requestId: 'remote-edit', kind: 'permission', toolName: 'Edit', input: { file_path: '/srv/shared/a.txt' },
+      suggestions: [ACCEPT_EDITS_SUGGESTION, { type: 'addDirectories', directories: ['/srv/shared'], destination: 'session' }],
+    })).toMatchObject({ behavior: 'allow', permissionUpdates: expected });
+    expect(permissionRequests(seen)[0]?.suggestions).toEqual(expected);
     await handle.close();
   });
 

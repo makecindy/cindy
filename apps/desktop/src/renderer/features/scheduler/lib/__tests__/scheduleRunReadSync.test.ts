@@ -201,6 +201,25 @@ it('maps internal remote schedule refresh results to localized reasons', () => {
   expect(formatScheduleReadSyncError(t, { failed: [], firstError: '[DEVICE_LINK_ACCESS_REVOKED]' })).toBe(
     'ccAgent.layout.markAllReadRefreshReason.revoked',
   );
+  expect(formatScheduleReadSyncError(t, { failed: [], firstError: 'ACCESS_REVOKED' })).toBe(
+    'ccAgent.layout.markAllReadRefreshReason.revoked',
+  );
+  for (const error of [
+    '[DEVICE_LINK_TIMEOUT] Invoke timed out',
+    "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_OFFLINE] Device offline",
+    '[DEVICE_LINK_NOT_CONNECTED] Not connected',
+    '[DEVICE_LINK_DEVICE_UNRESPONSIVE] Device unresponsive',
+    '[DEVICE_LINK_BUSY] Device busy',
+    'INVOKE_TIMEOUT',
+    'DEVICE_OFFLINE',
+    'LINK_NOT_OPEN',
+    'PEER_RESET',
+    'BACKPRESSURE',
+  ]) {
+    expect(formatScheduleReadSyncError(t, { failed: ['run-1'], firstError: error })).toBe(
+      'ccAgent.layout.markAllReadRefreshReason.gaveUp',
+    );
+  }
   expect(formatScheduleReadSyncError(t, { failed: ['run-1'], firstError: 'db locked' })).toBe('db locked');
 });
 
@@ -442,4 +461,29 @@ it('drains a pending read queued after a recovery flush already started or compl
     expect(remoteProjectsStore.getPendingScheduleRunReads('remote-device')).toEqual([]);
   });
   expect(invoke).toHaveBeenCalledWith('remote-device', 'maker:schedule:mark-run-read', ['run-arrived-during-flush']);
+});
+
+it('marks remote runs read without an error when the peer answers the second refresh', async () => {
+  vi.useFakeTimers();
+  setDataOwnerGeneration('owner', 1);
+  vi.mocked(refreshRemoteScheduleMirror).mockReset();
+  try {
+    let refreshes = 0;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel !== 'maker:schedule:list-sidebar-index-runs') return undefined;
+      refreshes += 1;
+      if (refreshes === 1) {
+        throw new Error('[DEVICE_LINK_NOT_CONNECTED] peer is listed online but could not be reached yet');
+      }
+      return { runs: [] };
+    });
+    (window as unknown as { electronAPI: unknown }).electronAPI = { deviceLink: { invoke } };
+    const marked = markScheduleRunsReadAndSync(['run-1'], 'studio');
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(marked).resolves.toEqual({ processed: ['run-1'], failed: [] });
+    expect(refreshes).toBe(2);
+  } finally {
+    setDataOwnerGeneration(null);
+    vi.useRealTimers();
+  }
 });

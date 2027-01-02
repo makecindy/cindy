@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:model-price-override:reset:v2",
+  "row": "| `maker:model-price-override:reset:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

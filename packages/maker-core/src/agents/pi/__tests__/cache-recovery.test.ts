@@ -95,6 +95,36 @@ describe('Pi native cache recovery', () => {
   const opaque = failure('fixture API error (400): {"error":{"code":"upstream_rejected","message":"The upstream rejected the request","type":"invalid_request_error"}}');
   const explicit = failure('400: {"error":{"param":"prompt_cache_options","message":"Unsupported parameter: prompt_cache_options"}}');
 
+  it.each(['changed payload', 'changed route identity', 'new input', 'session switch'])(
+    'does not reuse a failed thinking projection after %s', async change => {
+      const h = fixture();
+      h.fresh();
+      const payload = { model: 'wire', messages: [
+        { role: 'assistant', content: 'Earlier answer', reasoning_opaque: 'fixture-opaque' },
+        { role: 'user', content: 'Continue' },
+      ] };
+      const rejected = failure('400: ' + JSON.stringify({ error: {
+        message: 'Copilot: messages.0.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.',
+      } }));
+      const transient = failure('502: temporary gateway failure');
+      expect(await h.request([rejected, transient], {}, undefined, model, payload))
+        .toMatchObject([{ type: 'error', error: { errorMessage: transient.error.errorMessage } }]);
+      expect(h.sent).toEqual([payload, { ...payload, messages: [
+        { role: 'assistant', content: 'Earlier answer' }, payload.messages[1],
+      ] }]);
+
+      const next = change === 'changed payload' ? { ...payload, temperature: 0.5 } : payload;
+      const options = change === 'changed route identity' ? { apiKey: 'other-fixture-key' } : {};
+      if (change === 'new input') h.fresh();
+      if (change === 'session switch') h.handlers.get('session_switch')!();
+      expect(await h.request([success], options, undefined, model, next)).toEqual([success]);
+      expect(h.sent.at(-1)).toEqual(next);
+      h.fresh();
+      await h.request([success], {}, undefined, model, payload);
+      expect(h.sent.at(-1)).toEqual(payload);
+    },
+  );
+
   it.each([['opaque', opaque], ['explicit', explicit]] as const)(
     'recovers an options-only Responses request and learns the successful %s contrast for its route', async (evidence, rejected) => {
       const h = fixture(false, responsesModel);
@@ -703,5 +733,37 @@ describe('Pi native cache recovery', () => {
     h.files.set('/compat.json', JSON.stringify({ routes: { [key]: { supportsLongCacheRetention: false, learnedAt: 1, evidence: 'opaque' } } }));
     h.fresh(); await h.request([success]);
     expect(h.sent[0]).toHaveProperty('prompt_cache_key');
+  });
+
+  it.each([
+    '400: {"error":{"type":"api_error","message":"Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes"}}',
+    '400: {"error":{"type":"api_error","message":"Upstream request failed: BadRequest.TooLarge"}}',
+    'fixture API error (400): {"error":{"message":"Exceeded limit on max bytes to request body: 16777216"}}',
+    '400: {"error":{"message":"Failed to buffer the request body: length limit exceeded"}}',
+  ])('skips cache recovery retry for request-body-limit 400: %s', async (errorMessage) => {
+    const h = fixture();
+    h.fresh();
+    const output = await h.request([failure(errorMessage), success]);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]).toEqual(body);
+    expect(output).toEqual([expect.objectContaining({
+      type: 'error',
+      error: expect.objectContaining({ errorMessage, cindyCacheRecoveryHandled: true }),
+    })]);
+    expect(h.record()).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'explicit cache parameter rejection', errorMessage: emptyParamRejection, evidence: 'explicit' },
+    { label: 'opaque 400 invalid parameter', errorMessage: '400: {"error":{"message":"invalid parameter"}}', evidence: 'opaque' },
+  ])('still recovers genuine cache-compatible 400 errors ($label)', async ({ errorMessage, evidence }) => {
+    const h = fixture();
+    h.fresh();
+    const output = await h.request([failure(errorMessage), success]);
+    expect(output).toEqual([success]);
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[0]).toHaveProperty('prompt_cache_key');
+    expect(h.sent[1]).not.toHaveProperty('prompt_cache_key');
+    expect(h.record()).toMatchObject({ evidence });
   });
 });

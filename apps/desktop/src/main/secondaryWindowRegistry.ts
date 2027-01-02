@@ -1,4 +1,4 @@
-import type { BrowserWindow } from 'electron';
+import type { BrowserWindow, WebContents } from 'electron';
 
 export interface SecondaryWindowBootInfo {
   bootSession: string;
@@ -75,10 +75,12 @@ const NON_BOT_SEGMENTS = new Set(['list', 'roster', 'market', 'groups', 'remote'
 const secondaryWindows = new Set<BrowserWindow>();
 const secondaryWindowMeta = new WeakMap<BrowserWindow, SecondaryWindowMeta>();
 const prewarmedSecondaryWindows = new WeakSet<BrowserWindow>();
+const secondaryWindowsByContents = new WeakMap<WebContents, BrowserWindow>();
 let windowOrderSequence = 0;
 
 export function markPrewarmedSecondaryWindow(win: BrowserWindow): void {
   prewarmedSecondaryWindows.add(win);
+  if (win.webContents) secondaryWindowsByContents.set(win.webContents, win);
 }
 
 export function unmarkPrewarmedSecondaryWindow(win: BrowserWindow): void {
@@ -299,12 +301,21 @@ export function parseSecondaryWindowUrlTarget(
   }
 }
 
+export function getSecondaryWindowSessionDeviceId(win: BrowserWindow): string | null {
+  const meta = secondaryWindowMeta.get(win);
+  const { target } = parseSecondaryWindowUrlTarget(readWindowUrl(win), meta);
+  if (!target) return null;
+  if (target.kind === 'session') return normalizeDeviceId(target.deviceId);
+  return target.kind === 'companion' ? normalizeDeviceId(target.deviceId) ?? 'local' : null;
+}
+
 export function registerSecondaryAppWindow(
   win: BrowserWindow,
   bootInfo: SecondaryWindowBootInfo,
 ): void {
   const order = ++windowOrderSequence;
   secondaryWindows.add(win);
+  if (win.webContents) secondaryWindowsByContents.set(win.webContents, win);
   secondaryWindowMeta.set(win, {
     createdOrder: order,
     lastFocusedOrder: order,
@@ -382,6 +393,11 @@ export function unregisterSecondaryAppWindow(win: BrowserWindow): void {
 
 export function isSecondaryAppWindow(win: BrowserWindow | null | undefined): boolean {
   return Boolean(win && !win.isDestroyed() && secondaryWindows.has(win));
+}
+
+export function findLiveSecondaryWindowByContents(contents: WebContents): BrowserWindow | null {
+  const win = secondaryWindowsByContents.get(contents);
+  return win && (isSecondaryAppWindow(win) || isPrewarmedSecondaryWindow(win)) ? win : null;
 }
 
 export function getSecondaryAppWindows(): ReadonlySet<BrowserWindow> {

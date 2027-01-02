@@ -9,7 +9,13 @@ import type { ProviderView } from '@cindy/model-providers';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { refreshProviderShareFavoriteMembership, refreshProviderShareReceived, resetProviderShareStoreForTests, useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { invalidateRemoteCatalogSnapshots, refreshRemoteCatalogSnapshot } from '@/lib/remoteCatalogSnapshot';
+import { installHiddenAnimationGate } from '@/lib/hiddenAnimationGate';
 import * as providers from '@/hooks/useDeviceProviders';
+import { useDevicesProviders } from '@/hooks/useDevicesProviders';
+import {
+  ROUTED_CATALOG_NEGATIVE_TTL_MS,
+  isRoutedCatalogAuthoritativelyAbsent,
+} from '@/lib/routedCatalogAvailability';
 import {
   evictAllRemoteCapabilities,
   evictDeviceCapabilities,
@@ -136,6 +142,26 @@ afterEach(async () => {
   providers.evictAllDeviceProviders();
   resetControlledModelLocationsForTests();
   resetProviderShareStoreForTests();
+});
+
+it('updates the supplier continuity stamp for the open tab and cross-device favorites', async () => {
+  let stale = true;
+  const invoke = vi.fn(async () => ({ providers: [provider('anthropic')], providerContinuity: { stale, remainingMs: 120000 } }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { deviceLink: { invoke } } });
+  const { result } = await renderHookFixture(() => [
+    providers.useDeviceProviders('supplier'),
+    useDevicesProviders(['supplier'], { retainDisplaySnapshot: true }).get('supplier'),
+  ]);
+  await flushMounted();
+  for (const snapshot of result.current) expect(snapshot).toMatchObject({ providerContinuity: { stale: true } });
+  stale = false;
+  await act(async () => {
+    providers.evictDeviceProviders('supplier', { retainDisplaySnapshot: true });
+    await providers.prefetchDeviceProviders('supplier', { revalidate: true });
+  });
+  expect(invoke).toHaveBeenCalledTimes(2);
+  await flushMounted();
+  for (const snapshot of result.current) expect(snapshot).toMatchObject({ providerContinuity: { stale: false } });
 });
 
 describe('mounted provider catalog permanent failures', () => {
@@ -1817,6 +1843,117 @@ describe('received-share model catalog freshness', () => {
     expect(f.providerReads()).toBe(reads + 1);
   });
 
+  describe('while nobody can see the window', () => {
+    let uninstallGate: (() => void) | undefined;
+    afterEach(() => {
+      uninstallGate?.();
+      uninstallGate = undefined;
+      delete (window as { __xdtHiddenAnimationGateLastHidden?: boolean }).__xdtHiddenAnimationGateLastHidden;
+      vi.useRealTimers();
+    });
+
+    async function mountRoutedShare() {
+      vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+      const f = await mountSharePicker();
+      const original = f.invoke.getMockImplementation()!;
+      const routed: string[] = [];
+      f.invoke.mockImplementation(async (device, channel, ...args: unknown[]) => {
+        if (channel !== CONTROLLED_MODEL_CATALOG_CHANNEL) return original(device, channel);
+        const request = (args[0] as { channel: string }[])[0];
+        routed.push(request.channel);
+        return original(device, request.channel);
+      });
+      let hiddenChanged: (hidden: boolean, physicalHidden?: boolean) => void = () => undefined;
+      Object.assign(window.electronAPI, {
+        onWindowHiddenChange: (listener: typeof hiddenChanged) => {
+          hiddenChanged = listener;
+          return () => undefined;
+        },
+      });
+      uninstallGate = installHiddenAnimationGate();
+      const target = modelCatalogKey('share:a', 'task-host')!;
+      const hook = await renderHookFixture(() => providers.useDeviceProviders(target));
+      await flushMounted();
+      return {
+        f, hook, routed,
+        reads: () => f.invoke.mock.calls.length,
+        lock: async () => { await act(async () => { hiddenChanged(true, false); }); await flushMounted(); },
+        unlock: async () => { await act(async () => { hiddenChanged(false); }); await flushMounted(); },
+        pollFor: async (minutes: number, next: () => ProviderShareReceived[] = () => [receivedShare()]) => {
+          for (let minute = 0; minute < minutes; minute += 1) {
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); f.push(next()); });
+            await flushMounted();
+          }
+        },
+      };
+    }
+
+    it('stops rereading an unchanged share every minute while locked and catches up once on unlock', async () => {
+      const r = await mountRoutedShare();
+      await r.pollFor(1);
+      expect(r.routed.slice(-4).sort()).toEqual([
+        'maker:get-capabilities', 'maker:get-capabilities', 'maker:get-capabilities', 'maker:provider:list',
+      ]);
+
+      await r.lock();
+      const lockedFrom = r.routed.length;
+      await r.pollFor(20);
+      expect(r.routed.length).toBe(lockedFrom);
+
+      r.f.setProviders([provider('after-unlock')]);
+      await r.unlock();
+      expect(r.routed.length).toBe(lockedFrom + 4);
+      expect(r.hook.result.current.providers[0]?.id).toBe('after-unlock');
+
+      await r.lock();
+      await r.unlock();
+      expect(r.routed.length).toBe(lockedFrom + 4);
+    });
+
+    it('keeps the visible cadence for an hour and only renews expiring snapshots over a locked hour', async () => {
+      const r = await mountRoutedShare();
+      const trusted = { stale: false, remainingMs: PROVIDER_METADATA_TRUST_MS };
+      r.f.setContinuity({ provider: trusted, capabilities: trusted });
+      const start = r.routed.length;
+      await r.pollFor(60);
+      const visible = r.routed.length - start;
+      await r.lock();
+      const lockedFrom = r.routed.length;
+      await r.pollFor(60);
+      const locked = r.routed.length - lockedFrom;
+      expect(visible).toBe(240);
+      expect(locked).toBeGreaterThan(0);
+      expect(locked).toBeLessThanOrEqual(8);
+      expect(r.hook.result.current.providers[0]?.id).toBe('shared-model-provider');
+    });
+
+    it('still applies a pause immediately and does not reread it on unlock', async () => {
+      const r = await mountRoutedShare();
+      await r.lock();
+      await r.pollFor(1);
+      const beforePause = r.routed.length;
+      r.f.setProviders([]);
+      r.f.setSnapshot(receivedSnapshot([receivedShare({ status: 'paused' })]));
+      await r.pollFor(1, () => [receivedShare({ status: 'paused' })]);
+      expect(r.routed.length).toBeGreaterThan(beforePause);
+      expect(r.hook.result.current.providers).toEqual([]);
+      const reads = r.reads();
+      await r.unlock();
+      expect(r.reads()).toBe(reads);
+    });
+
+    it('drops the owed reread when the account changes before unlock', async () => {
+      const r = await mountRoutedShare();
+      await r.lock();
+      await r.pollFor(1);
+      await act(async () => { setDataOwnerGeneration('next-owner', 9); });
+      await flushMounted();
+      const reads = r.reads();
+      await r.unlock();
+      expect(r.reads()).toBe(reads);
+    });
+  });
+
   it('refreshes the model capability consumer after the settings catalog unmounts', async () => {
     const f = await mountSharePicker();
     await f.unmountCatalog();
@@ -1948,6 +2085,399 @@ describe('received-share model catalog freshness', () => {
       } finally {
         releasePicker();
       }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops background received-share polls and focus retries for a routed share absent from authoritative task-host locations until task-host catalog changes', async () => {
+    const f = await mountSharePicker();
+    await f.unmountCatalog();
+    let onRemotePush: ((event: { deviceId: string; channel: string; payload?: unknown }) => void) | undefined;
+    let hostShares: Array<{ agentDeviceId: string; name: string }> = [];
+    const original = f.invoke.getMockImplementation()!;
+    const routedReads: Array<{ agentDeviceId: string; channel: string }> = [];
+    f.invoke.mockImplementation(async (device, channel, ...args: unknown[]) => {
+      if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+        const request = (args[0] as Array<{ op?: string; agentDeviceId?: string; channel?: string }>)[0];
+        if (request?.op === 'locations') {
+          return { status: 'complete', locations: hostShares } as never;
+        }
+        if (request?.op === 'read' && request.agentDeviceId && request.channel) {
+          routedReads.push({ agentDeviceId: request.agentDeviceId, channel: request.channel });
+          if (!hostShares.some((loc) => loc.agentDeviceId === request.agentDeviceId)) {
+            throw new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+          }
+          return original(device, request.channel);
+        }
+      }
+      return original(device, channel);
+    });
+    const deviceLink = (window as unknown as { electronAPI: { deviceLink: Record<string, unknown> } }).electronAPI.deviceLink;
+    deviceLink.onRemotePush = (cb: typeof onRemotePush) => {
+      onRemotePush = cb;
+      return () => { onRemotePush = undefined; };
+    };
+
+    const target = modelCatalogKey('share:a', 'task-host')!;
+    const hook = await renderHookFixture(() => ({
+      locations: useControlledModelLocations('task-host'),
+      providers: providers.useDeviceProviders(target),
+      capabilities: useAgentCapabilities('claude-code', target),
+    }));
+    await flushMounted();
+    expect(hook.result.current.locations).toEqual([]);
+    expect(hook.result.current.providers.loading).toBe(false);
+    expect(hook.result.current.capabilities.loading).toBe(false);
+
+    const readsAfterMount = routedReads.length;
+    for (let i = 0; i < 4; i++) {
+      await act(async () => { f.push([receivedShare()]); });
+      await flushMounted();
+    }
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await flushMounted();
+    expect(routedReads.length).toBe(readsAfterMount);
+    expect(hook.result.current.providers.loading).toBe(false);
+    expect(hook.result.current.capabilities.loading).toBe(false);
+
+    hostShares = [{ agentDeviceId: 'share:a', name: 'Share A' }];
+    f.setProviders([provider('restored-on-host')]);
+    await act(async () => {
+      onRemotePush?.({ deviceId: 'task-host', channel: CONTROLLED_MODEL_CATALOG_CHANGED, payload: {} });
+    });
+    await flushMounted();
+    expect(hook.result.current.locations).toEqual([{ agentDeviceId: 'share:a', name: 'Share A' }]);
+    expect(hook.result.current.providers.loading).toBe(false);
+    expect(hook.result.current.providers.providers[0]?.id).toBe('restored-on-host');
+    expect(routedReads.length).toBeGreaterThan(readsAfterMount);
+  });
+
+  it('recovers a mounted routed share on focus when it reappears in authoritative task-host locations without a catalog push, without re-reading unchanged locations', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await mountSharePicker();
+      await f.unmountCatalog();
+      let hostShares: Array<{ agentDeviceId: string; name: string }> = [{ agentDeviceId: 'share:a', name: 'Share A' }];
+      f.setProviders([provider('initial-on-host')]);
+      const original = f.invoke.getMockImplementation()!;
+      const routedReads: Array<{ agentDeviceId: string; channel: string }> = [];
+      f.invoke.mockImplementation(async (device, channel, ...args: unknown[]) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const request = (args[0] as Array<{ op?: string; agentDeviceId?: string; channel?: string }>)[0];
+          if (request?.op === 'locations') {
+            return { status: 'complete', locations: hostShares } as never;
+          }
+          if (request?.op === 'read' && request.agentDeviceId && request.channel) {
+            routedReads.push({ agentDeviceId: request.agentDeviceId, channel: request.channel });
+            if (!hostShares.some((loc) => loc.agentDeviceId === request.agentDeviceId)) {
+              throw new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+            }
+            return original(device, request.channel);
+          }
+        }
+        return original(device, channel);
+      });
+
+      const target = modelCatalogKey('share:a', 'task-host')!;
+      const hook = await renderHookFixture(() => ({
+        locations: useControlledModelLocations('task-host'),
+        providers: providers.useDeviceProviders(target),
+        capabilities: useAgentCapabilities('claude-code', target),
+      }));
+      await flushMounted();
+      expect(hook.result.current.locations).toEqual([{ agentDeviceId: 'share:a', name: 'Share A' }]);
+      expect(hook.result.current.providers.providers[0]?.id).toBe('initial-on-host');
+      expect(hook.result.current.providers.error).toBeNull();
+      expect(hook.result.current.capabilities.capabilities).not.toBeNull();
+      expect(hook.result.current.capabilities.error).toBeNull();
+
+      hostShares = [];
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+      expect(hook.result.current.locations).toEqual([]);
+      expect(hook.result.current.providers.loading).toBe(false);
+      expect(hook.result.current.providers.error).toContain('Model source is unavailable on the task computer');
+      expect(hook.result.current.capabilities.loading).toBe(false);
+      expect(hook.result.current.capabilities.error).toContain('Model source is unavailable on the task computer');
+
+      const readsWhileAbsent = routedReads.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+      expect(routedReads.length).toBe(readsWhileAbsent);
+
+      hostShares = [{ agentDeviceId: 'share:a', name: 'Share A' }];
+      f.setProviders([provider('reappeared-on-host')]);
+      const providerReadsBeforeReappear = routedReads.filter((entry) => entry.channel === 'maker:provider:list').length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+      expect(hook.result.current.locations).toEqual([{ agentDeviceId: 'share:a', name: 'Share A' }]);
+      expect(hook.result.current.providers.loading).toBe(false);
+      expect(hook.result.current.providers.error).toBeNull();
+      expect(hook.result.current.providers.providers[0]?.id).toBe('reappeared-on-host');
+      expect(hook.result.current.capabilities.loading).toBe(false);
+      expect(hook.result.current.capabilities.error).toBeNull();
+      expect(hook.result.current.capabilities.capabilities).not.toBeNull();
+      expect(routedReads.filter((entry) => entry.channel === 'maker:provider:list').length).toBe(
+        providerReadsBeforeReappear + 1,
+      );
+
+      const readsAfterRecovery = routedReads.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+      expect(routedReads.length).toBe(readsAfterRecovery);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops the authoritative absence of a route when the task-host provider invalidation discards the locations snapshot', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = await mountSharePicker();
+      await f.unmountCatalog();
+      let hostShares: Array<{ agentDeviceId: string; name: string }> = [{ agentDeviceId: 'share:a', name: 'Share A' }];
+      let holdLocations = false;
+      const original = f.invoke.getMockImplementation()!;
+      f.invoke.mockImplementation(async (device, channel, ...args: unknown[]) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const request = (args[0] as Array<{ op?: string; agentDeviceId?: string; channel?: string }>)[0];
+          if (request?.op === 'locations') {
+            if (holdLocations) return new Promise<never>(() => {});
+            return { status: 'complete', locations: hostShares } as never;
+          }
+          if (request?.op === 'read' && request.agentDeviceId && request.channel) {
+            if (!hostShares.some((loc) => loc.agentDeviceId === request.agentDeviceId)) {
+              throw new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+            }
+            return original(device, request.channel);
+          }
+        }
+        return original(device, channel);
+      });
+
+      const target = modelCatalogKey('share:a', 'task-host')!;
+      await renderHookFixture(() => ({
+        locations: useControlledModelLocations('task-host'),
+        providers: providers.useDeviceProviders(target),
+      }));
+      await flushMounted();
+
+      hostShares = [];
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+      expect(isRoutedCatalogAuthoritativelyAbsent(target)).toBe(true);
+
+      holdLocations = true;
+      await act(async () => { providers.evictDeviceProviders('task-host'); });
+      expect(isRoutedCatalogAuthoritativelyAbsent(target)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves a refused routed share negative cache across unchanged complete and degraded focus refreshes until TTL expiry while recovering genuinely added sources', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      const f = await mountSharePicker();
+      await f.unmountCatalog();
+      let locationsStatus: 'complete' | 'degraded' = 'complete';
+      let hostShares: Array<{ agentDeviceId: string; name: string }> = [
+        { agentDeviceId: 'share:a', name: 'Share A' },
+      ];
+      let shareARefused = true;
+      const original = f.invoke.getMockImplementation()!;
+      const routedReads: Array<{ agentDeviceId: string; channel: string }> = [];
+      f.invoke.mockImplementation(async (device, channel, ...args: unknown[]) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const request = (args[0] as Array<{ op?: string; agentDeviceId?: string; channel?: string }>)[0];
+          if (request?.op === 'locations') {
+            return { status: locationsStatus, locations: hostShares } as never;
+          }
+          if (request?.op === 'read' && request.agentDeviceId && request.channel) {
+            routedReads.push({ agentDeviceId: request.agentDeviceId, channel: request.channel });
+            if (!hostShares.some((loc) => loc.agentDeviceId === request.agentDeviceId)) {
+              throw new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+            }
+            if (request.agentDeviceId === 'share:a' && shareARefused) {
+              throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
+            }
+            if (request.channel === 'maker:provider:list') {
+              return { providers: [provider(request.agentDeviceId === 'share:b' ? 'restored-b' : 'restored-a')] };
+            }
+            return capabilities;
+          }
+        }
+        return original(device, channel);
+      });
+
+      const shareA = receivedShare({ shareId: 'a' });
+      const shareB = receivedShare({ shareId: 'b' });
+      const routeA = modelCatalogKey('share:a', 'task-host')!;
+      const routeB = modelCatalogKey('share:b', 'task-host')!;
+      f.setSnapshot(receivedSnapshot([shareA, shareB]));
+
+      const hook = await renderHookFixture(() => ({
+        locations: useControlledModelLocations('task-host'),
+        providersA: providers.useDeviceProviders(routeA),
+        providersB: providers.useDeviceProviders(routeB),
+      }));
+      await flushMounted();
+
+      const readsForA = () => routedReads.filter((entry) => entry.agentDeviceId === 'share:a').length;
+      const readsForB = () => routedReads.filter((entry) => entry.agentDeviceId === 'share:b').length;
+      expect(hook.result.current.providersA.error).toContain('REMOTE_AGENT_SHARE_PAUSED');
+      const initialReadsA = readsForA();
+      expect(initialReadsA).toBeGreaterThan(0);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      await act(async () => { f.push([shareA, shareB]); });
+      await flushMounted();
+      expect(readsForA()).toBe(initialReadsA);
+
+      locationsStatus = 'degraded';
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      await act(async () => { f.push([shareA, shareB]); });
+      await flushMounted();
+      expect(readsForA()).toBe(initialReadsA);
+
+      const readsBBeforeAdd = readsForB();
+      locationsStatus = 'complete';
+      hostShares = [
+        { agentDeviceId: 'share:a', name: 'Share A' },
+        { agentDeviceId: 'share:b', name: 'Share B' },
+      ];
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+      expect(readsForB()).toBeGreaterThan(readsBBeforeAdd);
+      expect(hook.result.current.providersB.providers[0]?.id).toBe('restored-b');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      await act(async () => { f.push([shareA, shareB]); });
+      await flushMounted();
+      expect(readsForA()).toBe(initialReadsA);
+
+      shareARefused = false;
+      await act(async () => { await vi.advanceTimersByTimeAsync(ROUTED_CATALOG_NEGATIVE_TTL_MS); });
+      await act(async () => { f.push([shareA, shareB]); });
+      await flushMounted();
+      expect(readsForA()).toBeGreaterThan(initialReadsA);
+      expect(hook.result.current.providersA.providers[0]?.id).toBe('restored-a');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears a brief absence refusal on unchanged complete and degraded focus refreshes while keeping co-listed access refusals suppressed', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      const f = await mountSharePicker();
+      await f.unmountCatalog();
+      let locationsStatus: 'complete' | 'degraded' = 'complete';
+      const hostShares = [
+        { agentDeviceId: 'share:a', name: 'Share A' },
+        { agentDeviceId: 'share:b', name: 'Share B' },
+      ];
+      let shareBAbsent = false;
+      let shareBProviderId = 'initial-b';
+      const original = f.invoke.getMockImplementation()!;
+      const routedReads: Array<{ agentDeviceId: string; channel: string }> = [];
+      f.invoke.mockImplementation(async (device, channel, ...args: unknown[]) => {
+        if (channel === CONTROLLED_MODEL_CATALOG_CHANNEL) {
+          const request = (args[0] as Array<{ op?: string; agentDeviceId?: string; channel?: string }>)[0];
+          if (request?.op === 'locations') {
+            return { status: locationsStatus, locations: hostShares } as never;
+          }
+          if (request?.op === 'read' && request.agentDeviceId && request.channel) {
+            routedReads.push({ agentDeviceId: request.agentDeviceId, channel: request.channel });
+            if (request.agentDeviceId === 'share:a') {
+              throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
+            }
+            if (request.agentDeviceId === 'share:b') {
+              if (shareBAbsent) {
+                throw new Error('[PRECONDITION_FAILED] Model source is unavailable on the task computer');
+              }
+              if (request.channel === 'maker:provider:list') {
+                return { providers: [provider(shareBProviderId)] };
+              }
+              return capabilities;
+            }
+          }
+        }
+        return original(device, channel);
+      });
+
+      const shareA = receivedShare({ shareId: 'a' });
+      const shareB = receivedShare({ shareId: 'b' });
+      const routeA = modelCatalogKey('share:a', 'task-host')!;
+      const routeB = modelCatalogKey('share:b', 'task-host')!;
+      f.setSnapshot(receivedSnapshot([shareA, shareB]));
+
+      const hook = await renderHookFixture(() => ({
+        locations: useControlledModelLocations('task-host'),
+        providersA: providers.useDeviceProviders(routeA),
+        providersB: providers.useDeviceProviders(routeB),
+      }));
+      await flushMounted();
+
+      const readsForA = () => routedReads.filter((entry) => entry.agentDeviceId === 'share:a').length;
+      const readsForB = () => routedReads.filter((entry) => entry.agentDeviceId === 'share:b').length;
+      expect(hook.result.current.providersA.error).toContain('REMOTE_AGENT_SHARE_PAUSED');
+      expect(hook.result.current.providersB.providers[0]?.id).toBe('initial-b');
+      const initialReadsA = readsForA();
+
+      shareBAbsent = true;
+      await act(async () => { await refreshRemoteCatalogSnapshot('share:b'); });
+      await flushMounted();
+      expect(hook.result.current.providersB.error).toContain('Model source is unavailable on the task computer');
+
+      shareBAbsent = false;
+      shareBProviderId = 'restored-b-complete';
+      const readsBBeforeCompleteFocus = readsForB();
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      await act(async () => { f.push([shareA, shareB]); });
+      await flushMounted();
+      expect(readsForB()).toBeGreaterThan(readsBBeforeCompleteFocus);
+      expect(hook.result.current.providersB.providers[0]?.id).toBe('restored-b-complete');
+      expect(readsForA()).toBe(initialReadsA);
+
+      shareBAbsent = true;
+      await act(async () => { await refreshRemoteCatalogSnapshot('share:b'); });
+      await flushMounted();
+      expect(hook.result.current.providersB.error).toContain('Model source is unavailable on the task computer');
+
+      locationsStatus = 'degraded';
+      shareBAbsent = false;
+      shareBProviderId = 'restored-b-degraded';
+      const readsBBeforeDegradedFocus = readsForB();
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_CATALOG_FRESH_MS + 1_000); });
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      await flushMounted();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      await act(async () => { f.push([shareA, shareB]); });
+      await flushMounted();
+      expect(readsForB()).toBeGreaterThan(readsBBeforeDegradedFocus);
+      expect(hook.result.current.providersB.providers[0]?.id).toBe('restored-b-degraded');
+      expect(readsForA()).toBe(initialReadsA);
     } finally {
       vi.useRealTimers();
     }

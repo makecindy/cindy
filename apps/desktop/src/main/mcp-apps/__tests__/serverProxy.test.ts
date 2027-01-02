@@ -1,3 +1,4 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getLiziMcpSessionContext } from '@cindy/mcps';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -5,7 +6,7 @@ import { startCodexHttpBridge, withMcpRouteIdentity } from '../../mcp-integratio
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import type { RequestHandlerExtra, RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -24,6 +25,7 @@ import {
   GetTaskResultSchema,
   ListTasksResultSchema,
   CallToolResultSchema,
+  ErrorCode,
   ResultSchema,
   ListRootsRequestSchema,
   RootsListChangedNotificationSchema,
@@ -38,13 +40,15 @@ import {
   type CompleteResult,
   type ServerCapabilities,
   type ClientCapabilities,
+  type ServerNotification,
   type ServerRequest,
 } from '@modelcontextprotocol/sdk/types.js';
 import { startMockAppServer } from '../../../../scripts/mcp-apps-mock.mjs';
 import { McpAppsHost } from '../host.js';
 import { AppToolCancellation } from '../toolCancellation.js';
-import { AppConnection } from '../connection.js';
-import { createAppServerProxy } from '../serverProxy.desktop.js';
+import { AppConnection, type AppServerConfig } from '../connection.js';
+import { authorizedFetch, login } from '../oauth.js';
+import { createAppServerProxy, readInitializeIssue } from '../serverProxy.desktop.js';
 import { setMcpAppsHost, registerAppServer, clearAppServerConfigs } from '../runtime.js';
 
 const capabilities: ServerCapabilities = {
@@ -890,4 +894,874 @@ it('snapshots the configured MCP name and overwrites upstream custom identity', 
   registerAppServer(f.config.id, () => ({ ...f.config, name: undefined }));
   await f.client.callTool({ name: 'plain' });
   expect(f.writeCard.mock.calls.at(-1)![2].tool._meta).not.toHaveProperty('cindy/custom-mcp');
+});
+
+describe('remote MCP initialize failure diagnostics', () => {
+  const oauth = {
+    fetch: (_server: URL, _ports: unknown, input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init),
+  } as unknown as NonNullable<import('../connection.js').AppServerConfig['oauth']>;
+
+  describe.each(['http', 'sse'] as const)('%s settings diagnostics', (transport) => {
+    it.each([
+      [401, 'Bearer resource_metadata="SECRET"', 'oauth'],
+      [401, 'Basic realm="SECRET"', 'unauthorized'],
+      [401, 'Basic realm="private, Bearer access"', 'unauthorized'],
+      [401, 'Basic realm="private\\", Bearer access", Bearer = "SECRET"', 'unauthorized'],
+      [401, 'Basic realm="private, access", bEaReR realm="SECRET"', 'oauth'],
+      [401, '', 'unauthorized'],
+      [503, '', 'server'],
+      [502, '', 'server'],
+      [0, '', 'network'],
+    ] as const)('reports %i %s and clears on reconnect or replacement', async (status, challenge, category) => {
+      const config = {
+        id: 'settings', transport, url: transport === 'http' ? endpoint.url : endpoint.sseUrl, oauth,
+      };
+      const owner = {};
+      const host = new McpAppsHost({
+        localPluginEnvironment: () => undefined, owner: () => owner, config: () => config,
+        readCard: async () => { throw new Error('No App'); },
+        writeCard: vi.fn(), authorizeTool: async () => {}, sendMessage: async () => {},
+      });
+      setMcpAppsHost(host);
+      registerAppServer(config.id, () => config);
+      const connect = async () => {
+        const facade = createAppServerProxy(() => config, { agentKind: 'codex', sessionId: 'task', workingDir: '' });
+        const client = new Client({ name: 'model', version: '1' });
+        const [a, b] = InMemoryTransport.createLinkedPair();
+        cleanup.push(async () => { await client.close(); await facade.close(); await host.reset(); });
+        await facade.connect(b);
+        await client.connect(a);
+      };
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        if (!status) throw new Error('SECRET');
+        return new Response('SECRET', { status, headers: challenge ? { 'www-authenticate': challenge } : {} });
+      });
+      try {
+        await expect(connect()).rejects.toThrow('MCP_APP_INITIALIZE_FAILED');
+      } finally {
+        fetchMock.mockRestore();
+      }
+      expect(readInitializeIssue(owner, config.id)).toStrictEqual(status ? { category, httpStatus: status } : { category });
+      expect(readInitializeIssue({}, config.id)).toBeUndefined();
+      if (status === 502) registerAppServer(config.id, () => ({ ...config, headers: { 'x-key': 'changed' } }));
+      else await connect();
+      expect(readInitializeIssue(owner, config.id)).toBeUndefined();
+    });
+
+    it.each([
+      ['unauthorized', 'a saved Bearer token', { headers: { Authorization: 'Bearer SECRET' }, oauth }],
+      ['unauthorized', 'an Authorization header', { headers: { authorization: 'Bearer SECRET' }, oauth }],
+      ['oauth', 'an ordinary custom header', { headers: { 'X-Api-Key': 'SECRET' }, oauth }],
+      ['unauthorized', 'custom headers without an OAuth provider', { headers: { 'X-Api-Key': 'SECRET' } }],
+      ['unauthorized', 'no OAuth provider', {}],
+    ] as const)('reports a Bearer challenge as %s with %s', async (category, _label, extra) => {
+      const config = { id: 'settings', transport, url: transport === 'http' ? endpoint.url : endpoint.sseUrl, ...extra };
+      const owner = {};
+      const host = new McpAppsHost({
+        localPluginEnvironment: () => undefined, owner: () => owner, config: () => config,
+        readCard: async () => { throw new Error('No App'); },
+        writeCard: vi.fn(), authorizeTool: async () => {}, sendMessage: async () => {},
+      });
+      setMcpAppsHost(host);
+      registerAppServer(config.id, () => config);
+      const facade = createAppServerProxy(() => config, { agentKind: 'codex', sessionId: 'task', workingDir: '' });
+      const client = new Client({ name: 'model', version: '1' });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      cleanup.push(async () => { await client.close(); await facade.close(); await host.reset(); });
+      await facade.connect(b);
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('SECRET', {
+        status: 401, headers: { 'www-authenticate': 'Bearer realm="SECRET"' },
+      }));
+      try {
+        await expect(client.connect(a)).rejects.toThrow('MCP_APP_INITIALIZE_FAILED');
+      } finally {
+        fetchMock.mockRestore();
+      }
+      expect(readInitializeIssue(owner, config.id)).toStrictEqual({ category, httpStatus: 401 });
+    });
+  });
+
+  function diagnosticProxy(config: { id: string; transport: 'http' | 'sse'; url: string }) {
+    const owner = {};
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined, owner: () => owner, config: () => config,
+      readCard: async () => { throw new Error('No App'); },
+      writeCard: vi.fn(), authorizeTool: async () => {}, sendMessage: async () => {},
+    });
+    setMcpAppsHost(host);
+    const open = () => {
+      const facade = createAppServerProxy(() => ({ ...config }), { agentKind: 'codex', sessionId: 'task', workingDir: '' });
+      const client = new Client({ name: 'model', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      cleanup.push(async () => {
+        await client.close().catch(() => {});
+        await facade.close().catch(() => {});
+        await host.reset().catch(() => {});
+      });
+      return { facade, client, clientTransport, serverTransport };
+    };
+    return { owner, open };
+  }
+
+  it('keeps the newer registration hint when an older initialization succeeds later', async () => {
+    const config = {
+      id: 'settings', transport: 'http' as const, url: endpoint.url,
+      oauth: {
+        fetch: (_server: URL, _ports: unknown, input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init),
+      } as unknown as NonNullable<import('../connection.js').AppServerConfig['oauth']>,
+    };
+    const { owner, open } = diagnosticProxy(config);
+    registerAppServer(config.id, () => ({ ...config }));
+    const first = open();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const realFetch = globalThis.fetch;
+    let pendingStarted = false;
+    let unauthorized = false;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (!pendingStarted) {
+        pendingStarted = true;
+        started.resolve();
+        return release.promise.then(() => realFetch(input, init));
+      }
+      if (unauthorized) {
+        return Promise.resolve(new Response('SECRET', { status: 401, headers: { 'www-authenticate': 'Bearer realm="SECRET"' } }));
+      }
+      return realFetch(input, init);
+    });
+    let firstConnect: Promise<unknown> | undefined;
+    try {
+      await first.facade.connect(first.serverTransport);
+      firstConnect = first.client.connect(first.clientTransport).catch(error => error);
+      await started.promise;
+      registerAppServer(config.id, () => ({ ...config }));
+      const second = open();
+      unauthorized = true;
+      await second.facade.connect(second.serverTransport);
+      await expect(second.client.connect(second.clientTransport)).rejects.toThrow('MCP_APP_INITIALIZE_FAILED');
+      expect(readInitializeIssue(owner, config.id)).toStrictEqual({ category: 'oauth', httpStatus: 401 });
+      unauthorized = false;
+      release.resolve();
+      expect(await firstConnect).not.toBeInstanceOf(Error);
+      expect(readInitializeIssue(owner, config.id)).toStrictEqual({ category: 'oauth', httpStatus: 401 });
+    } finally {
+      release.resolve();
+      fetchMock.mockRestore();
+      await firstConnect?.catch(() => {});
+    }
+  });
+
+  it('does not let an older initialization failure affect a newer registration', async () => {
+    const config = {
+      id: 'settings', transport: 'http' as const, url: endpoint.url,
+      oauth: {
+        fetch: (_server: URL, _ports: unknown, input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init),
+      } as unknown as NonNullable<import('../connection.js').AppServerConfig['oauth']>,
+    };
+    const { owner, open } = diagnosticProxy(config);
+    registerAppServer(config.id, () => ({ ...config }));
+    const first = open();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (calls++ === 0) {
+        started.resolve();
+        return release.promise.then(() => new Response('SECRET', { status: 401, headers: { 'www-authenticate': 'Bearer realm="SECRET"' } }));
+      }
+      return realFetch(input, init);
+    });
+    let firstConnect: Promise<unknown> | undefined;
+    try {
+      await first.facade.connect(first.serverTransport);
+      firstConnect = first.client.connect(first.clientTransport).catch(error => error);
+      await started.promise;
+      registerAppServer(config.id, () => ({ ...config }));
+      const second = open();
+      await second.facade.connect(second.serverTransport);
+      await second.client.connect(second.clientTransport);
+      expect(readInitializeIssue(owner, config.id)).toBeUndefined();
+      release.resolve();
+      expect(await firstConnect).toMatchObject({ message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED') });
+      expect(readInitializeIssue(owner, config.id)).toBeUndefined();
+    } finally {
+      release.resolve();
+      fetchMock.mockRestore();
+      await firstConnect?.catch(() => {});
+    }
+  });
+
+  async function initializeError(
+    handler: (request: IncomingMessage, response: ServerResponse) => void,
+    options: {
+      revoke?: () => void;
+      transport?: 'http' | 'sse';
+      oauth?: (origin: string) => AppServerConfig['oauth'];
+    } = {},
+  ) {
+    const { revoke, transport = 'http', oauth } = options;
+    const listener = createServer(handler);
+    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve));
+    const address = listener.address();
+    if (!address || typeof address === 'string') throw new Error('loopback listener unavailable');
+    const oauthPort = oauth?.(`http://127.0.0.1:${address.port}`);
+    const config: AppServerConfig = {
+      id: 'initialize-diagnostic',
+      url: `http://127.0.0.1:${address.port}/${transport === 'sse' ? 'sse' : 'mcp'}?token=SECRET_QUERY_MARKER`,
+      transport,
+      ...(oauthPort ? { oauth: oauthPort } : {}),
+    };
+    const owner = {};
+    const host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner,
+      config: () => config,
+      readCard: async () => {
+        throw new Error('No App');
+      },
+      writeCard: vi.fn(),
+      authorizeTool: async () => {},
+      sendMessage: async () => {},
+    });
+    setMcpAppsHost(host);
+    registerAppServer(config.id, () => config);
+    const facade = createAppServerProxy(() => config, {
+      agentKind: 'codex',
+      sessionId: 'task',
+      workingDir: '',
+    });
+    const client = new Client({ name: 'model', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    let error: unknown;
+    try {
+      await facade.connect(serverTransport);
+      revoke?.();
+      error = await client.connect(clientTransport).then(
+        () => undefined,
+        (failure: unknown) => failure,
+      );
+    } finally {
+      await client.close().catch(() => {});
+      await facade.close().catch(() => {});
+      await host.reset().catch(() => {});
+      listener.closeAllConnections();
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
+    return error;
+  }
+
+  it.each(['http', 'sse'] as const)(
+    'classifies a rejected OAuth refresh over %s as authorization required instead of a network failure',
+    async (transport) => {
+      let tokenRequests = 0;
+      let saved = '';
+      const markRelogin = vi.fn(() => {
+        saved = '';
+      });
+      const error = await initializeError(
+        async (request, response) => {
+          const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+          if (pathname === '/token') {
+            tokenRequests += 1;
+            response.statusCode = 400;
+            response.setHeader('Content-Type', 'application/json');
+            response.end(JSON.stringify({ error: 'invalid_grant' }));
+            return;
+          }
+          response.writeHead(401).end();
+        },
+        {
+          transport,
+          oauth: (origin) => {
+            saved = JSON.stringify({
+              client: { client_id: 'public' },
+              tokens: {
+                access_token: 'access-1',
+                token_type: 'Bearer',
+                refresh_token: 'renew-1',
+                expires_in: 3600,
+              },
+              metadata: {
+                issuer: origin,
+                authorization_endpoint: origin + '/authorize',
+                token_endpoint: origin + '/token',
+                registration_endpoint: origin + '/register',
+                response_types_supported: ['code'],
+                code_challenge_methods_supported: ['S256'],
+                token_endpoint_auth_methods_supported: ['none'],
+              },
+              resource: origin + '/mcp',
+              expires: Date.now() - 1_000,
+            });
+            return {
+              login,
+              fetch: authorizedFetch,
+              read: () => saved,
+              write: (value) => {
+                saved = value;
+              },
+              markRelogin,
+              now: () => Date.now(),
+              open: async () => {},
+            };
+          },
+        },
+      );
+      expect(error).toMatchObject({ code: ErrorCode.InternalError });
+      expect((error as Error).message).toContain('MCP_APP_INITIALIZE_FAILED: unauthorized');
+      expect((error as Error).message).not.toContain('network_error');
+      expect((error as { data?: unknown }).data).toEqual({
+        category: 'unauthorized',
+        hasAuthChallenge: false,
+      });
+      expect(tokenRequests).toBe(1);
+      expect(markRelogin).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    {
+      name: '401 with an authentication challenge',
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="loopback"' },
+      data: { httpStatus: 401, category: 'unauthorized', hasAuthChallenge: true },
+    },
+    {
+      name: '401 without an authentication challenge',
+      status: 401,
+      headers: {},
+      data: { httpStatus: 401, category: 'unauthorized', hasAuthChallenge: false },
+    },
+    {
+      name: 'another 4xx status',
+      status: 404,
+      headers: {},
+      data: { httpStatus: 404, category: 'http_client_error', hasAuthChallenge: false },
+    },
+    {
+      name: '502 status',
+      status: 502,
+      headers: {},
+      data: { httpStatus: 502, category: 'http_server_error', hasAuthChallenge: false },
+    },
+  ])('exposes only status and fixed category for $name', async ({ status, headers, data }) => {
+    const error = await initializeError((_request, response) => {
+      response.writeHead(status, headers).end('SECRET_BODY_MARKER');
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual(data);
+    const exposed = JSON.stringify({
+      message: (error as Error).message,
+      data: (error as { data?: unknown }).data,
+    });
+    expect(exposed).not.toContain('SECRET_BODY_MARKER');
+    expect(exposed).not.toContain('SECRET_QUERY_MARKER');
+    expect(exposed).not.toContain('Bearer realm');
+  });
+
+  it.each(['MCP_OAUTH_STOPPED', 'MCP_OAUTH_CHANGED'])(
+    'does not record a network failure when %s interrupts initialize',
+    async (reason) => {
+      const error = await initializeError(
+        (_request, response) => {
+          response.writeHead(200).end();
+        },
+        {
+          oauth: () => ({
+            login,
+            fetch: async () => {
+              throw new Error(reason);
+            },
+            read: () => '',
+            write: () => {},
+            now: () => Date.now(),
+            open: async () => {},
+          }),
+        },
+      );
+      expect(error).toBeDefined();
+      expect((error as { data?: unknown }).data).toBeUndefined();
+      expect((error as Error).message).not.toContain('network_error');
+    },
+  );
+
+  it('distinguishes a network interruption from an HTTP status', async () => {
+    const error = await initializeError((request) => {
+      request.socket.destroy();
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      category: 'network_error',
+      hasAuthChallenge: false,
+    });
+  });
+
+  it.each([
+    {
+      name: '401 with an authentication challenge',
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="loopback"' },
+      data: { httpStatus: 401, category: 'unauthorized', hasAuthChallenge: true },
+    },
+    {
+      name: '502 status',
+      status: 502,
+      headers: {},
+      data: { httpStatus: 502, category: 'http_server_error', hasAuthChallenge: false },
+    },
+  ])('exposes the same diagnostic over sse for $name', async ({ status, headers, data }) => {
+    const error = await initializeError(
+      (_request, response) => {
+        response.writeHead(status, headers).end('SECRET_BODY_MARKER');
+      },
+      { transport: 'sse' },
+    );
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual(data);
+    expect(JSON.stringify((error as { data?: unknown }).data)).not.toContain('SECRET_BODY_MARKER');
+  });
+
+  it('distinguishes an sse network interruption from an HTTP status', async () => {
+    const error = await initializeError(
+      (request) => {
+        request.socket.destroy();
+      },
+      { transport: 'sse' },
+    );
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      category: 'network_error',
+      hasAuthChallenge: false,
+    });
+  });
+
+  it('reports a network interruption after following a redirect instead of the intermediate redirect', async () => {
+    const error = await initializeError((request, response) => {
+      const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/next') request.socket.destroy();
+      else response.writeHead(307, { location: '/next' }).end('SECRET_BODY_MARKER');
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      category: 'network_error',
+      hasAuthChallenge: false,
+    });
+    expect(JSON.stringify((error as { data?: unknown }).data)).not.toContain('SECRET_BODY_MARKER');
+  });
+
+  it('reports a network interruption after following a redirect over sse instead of the intermediate redirect', async () => {
+    const error = await initializeError(
+      (request, response) => {
+        const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+        if (pathname === '/next') request.socket.destroy();
+        else response.writeHead(307, { location: '/next' }).end('SECRET_BODY_MARKER');
+      },
+      { transport: 'sse' },
+    );
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      category: 'network_error',
+      hasAuthChallenge: false,
+    });
+  });
+
+  it.each([
+    {
+      name: '401 with an authentication challenge',
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="loopback"' },
+      data: { httpStatus: 401, category: 'unauthorized', hasAuthChallenge: true },
+    },
+    {
+      name: '502 status',
+      status: 502,
+      headers: {},
+      data: { httpStatus: 502, category: 'http_server_error', hasAuthChallenge: false },
+    },
+  ])('reports the followed response instead of the intermediate redirect for $name', async ({ status, headers, data }) => {
+    const error = await initializeError((request, response) => {
+      const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/next') response.writeHead(status, headers).end('SECRET_BODY_MARKER');
+      else response.writeHead(307, { location: '/next' }).end('SECRET_BODY_MARKER');
+    });
+    expect((error as { data?: unknown }).data).toEqual(data);
+    expect(JSON.stringify((error as { data?: unknown }).data)).not.toContain('SECRET_BODY_MARKER');
+  });
+
+  it('does not report an intermediate redirect when the followed response is not an MCP response', async () => {
+    const error = await initializeError((request, response) => {
+      const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+      if (pathname === '/next') response.writeHead(200, { 'content-type': 'text/plain' }).end('SECRET_BODY_MARKER');
+      else response.writeHead(307, { location: '/next' }).end('SECRET_BODY_MARKER');
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toBeUndefined();
+  });
+
+  it('still reports a redirect that was not followed', async () => {
+    const error = await initializeError((_request, response) => {
+      response.writeHead(302, { location: '/next' }).end('SECRET_BODY_MARKER');
+    });
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toEqual({
+      httpStatus: 302,
+      category: 'http_redirect',
+      hasAuthChallenge: false,
+    });
+    expect(JSON.stringify((error as { data?: unknown }).data)).not.toContain('SECRET_BODY_MARKER');
+  });
+
+  it('keeps an internal rejection on the original path without diagnostic data', async () => {
+    const error = await initializeError(
+      (_request, response) => {
+        response.writeHead(401).end('SECRET_BODY_MARKER');
+      },
+      { revoke: () => clearAppServerConfigs() },
+    );
+    expect(error).toMatchObject({
+      code: ErrorCode.InternalError,
+      message: expect.stringContaining('MCP_APP_INITIALIZE_FAILED'),
+    });
+    expect((error as { data?: unknown }).data).toBeUndefined();
+  });
+
+  it.each([
+    {
+      name: '401 unauthorized',
+      status: 401,
+      headers: { 'www-authenticate': 'Bearer realm="loopback"' },
+      expected: 'MCP_APP_INITIALIZE_FAILED: HTTP 401 unauthorized',
+    },
+    {
+      name: '404 client error',
+      status: 404,
+      headers: {},
+      expected: 'MCP_APP_INITIALIZE_FAILED: HTTP 404 http_client_error',
+    },
+    {
+      name: '502 server error',
+      status: 502,
+      headers: {},
+      expected: 'MCP_APP_INITIALIZE_FAILED: HTTP 502 http_server_error',
+    },
+  ])('puts only the fixed $name classification in the visible initialize error message', async ({ status, headers, expected }) => {
+    const error = await initializeError((_request, response) => {
+      response.writeHead(status, headers).end('SECRET_BODY_MARKER');
+    });
+    expect((error as Error).message).toContain(expected);
+    expect((error as Error).message).not.toContain('SECRET_BODY_MARKER');
+    expect((error as Error).message).not.toContain('SECRET_QUERY_MARKER');
+    expect((error as Error).message).not.toContain('Bearer realm');
+  });
+
+  it('puts only the fixed network classification in the visible initialize error message', async () => {
+    const error = await initializeError((request) => {
+      request.socket.destroy();
+    });
+    expect((error as Error).message).toContain('MCP_APP_INITIALIZE_FAILED: network_error');
+    expect((error as Error).message).not.toContain('SECRET_QUERY_MARKER');
+  });
+});
+
+describe('proxied request timeout and progress keep-alive', () => {
+  it('allows a proxied tool call to complete after more than 60 seconds', async () => {
+    const f = await fixture();
+    await f.client.listTools();
+    const started = Promise.withResolvers<void>();
+    let upstreamSignal: AbortSignal | undefined;
+    let finish: ((result: CallToolResult) => void) | undefined;
+    f.upstream.server.setRequestHandler(CallToolRequestSchema, (_request, extra) => {
+      upstreamSignal = extra.signal;
+      started.resolve();
+      return new Promise<CallToolResult>((resolve, reject) => {
+        finish = resolve;
+        extra.signal.addEventListener('abort', () => reject(extra.signal.reason), { once: true });
+      });
+    });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      shouldClearNativeTimers: true,
+    });
+    let settled = false;
+    const outcome = f.client
+      .callTool({ name: 'plain' }, CallToolResultSchema, { timeout: 15 * 60_000 })
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(settled).toBe(false);
+      expect(upstreamSignal?.aborted).toBe(false);
+      finish?.({ content: [{ type: 'text', text: 'slow tool result' }] });
+      expect(await outcome).toEqual({
+        value: { content: [{ type: 'text', text: 'slow tool result' }] },
+      });
+    } finally {
+      finish?.({ content: [] });
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows a forwarded non-tool request to complete after more than 60 seconds', async () => {
+    const f = await fixture();
+    const started = Promise.withResolvers<void>();
+    let upstreamSignal: AbortSignal | undefined;
+    let finish: ((result: CompleteResult) => void) | undefined;
+    complete.mockImplementationOnce((_params, signal) => {
+      upstreamSignal = signal;
+      started.resolve();
+      return new Promise<CompleteResult>((resolve, reject) => {
+        finish = resolve;
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      shouldClearNativeTimers: true,
+    });
+    let settled = false;
+    const outcome = f.client
+      .complete(completionParams, { timeout: 15 * 60_000 })
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(settled).toBe(false);
+      expect(upstreamSignal?.aborted).toBe(false);
+      finish?.({ completion: { values: ['slow-completed'] } });
+      expect(await outcome).toEqual({
+        value: { completion: { values: ['slow-completed'] } },
+      });
+    } finally {
+      finish?.({ completion: { values: [] } });
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])(
+    'resets timeout on upstream progress past 10 minutes with downstream progressToken=%s',
+    async (withProgressToken) => {
+      const acquiring = vi.spyOn(AppConnection.prototype, 'getClient');
+      const f = await fixture();
+      await f.client.listTools();
+      const upstreamClient = (await acquiring.mock.results[0]!.value) as Client;
+      let upstreamProgressReceived = 0;
+      const upstreamOnMessage = upstreamClient.transport!.onmessage!;
+      upstreamClient.transport!.onmessage = (message, extra) => {
+        upstreamOnMessage(message, extra);
+        if (isJSONRPCNotification(message) && message.method === 'notifications/progress') {
+          upstreamProgressReceived += 1;
+        }
+      };
+      const downstreamProgressNotifications: unknown[] = [];
+      const downstreamOnMessage = f.clientTransport.onmessage!;
+      f.clientTransport.onmessage = (message, extra) => {
+        if (isJSONRPCNotification(message) && message.method === 'notifications/progress') {
+          downstreamProgressNotifications.push(message.params);
+        }
+        downstreamOnMessage(message, extra);
+      };
+      const started = Promise.withResolvers<void>();
+      let upstreamExtra: RequestHandlerExtra<ServerRequest, ServerNotification> | undefined;
+      let finish: ((result: CallToolResult) => void) | undefined;
+      f.upstream.server.setRequestHandler(CallToolRequestSchema, (_request, extra) => {
+        upstreamExtra = extra;
+        started.resolve();
+        return new Promise<CallToolResult>((resolve, reject) => {
+          finish = resolve;
+          extra.signal.addEventListener('abort', () => reject(extra.signal.reason), { once: true });
+        });
+      });
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'Date'],
+        shouldClearNativeTimers: true,
+      });
+      const progress = vi.fn();
+      let settled = false;
+      const outcome = f.client
+        .callTool({ name: 'plain' }, CallToolResultSchema, {
+          timeout: 20 * 60_000,
+          ...(withProgressToken ? { onprogress: progress } : {}),
+        })
+        .then(
+          (value) => ({ value }),
+          (error) => ({ error }),
+        )
+        .finally(() => {
+          settled = true;
+        });
+      try {
+        await started.promise;
+        expect(upstreamExtra?._meta?.progressToken).toBeDefined();
+        for (let step = 1; step <= 3; step++) {
+          await vi.advanceTimersByTimeAsync(4 * 60_000);
+          expect(settled).toBe(false);
+          expect(upstreamExtra?.signal.aborted).toBe(false);
+          await upstreamExtra!.sendNotification({
+            method: 'notifications/progress',
+            params: {
+              progressToken: upstreamExtra!._meta!.progressToken!,
+              progress: step,
+              total: 3,
+            },
+          });
+          await vi.waitFor(() => expect(upstreamProgressReceived).toBe(step));
+          await Promise.resolve();
+          await Promise.resolve();
+          if (withProgressToken) {
+            await vi.waitFor(() => expect(progress).toHaveBeenCalledTimes(step));
+          }
+        }
+        expect(settled).toBe(false);
+        finish?.({ content: [{ type: 'text', text: 'progress kept alive' }] });
+        expect(await outcome).toEqual({
+          value: { content: [{ type: 'text', text: 'progress kept alive' }] },
+        });
+        if (withProgressToken) {
+          expect(downstreamProgressNotifications).toHaveLength(3);
+          expect(progress).toHaveBeenLastCalledWith({ progress: 3, total: 3 });
+        } else {
+          expect(downstreamProgressNotifications).toHaveLength(0);
+        }
+      } finally {
+        finish?.({ content: [] });
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('aborts a long-running proxied tool call immediately when caller signal aborts', async () => {
+    const f = await fixture();
+    await f.client.listTools();
+    const started = Promise.withResolvers<void>();
+    const upstreamAborted = Promise.withResolvers<void>();
+    let upstreamSignal: AbortSignal | undefined;
+    let finish: ((result: CallToolResult) => void) | undefined;
+    f.upstream.server.setRequestHandler(CallToolRequestSchema, (_request, extra) => {
+      upstreamSignal = extra.signal;
+      started.resolve();
+      return new Promise<CallToolResult>((resolve, reject) => {
+        finish = resolve;
+        extra.signal.addEventListener(
+          'abort',
+          () => {
+            upstreamAborted.resolve();
+            reject(extra.signal.reason);
+          },
+          { once: true },
+        );
+      });
+    });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      shouldClearNativeTimers: true,
+    });
+    const abort = new AbortController();
+    let settled = false;
+    const outcome = f.client
+      .callTool({ name: 'plain' }, CallToolResultSchema, {
+        signal: abort.signal,
+        timeout: 15 * 60_000,
+      })
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(settled).toBe(false);
+      expect(upstreamSignal?.aborted).toBe(false);
+      abort.abort(new Error('caller cancelled'));
+      expect(await outcome).toMatchObject({ error: expect.any(Error) });
+      await upstreamAborted.promise;
+      expect(upstreamSignal?.aborted).toBe(true);
+    } finally {
+      finish?.({ content: [] });
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a stalled proxied tool call after 10 minutes without progress', async () => {
+    const f = await fixture();
+    await f.client.listTools();
+    const started = Promise.withResolvers<void>();
+    const upstreamAborted = Promise.withResolvers<void>();
+    let upstreamSignal: AbortSignal | undefined;
+    let finish: ((result: CallToolResult) => void) | undefined;
+    f.upstream.server.setRequestHandler(CallToolRequestSchema, (_request, extra) => {
+      upstreamSignal = extra.signal;
+      started.resolve();
+      return new Promise<CallToolResult>((resolve, reject) => {
+        finish = resolve;
+        extra.signal.addEventListener(
+          'abort',
+          () => {
+            upstreamAborted.resolve();
+            reject(extra.signal.reason);
+          },
+          { once: true },
+        );
+      });
+    });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      shouldClearNativeTimers: true,
+    });
+    const outcome = f.client
+      .callTool({ name: 'plain' }, CallToolResultSchema, { timeout: 15 * 60_000 })
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      );
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(10 * 60_000 + 1);
+      expect(await outcome).toMatchObject({ error: { code: ErrorCode.RequestTimeout } });
+      await upstreamAborted.promise;
+      expect(upstreamSignal?.aborted).toBe(true);
+    } finally {
+      finish?.({ content: [] });
+      vi.useRealTimers();
+    }
+  });
 });

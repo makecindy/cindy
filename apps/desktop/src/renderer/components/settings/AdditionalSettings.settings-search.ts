@@ -19,6 +19,12 @@ export const additionalSettings = defineSettings({
     targetId: 'settings-beta-channel',
     titleKey: 'settings.betaChannel.title',
     descriptionKey: 'settings.betaChannel.description',
+    keywordKeys: [
+      'settings.betaChannel.recovery.switchTitle',
+      'settings.betaChannel.recovery.switchDescription',
+      'settings.betaChannel.recovery.preview',
+      'settings.betaChannel.recovery.recover',
+    ],
     sectionKey: 'settings.sections.experimental',
     aliases: ['测试版', '体验版', 'beta channel'],
     isVisible: ({
@@ -26,6 +32,22 @@ export const additionalSettings = defineSettings({
       supportsBetaUpdateChannel,
     }: Pick<SettingsSearchContext, 'platform' | 'supportsBetaUpdateChannel'>) =>
       supportsBetaUpdateChannel ?? platform !== 'linux',
+  },
+  hostSwitch: {
+    id: 'general.hostSwitch',
+    tab: 'general',
+    targetId: 'settings-host-switch',
+    titleKey: 'settings.hostSwitch.title',
+    descriptionKey: 'settings.hostSwitch.description',
+    keywordKeys: [
+      'settings.hostSwitch.confirmTitle',
+      'settings.hostSwitch.confirmDescription',
+      'settings.betaChannel.restartTitle',
+      'settings.betaChannel.restartBusyDescription',
+    ],
+    sectionKey: 'settings.sections.experimental',
+    aliases: ['后台服务', '后台运行', 'background service'],
+    isVisible: ({ hostSwitchOffered }: Pick<SettingsSearchContext, 'hostSwitchOffered'>) => hostSwitchOffered === true,
   },
   messageNavRail: {
     id: 'personalization.messageNavRail',
@@ -35,6 +57,15 @@ export const additionalSettings = defineSettings({
     descriptionKey: 'settings.messageNavRail.cell.description',
     sectionKey: 'settings.sections.compatMode',
     aliases: ['提问导航', '消息导航'],
+  },
+  sessionRecap: {
+    id: 'personalization.sessionRecap',
+    tab: 'personalization',
+    targetId: 'settings-session-recap',
+    titleKey: 'settings.sessionRecap.cell.label',
+    descriptionKey: 'settings.sessionRecap.cell.description',
+    sectionKey: 'settings.sections.compatMode',
+    aliases: ['进展回顾', '任务回顾', 'session recap'],
   },
   worktreeModelNaming: {
     id: 'personalization.worktreeModelNaming',
@@ -125,6 +156,27 @@ export const additionalSettings = defineSettings({
     titleKey: 'bots.globalSettings.showReplyTarget',
     descriptionKey: 'bots.globalSettings.showReplyTargetHint',
     sectionKey: 'settings.sections.bots',
+  },
+  botPendingTaskOpenTarget: {
+    id: 'general.botPendingTaskOpenTarget',
+    tab: 'general',
+    targetId: 'settings-bot-pending-task-open-target',
+    titleKey: 'bots.globalSettings.pendingTaskOpenTarget.label',
+    descriptionKey: 'bots.globalSettings.pendingTaskOpenTarget.hint',
+    sectionKey: 'settings.sections.bots',
+    options: [
+      { value: 'split', labelKey: 'bots.globalSettings.pendingTaskOpenTarget.options.split' },
+      { value: 'main', labelKey: 'bots.globalSettings.pendingTaskOpenTarget.options.main' },
+    ],
+    aliases: [
+      '待处理任务',
+      '分栏打开',
+      '主区打开',
+      '右侧分栏',
+      'pending task',
+      'open in main',
+      'split panel',
+    ],
   },
 });
 

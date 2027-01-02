@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { BellRing, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
+import { useGroupPluginSummary } from './useGroupPluginPreview';
 import {
   botGroupDeletedThreadRootIds,
   botGroupFollowedRootIds,
@@ -15,6 +16,7 @@ import {
   type BotGroupThreadSummary,
 } from '@cindy/maker-shared/botGroupChat';
 import { chatRateLimitDeadline, type ChatThreadListOptions, type ChatThreadListPage } from '@/chat/chatServerClient';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
   botGroupCodeRefLabel,
   botGroupThreadActivityAt,
@@ -29,6 +31,7 @@ import {
 } from '@cindy/maker-shared/botGroupPresentation';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
+import { formatShortMonthDay } from '@/i18n/dateFormatters';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { BotGroupAvatar } from './BotGroupAvatars';
 import type { BotGroupIdentityLookup } from './BotGroupPlan';
@@ -44,35 +47,32 @@ function formatCompactTime(at: number, t: (k: string, o?: Record<string, unknown
   if (minutes < 60) return t(key('lastMinutes'), { count: minutes });
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return t(key('lastHours'), { count: hours });
-  return new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return formatShortMonthDay(new Date(at));
 }
 
-function ThreadRow({
-  thread,
-  preview,
-  running,
-  identityFor,
-  onOpen,
-}: {
+type ThreadRowProps = {
   thread: BotGroupThreadSummary;
   preview: ReturnType<typeof botGroupThreadPreview>;
   running: boolean;
+  timeText: string;
   identityFor: BotGroupIdentityLookup;
   onOpen(rootId: string, focusMessageId?: string): void;
-}) {
+};
+type ThreadRowData = Pick<ThreadRowProps, 'thread' | 'preview' | 'running' | 'timeText'>;
+
+const ThreadRow = memo(function ThreadRow({ thread, preview, running, timeText, identityFor, onOpen }: ThreadRowProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const actionable = isBotGroupThreadActionable(thread);
   const openThread = () => onOpen(thread.rootId, preview?.focusMessageId);
   const runningLabel = t('groupChat.task.live.running');
+  const replyText = useGroupPluginSummary(preview?.text ?? '');
   const snippet = preview
-    ? [preview.authorName, preview.text || t(key('emptyReply'))].filter(Boolean).join(' · ')
+    ? [preview.authorName, replyText || t(key('emptyReply'))].filter(Boolean).join(' · ')
     : running ? runningLabel : t(key('replyCount'), { count: thread.replyCount });
-  const activityAt = botGroupThreadActivityAt(thread);
-  const timeText = actionable ? '' : formatCompactTime(activityAt, t);
   const { issue, pr } = pickBotGroupThreadDisplayRefs(thread.refs);
-  const rootTitle = thread.rootDeleted ? t('groupChat.thread.rootDeletedReadOnly') : formatBotGroupThreadRootTitle(thread, {
+  const rootTitle = useGroupPluginSummary(thread.rootDeleted ? t('groupChat.thread.rootDeletedReadOnly') : formatBotGroupThreadRootTitle(thread, {
     kinds: {
       task: t(key('rootKind.task')),
       image: t(key('rootKind.image')),
@@ -83,7 +83,7 @@ function ThreadRow({
       card: t(key('rootKind.card')),
     },
     empty: t(key('emptyReply')),
-  });
+  }));
 
   return (
     <View style={styles.row}>
@@ -157,7 +157,7 @@ function ThreadRow({
       </View>
     </View>
   );
-}
+});
 
 const SERVER_THREAD_PAGE_LIMIT = 20;
 const SERVER_SEARCH_DEBOUNCE_MS = 200;
@@ -217,7 +217,7 @@ export function BotGroupThreadListSheet({
   const rateLimitUntilRef = useRef(0);
   const rateLimitRetriesRef = useRef(0);
   const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
+  const [appActive, setAppActive] = useState(() => getEffectiveAppState() === 'active');
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const activeVisible = visible && appActive;
@@ -229,8 +229,8 @@ export function BotGroupThreadListSheet({
   const runHeadFetchRef = useRef<(mode: 'query' | 'live') => void>(() => undefined);
 
   useEffect(() => {
-    setAppActive(AppState.currentState === 'active');
-    const sub = AppState.addEventListener('change', nextState => {
+    setAppActive(getEffectiveAppState() === 'active');
+    const sub = subscribeAppForegroundState(nextState => {
       setAppActive(nextState === 'active');
     });
     return () => sub.remove();
@@ -630,6 +630,34 @@ export function BotGroupThreadListSheet({
     });
     return filterBotGroupThreads(rows, filter, query);
   }, [debouncedQuery, effectiveThreads, filter, messages, query, runningIds, selfActorId, serverIndexEnabled, threadReadSignature]);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  const openThread = useCallback((rootId: string, focusMessageId?: string) => {
+    onSelectRef.current(rootId, focusMessageId);
+  }, []);
+  const previewCache = useRef(new WeakMap<BotGroupThreadSummary, {
+    filter: BotGroupThreadFilter;
+    reads: typeof mentionReads;
+    preview: ReturnType<typeof botGroupThreadPreview>;
+  }>());
+  const now = activeVisible ? Date.now() : null;
+  const { unreadRows, recentRows } = useMemo(() => {
+    const cache = previewCache.current;
+    const build = (list: readonly BotGroupThreadSummary[]): ThreadRowData[] => list.map(thread => {
+      let entry = cache.get(thread);
+      if (!entry || entry.filter !== filter || entry.reads !== mentionReads) {
+        entry = { filter, reads: mentionReads, preview: botGroupThreadPreview(thread, filter, mentionReads) };
+        cache.set(thread, entry);
+      }
+      return {
+        thread,
+        preview: entry.preview,
+        running: runningIds.has(thread.rootId),
+        timeText: isBotGroupThreadActionable(thread) ? '' : formatCompactTime(botGroupThreadActivityAt(thread), t),
+      };
+    });
+    return { unreadRows: build(unread), recentRows: build(recent) };
+  }, [filter, mentionReads, now, recent, runningIds, t, unread]);
   const totalShown = unread.length + recent.length;
   const effectiveSyncing = serverIndexEnabled
     ? serverState.status === 'loading' || query.trim() !== debouncedQuery
@@ -720,14 +748,15 @@ export function BotGroupThreadListSheet({
             {unread.length > 0 ? (
               <>
                 <Text style={styles.sectionTitle}>{t(key('listNews'))}</Text>
-                {unread.map(thread => (
+                {unreadRows.map(row => (
                   <ThreadRow
-                    key={thread.rootId}
-                    thread={thread}
+                    key={row.thread.rootId}
+                    thread={row.thread}
                     identityFor={identityFor}
-                    preview={botGroupThreadPreview(thread, filter, mentionReads)}
-                    running={runningIds.has(thread.rootId)}
-                    onOpen={onSelect}
+                    preview={row.preview}
+                    running={row.running}
+                    timeText={row.timeText}
+                    onOpen={openThread}
                   />
                 ))}
               </>
@@ -735,14 +764,15 @@ export function BotGroupThreadListSheet({
             {recent.length > 0 ? (
               <>
                 {unread.length > 0 ? <Text style={[styles.sectionTitle, styles.sectionTitleSpaced]}>{t(key('listRecent'))}</Text> : null}
-                {recent.map(thread => (
+                {recentRows.map(row => (
                   <ThreadRow
-                    key={thread.rootId}
-                    thread={thread}
+                    key={row.thread.rootId}
+                    thread={row.thread}
                     identityFor={identityFor}
-                    preview={botGroupThreadPreview(thread, filter, mentionReads)}
-                    running={runningIds.has(thread.rootId)}
-                    onOpen={onSelect}
+                    preview={row.preview}
+                    running={row.running}
+                    timeText={row.timeText}
+                    onOpen={openThread}
                   />
                 ))}
               </>

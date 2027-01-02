@@ -3,7 +3,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import type { MemorySettings } from '../../../desktop/src/main/maker-host/memory-settings-store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { commitHostMemorySettings, memoryValues, requireHostMemorySettings, type HostMemorySettingsValues, type MemorySettingsRuntime } from '../agent/memory-settings.js';
+import { commitHostMemorySettings, inHostMemorySettingsWriteOrder, memoryValues, requireHostMemorySettings, type HostMemorySettingsValues, type MemorySettingsRuntime } from '../agent/memory-settings.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from './index.js';
 
@@ -34,8 +34,6 @@ export const MAKER_MEMORY_SETTINGS_RESULT_FIELDS = {
 } as const;
 
 export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMemorySettingsDeps): Record<string, HostIpcBinding> {
-  let previous = Promise.resolve();
-
   function capture(ctx: HostIpcHandlerContext) {
     const ownerId = ctx.owner.dataOwnerId;
     const db = getCurrentDbClientSnapshot();
@@ -69,7 +67,7 @@ export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMe
       return () => deps.profileHoldGeneration() === generation && canApplyRuntime();
     };
     assertWritable();
-    const result = previous.then(() => {
+    return inHostMemorySettingsWriteOrder(admission.ownerRoot, () => {
       assertWritable();
       return commitHostMemorySettings({ ...admission, change, assertWritable, canApplyRuntime,
         captureCodexRuntimeAdmission, getRuntime: deps.getRuntime })
@@ -78,8 +76,6 @@ export function makerMemorySettingsIpcBindings({ memorySettings: deps }: MakerMe
           return result;
         });
     });
-    previous = result.then(() => {}, () => {});
-    return result;
   }
 
   return {

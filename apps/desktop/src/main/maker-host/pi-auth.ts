@@ -21,14 +21,20 @@ readClaudeApiKey: typeof import('./auth-adapters.js').readClaudeApiKey;
 const { subscriptionAccountKind, subscriptionAccountState, isOpenAiSubscriptionProviderId, desktopCodexAuthAdapter, hasGrokOAuthLogin, listCustomProvidersWithSecureHeaders, readCustomProviderKey, readCachedGenericOAuthAccessToken, readClaudeApiKey } = ports;
 class DesktopPiAuthAdapter implements AuthAdapter {
   async getState(options?: AuthAdapterOptions): Promise<AuthState> {
-    if (options?.nativeSubscriptionAccount && options.providerId === 'openai')
-      return options.nativeSubscriptionAccount.readState();
     const providerId = options?.providerId?.trim() || null;
+    if (options?.nativeSubscriptionAccount && providerId && isOpenAiSubscriptionProviderId(providerId))
+      return options.nativeSubscriptionAccount.readState();
     if (providerId && subscriptionAccountKind(providerId)) return subscriptionAccountState(providerId);
     if (providerId === 'anthropic') {
       return { authenticated: false, errorReason: 'anthropic_oauth_unavailable' };
     }
     if (providerId && isOpenAiSubscriptionProviderId(providerId)) {
+      const poolOnly = providerId !== 'openai' && getActiveCatalog().providers.some(
+        (provider) => provider.id === providerId && provider.auth?.method === 'oauth' && provider.subscriptionPool === 'openai',
+      );
+      if (poolOnly) {
+        return { authenticated: false, errorReason: 'openai_oauth_unavailable' };
+      }
       return desktopCodexAuthAdapter.getState({ credentialMode: 'oauth-bearer', providerId });
     }
     if (providerId === 'xai') {
@@ -46,6 +52,9 @@ class DesktopPiAuthAdapter implements AuthAdapter {
           (provider) => provider.id === storageProviderId && provider.runtimes.pi,
         );
         if (custom) {
+          if (custom.runtimes.pi?.headersState === 'unknown') {
+            return { authenticated: false, errorReason: 'pi_native_headers_unreadable' };
+          }
           const method = custom.auth?.method ?? 'apiKey';
           if (method === 'none') {
             return { authenticated: true, identity: custom.name, authSource: 'api-key' };

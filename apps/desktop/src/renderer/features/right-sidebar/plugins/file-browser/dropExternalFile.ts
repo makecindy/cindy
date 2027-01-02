@@ -3,6 +3,8 @@ import { isTextPreviewSupported } from '@/lib/textPreview';
 import { isDrawioPath } from '@/features/cc-agent/workdir-browse/lib/drawioExt';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
+import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
+import { isDocxPath } from '@/features/cc-agent/workdir-browse/lib/docxExt';
 
 export interface ExternalFileSelection {
   absPath: string;
@@ -58,6 +60,8 @@ export function isDroppedFilePreviewSupported(filePath: string): boolean {
     isTextPreviewSupported(filePath) ||
     isImagePath(filePath) ||
     isPdfPath(filePath) ||
+    isXlsxPath(filePath) ||
+    isDocxPath(filePath) ||
     isVideoPath(filePath) ||
     isDrawioPath(filePath)
   );

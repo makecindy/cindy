@@ -157,7 +157,8 @@ const ready = async (input: HTMLElement) =>
 const general = async () => {
   fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
   await screen.findByText('settings.agentResource.title');
-  const input = within(document.querySelector('#settings-agent-resource')!).getByRole('spinbutton');
+  const section = document.querySelector('#settings-agent-resource')!;
+  const input = section.querySelector<HTMLInputElement>('[data-setting-id="settings.agentResource.maxConcurrent"]')!;
   await ready(input);
   return input;
 };
@@ -195,6 +196,7 @@ describe('shared native cloud settings', () => {
       maxConcurrentCommands: 4,
       processPriority: 'low',
       capToolchainThreads: true,
+      maxDelegationDepth: 4,
     });
     expect(
       screen
@@ -808,6 +810,25 @@ describe('the shown cloud settings', () => {
       deviceId: 'cloud-settings-trial',
       name: 'Cloud trial',
     });
+  });
+  it('hides the open remote desktop action in More settings and nested fallbacks for headless hosts', async () => {
+    Object.assign(window, { electronAPI: { openRemoteDesktop: vi.fn() } });
+    render(
+      <CloudSettingsPanel
+        name="a1-free · Cindy Host"
+        client={createTrialCloudSettingsClient()}
+        online
+        trial
+        onBack={vi.fn()}
+        initialTab="more"
+        canOpenRemoteDesktop={false}
+      />,
+    );
+    expect(await screen.findByText('cloudSettings.moreSettingsFallback')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'cloudSettings.openInCloudDesktop' })).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.general' }));
+    expect(await screen.findByText('bots.remoteSettings.finishOnHost')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'cloudSettings.openInCloudDesktop' })).toBeNull();
   });
   it('points an unreachable instance at its device card instead of an empty page', async () => {
     const onOpenDeviceCard = vi.fn();

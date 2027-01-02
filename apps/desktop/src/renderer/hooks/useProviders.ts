@@ -15,6 +15,9 @@ import {
   type ProvidersSnapshot,
 } from '@/lib/providersSnapshotStore';
 
+const EMPTY_PROVIDERS: ProviderView[] = [];
+const EMPTY_PROVIDER_ORDER: string[] = [];
+
 export interface UseProvidersReturn {
   providers: ProviderView[];
   providerOrder: string[];
@@ -47,12 +50,19 @@ export function useProviders(): UseProvidersReturn {
     const latest = getCachedProvidersSnapshot();
     setSnapshotState((prev) => (prev.snapshot === latest ? prev : { snapshot: latest }));
     const onRefresh = (next: ProvidersSnapshot | null): void => setSnapshotState({ snapshot: next });
-    return subscribeProvidersSnapshot(onRefresh);
+    const unsubscribeSnapshot = subscribeProvidersSnapshot(onRefresh);
+    const unsubscribeProvidersChanged = window.electronAPI?.maker?.onProvidersChanged?.(() => {
+      void refreshLocalCatalogSnapshot();
+    });
+    return () => {
+      unsubscribeSnapshot();
+      unsubscribeProvidersChanged?.();
+    };
   }, [dataOwnerId]);
 
   return {
-    providers: currentSnapshot?.providers ?? [],
-    providerOrder: currentSnapshot?.providerOrder ?? [],
+    providers: currentSnapshot?.providers ?? EMPTY_PROVIDERS,
+    providerOrder: currentSnapshot?.providerOrder ?? EMPTY_PROVIDER_ORDER,
     disabledProviders: currentSnapshot?.disabledProviders,
     hiddenProviders: currentSnapshot?.hiddenProviders,
     ownerGeneration: currentSnapshot?.ownerGeneration ?? null,

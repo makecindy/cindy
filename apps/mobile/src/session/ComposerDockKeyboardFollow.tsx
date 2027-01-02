@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import { Platform, View } from "react-native";
 import Reanimated, { useAnimatedStyle } from "react-native-reanimated";
+import { KeyboardRise, type KeyboardHeight } from "@/session/chatKeyboardFollow";
 import { useComposerDockKeyboardHeight } from "@/session/useComposerDockKeyboardHeight";
 
 const TRACKS = Platform.OS === "ios";
@@ -29,6 +30,7 @@ export function DockKeyboardLift({
   active,
   restingBottom,
   keyboardGap,
+  keyboardHeight,
   style,
   children,
   ...props
@@ -36,8 +38,15 @@ export function DockKeyboardLift({
   active: boolean;
   restingBottom: number;
   keyboardGap: number;
+  keyboardHeight?: KeyboardHeight;
   children?: ReactNode;
 }) {
+  if (!TRACKS && keyboardHeight)
+    return (
+      <KeyboardRise {...props} height={keyboardHeight} style={style}>
+        {children}
+      </KeyboardRise>
+    );
   if (!TRACKS)
     return (
       <View {...props} style={style}>
@@ -69,7 +78,7 @@ function TrackingLift({
   keyboardGap: number;
   children?: ReactNode;
 }) {
-  const keyboardHeight = useComposerDockKeyboardHeight();
+  const keyboardHeight = useComposerDockKeyboardHeight(active);
   const lift = useAnimatedStyle(
     () => ({
       transform: [
@@ -119,7 +128,7 @@ function TrackingSpacer({
   restingBottom: number;
   keyboardGap: number;
 }) {
-  const keyboardHeight = useComposerDockKeyboardHeight();
+  const keyboardHeight = useComposerDockKeyboardHeight(active);
   const style = useAnimatedStyle(
     () => ({
       height: active
@@ -136,13 +145,15 @@ function TrackingSpacer({
 }
 
 export function DockKeyboardBottomSpacer({
+  active,
   restingBottom,
   keyboardGap,
 }: {
+  active: boolean;
   restingBottom: number;
   keyboardGap: number;
 }) {
-  const keyboardHeight = useComposerDockKeyboardHeight();
+  const keyboardHeight = useComposerDockKeyboardHeight(active);
   const style = useAnimatedStyle(
     () => ({
       height: dockBottom(keyboardHeight.value, restingBottom, keyboardGap),

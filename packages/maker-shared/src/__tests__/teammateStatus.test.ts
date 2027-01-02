@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  TEAMMATE_AVATAR,
   aggregateTeammateStatus,
+  formatTeammateUnreadBadgeCount,
+  partnerTaskDoneAckKey,
+  hasUnacknowledgedPartnerTaskDone,
   mergeTeammateTaskStatus,
   isRelevantBotGroupFailure,
   isRelevantBotGroupInteraction,
@@ -11,6 +15,11 @@ import {
 } from '../teammateStatus';
 
 describe('teammate avatar status', () => {
+  it('does not hide a later completion from a slower device after the fast-device task disappears', () => {
+    const summary = { unreadDoneCount: 1, unreadDoneKeys: ['slow-device:task:500'] };
+    const ack = { partnerKey: 'cindy', acknowledgements: { [partnerTaskDoneAckKey('cindy', 'fast-device:task:1000')]: 1_000 } };
+    expect(hasUnacknowledgedPartnerTaskDone(summary, ack)).toBe(true);
+  });
   it('keeps group outer status independent of task activity while preserving private bot status', () => {
     const tasks = { sidebarTasks: [{}], workingCount: 1, unreadDoneCount: 1, awaitingCount: 0, errorCount: 0 };
     expect(mergeTeammateTaskStatus('idle', tasks, 'group')).toBe('idle');
@@ -20,6 +29,42 @@ describe('teammate avatar status', () => {
     expect(mergeTeammateTaskStatus('idle', tasks)).toBe('running');
     expect(mergeTeammateTaskStatus('idle', { ...tasks, workingCount: 0 })).toBe('done');
     expect(mergeTeammateTaskStatus('idle', { ...tasks, awaitingCount: 1 })).toBe('awaiting');
+  });
+
+  it('clears partner done status once acknowledged while keeping newer completions, waits, errors and direct unread visible', () => {
+    const baseSummary = {
+      sidebarTasks: [{}],
+      workingCount: 0,
+      unreadDoneCount: 1,
+      unreadDoneKeys: ['task:1000'],
+      awaitingCount: 0,
+      errorCount: 0,
+    };
+    const taskDoneAck = { partnerKey: 'bot', acknowledgements: { [partnerTaskDoneAckKey('bot', 'task:1000')]: 1_000 } };
+    expect(mergeTeammateTaskStatus('idle', baseSummary, 'bot')).toBe('done');
+    expect(mergeTeammateTaskStatus('idle', baseSummary, 'bot', { taskDoneAck })).toBe('idle');
+    expect(
+      mergeTeammateTaskStatus(
+        'idle',
+        { ...baseSummary, unreadDoneKeys: ['task:2000'] },
+        'bot',
+        { taskDoneAck },
+      ),
+    ).toBe('done');
+    expect(
+      mergeTeammateTaskStatus('unread', baseSummary, 'bot', { taskDoneAck }),
+    ).toBe('unread');
+    expect(
+      mergeTeammateTaskStatus('idle', { ...baseSummary, awaitingCount: 1 }, 'bot', { taskDoneAck }),
+    ).toBe('awaiting');
+    expect(
+      mergeTeammateTaskStatus('idle', { ...baseSummary, errorCount: 1 }, 'bot', { taskDoneAck }),
+    ).toBe('error');
+    expect(
+      mergeTeammateTaskStatus('idle', { ...baseSummary, workingCount: 1 }, 'bot', { taskDoneAck }),
+    ).toBe('running');
+    expect(hasUnacknowledgedPartnerTaskDone(baseSummary, taskDoneAck)).toBe(false);
+    expect(hasUnacknowledgedPartnerTaskDone({ ...baseSummary, unreadDoneKeys: ['task:2000'] }, taskDoneAck)).toBe(true);
   });
 
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {
@@ -164,5 +209,30 @@ describe('inline group failure relevance', () => {
     { label: 'self-created plan with peer step', row: { bot_id: 'peer-bot', requester_id: 'peer', plan_id: 'p1' }, planCreatorId: 'self', expected: true },
   ])('scopes inline failure relevance for $label', ({ row, planCreatorId, expected }) => {
     expect(relevant(row, planCreatorId)).toBe(expected);
+  });
+});
+
+describe('formatTeammateUnreadBadgeCount', () => {
+  it.each([
+    [0, null],
+    [-3, null],
+    [Number.NaN, null],
+    [1, '1'],
+    [9, '9'],
+    [28, '28'],
+    [99, '99'],
+    [100, '99+'],
+    [256, '99+'],
+  ] as const)('formats %s as %s', (count, expected) => {
+    expect(formatTeammateUnreadBadgeCount(count)).toBe(expected);
+  });
+
+  it('keeps the numeric avatar badge concentric with the status dot', () => {
+    const dotOuter = TEAMMATE_AVATAR.dot + 2 * TEAMMATE_AVATAR.border;
+    const dotCenter = TEAMMATE_AVATAR.strip - (-1) - dotOuter / 2;
+    const badgeOuter = TEAMMATE_AVATAR.badgeHeight + 2 * TEAMMATE_AVATAR.badgeBorder;
+    const badgeCenter = TEAMMATE_AVATAR.strip - TEAMMATE_AVATAR.badgeOuterOffset - TEAMMATE_AVATAR.badgeOuterHeight / 2;
+    expect(TEAMMATE_AVATAR.badgeOuterHeight).toBe(badgeOuter);
+    expect(badgeCenter).toBe(dotCenter);
   });
 });

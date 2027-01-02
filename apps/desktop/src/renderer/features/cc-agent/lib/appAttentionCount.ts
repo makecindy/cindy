@@ -1,6 +1,6 @@
 import type { Session } from '@/lib/ccAgent.types';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
-import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import {
   projectSidebarSessionActivity,
@@ -15,6 +15,14 @@ import {
 
 type ScheduleAttention = { hasUnreadRun: boolean; hasUnreadFailedRun: boolean };
 
+export type AppAttentionStatus = 'done' | 'awaiting' | 'error';
+
+const ATTENTION_STATUS_PRIORITY: Record<AppAttentionStatus, number> = {
+  done: 1,
+  awaiting: 2,
+  error: 3,
+};
+
 export interface AppAttentionCountInput {
   sessions: readonly Session[];
   attentionKinds: ReadonlyMap<string, AttentionKind>;
@@ -22,18 +30,22 @@ export interface AppAttentionCountInput {
   localActivities: ReadonlyMap<string, SidebarRightStatusInput['liveActivity']>;
   localSchedules: ReadonlyMap<string, ScheduleAttention>;
   orcaLeadWorkerAttention?: ReadonlyMap<string, OrcaLeadWorkerAttentionKind>;
+  isSessionHidden?: (session: Session) => boolean;
 }
 
-export function countAppAttention(input: AppAttentionCountInput): number {
-  const attentionIds = new Set<string>();
+export function collectAppAttentionStatuses(
+  input: AppAttentionCountInput,
+): Map<string, AppAttentionStatus> {
+  const attentionStatuses = new Map<string, AppAttentionStatus>();
   for (const session of input.sessions) {
     if (
       session.status !== 'active' ||
       (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) ||
       session.source === 'bot' ||
-      isOrcaWorkerSession(session) ||
+      !isTaskListSession(session) ||
       session.deviceLinkDeviceId !== undefined ||
-      isAutomationGeneratedSession(session)
+      isAutomationGeneratedSession(session) ||
+      input.isSessionHidden?.(session) === true
     )
       continue;
     const orcaWorkerAttentionKind = input.orcaLeadWorkerAttention?.get(session.id);
@@ -57,8 +69,15 @@ export function countAppAttention(input: AppAttentionCountInput): number {
       continue;
     }
     if (status === 'done' || status === 'awaiting' || status === 'error') {
-      attentionIds.add(session.id);
+      const existing = attentionStatuses.get(session.id);
+      if (existing === undefined || ATTENTION_STATUS_PRIORITY[status] > ATTENTION_STATUS_PRIORITY[existing]) {
+        attentionStatuses.set(session.id, status);
+      }
     }
   }
-  return attentionIds.size;
+  return attentionStatuses;
+}
+
+export function countAppAttention(input: AppAttentionCountInput): number {
+  return collectAppAttentionStatuses(input).size;
 }

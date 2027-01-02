@@ -51,8 +51,7 @@ async function adoptOne(row: LegacyRow): Promise<void> {
   if (adapter.materialize && (source === 'codex' || !continued)) {
     try {
       const m = await adapter.materialize(sourceSession, { cindySessionId: row.id, ownerId: getCurrentDbClientUserId() ?? undefined });
-      const ok = adapter.verify ? (await adapter.verify(m, sourceSession)).ok : true;
-      if (ok) nativeSessionId = m.sdkSessionId;
+      if (m && (!adapter.verify || (await adapter.verify(m, sourceSession)).ok)) nativeSessionId = m.sdkSessionId;
     } catch (err) {
       log.warn('legacy native copy failed', { sessionId: row.id, error: err instanceof Error ? err.message : String(err) });
     }

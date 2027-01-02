@@ -6,6 +6,6 @@ function firstParam(value: string | string[] | undefined): string {
 }
 
 export default function DeviceAutomationsRoute() {
-  const params = useLocalSearchParams<{ deviceId?: string | string[] }>();
-  return <AutomationsScreen initialDeviceId={firstParam(params.deviceId)} />;
+  const params = useLocalSearchParams<{ deviceId?: string | string[]; scheduleId?: string | string[] }>();
+  return <AutomationsScreen initialDeviceId={firstParam(params.deviceId)} initialScheduleId={firstParam(params.scheduleId)} />;
 }

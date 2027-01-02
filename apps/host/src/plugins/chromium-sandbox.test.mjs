@@ -76,3 +76,102 @@ test('sandbox events identify a shared disconnect even when pages close first', 
   ]);
   assert.doesNotMatch(JSON.stringify(logs), /private-owner|private-revision|\/private\//);
 });
+
+test('sandbox routes ping through ports.ping, fences post-await hold/close, and drains in-flight requests before closing', async t => {
+  const events = [];
+  let binding;
+  let loadUrl = '';
+  let pageClosed = false;
+  let capturedPage;
+  let pingCalls = 0;
+  let held = null;
+  let unblockSend;
+  const sendBlocked = new Promise(resolve => { unblockSend = resolve; });
+  let sendStarted;
+  const waitSendStart = new Promise(resolve => { sendStarted = resolve; });
+  let unblockPing;
+  const pingBlocked = new Promise(resolve => { unblockPing = resolve; });
+  let pingStarted;
+  const waitPingStart = new Promise(resolve => { pingStarted = resolve; });
+  t.mock.method(chromium, 'launch', async () => {
+    const browser = Object.assign(new EventEmitter(), {
+      connected: true,
+      isConnected() { return this.connected; },
+      async close() { this.connected = false; this.emit('disconnected'); },
+      async newContext() {
+        const context = Object.assign(new EventEmitter(), {
+          browser: () => browser, route() {}, routeWebSocket() {},
+          async close() { events.push('context-closed'); this.emit('close'); },
+          async newPage() {
+            const frame = { url: () => loadUrl };
+            capturedPage = Object.assign(new EventEmitter(), {
+              isClosed: () => pageClosed,
+              mainFrame: () => frame,
+              exposeBinding(_name, handler) { binding = handler; },
+              route() {},
+              async goto(url) { loadUrl = url; },
+              addScriptTag() {},
+              evaluateHandle: async () => ({}),
+              async close() { pageClosed = true; events.push('page-closed'); this.emit('close'); },
+            });
+            return capturedPage;
+          },
+        });
+        return context;
+      },
+    });
+    return browser;
+  });
+
+  const sandbox = createHeadlessPluginSandbox({
+    ownerKey: () => 'owner-a',
+    isCurrent: () => true,
+    profileHoldMessage: () => held,
+    bridgeSource: '',
+    pageHandler: () => () => new Response(),
+    async ping(ghost) {
+      pingCalls += 1;
+      if (pingCalls === 2) {
+        pingStarted();
+        await pingBlocked;
+      }
+      return { ok: true, id: ghost.manifest.id, viaPort: true };
+    },
+    async send() {
+      sendStarted();
+      await sendBlocked;
+      events.push('send-resolved');
+      return { ok: true };
+    },
+  });
+  const handle = sandbox.adapter.create({
+    manifest: { id: 'pipe-box', version: '1.0.0', entry: 'main.js' },
+    dir: '/tmp/pipe-box',
+    enabled: true,
+    approval: { state: 'approved', revision: 'r1' },
+  });
+  await handle.load();
+  const invoke = (kind, payload) => binding({ page: capturedPage, frame: capturedPage.mainFrame() }, kind, payload);
+
+  assert.deepEqual(await invoke('ping'), { ok: true, id: 'pipe-box', viaPort: true });
+  const heldPing = invoke('ping');
+  await waitPingStart;
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: hold during ping';
+  unblockPing();
+  await assert.rejects(heldPing, { code: 'PRECONDITION_FAILED' });
+  held = null;
+
+  const inflightSend = invoke('send', { type: 'notify' });
+  await waitSendStart;
+  handle.destroy();
+  const closing = sandbox.close();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(events, []);
+  unblockSend();
+  await assert.rejects(inflightSend, /PLUGIN_PAGE_UNAVAILABLE/);
+  await closing;
+  assert.equal(events[0], 'send-resolved');
+  assert.ok(events.includes('page-closed'));
+  assert.ok(events.includes('context-closed'));
+});

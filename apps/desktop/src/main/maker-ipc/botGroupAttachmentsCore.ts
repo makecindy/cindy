@@ -1,3 +1,4 @@
+import { retainGroupPreparation } from './botGroupAttachmentUseCore.js';
 import { safeAttachmentFileName } from './chatAttachmentName.js';
 export { safeAttachmentFileName } from './chatAttachmentName.js';
 
@@ -102,10 +103,12 @@ export function createBotGroupAttachmentStoreCore(deps: {
     assertCurrent();
     const db = deps.db();
     const ownerRoot = deps.ownerRoot();
+    const release = retainGroupPreparation(ownerRoot, input.attachments);
     const refIds: string[] = [];
     const folders: string[] = [];
     const uploads: string[] = [];
     const discard = async () => {
+      release();
       while (refIds.length) {
         assertCurrent();
         await ledger.removeRefById(refIds.shift()!, db).catch(() => undefined);
@@ -199,6 +202,7 @@ export function createBotGroupAttachmentStoreCore(deps: {
       ok: true,
       attachments,
       commit: () => {
+        release();
         while (uploads.length) {
           assertCurrent();
           void deps.remote?.remove(uploads.shift()!, assertCurrent).catch(() => undefined);

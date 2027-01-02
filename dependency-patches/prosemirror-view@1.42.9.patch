@@ -1,0 +1,717 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 3182a2c995b6ee655dfff2dd77446d37c6c0b396..220566e35ee04649185b37a49a417e31df7dc3ae 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -83,14 +83,66 @@ function isText(node) {
+ function contains(parent, child) {
+   return child ? parent.contains(isElt(child) ? child : child.parentNode) : false;
+ }
++function isUneditableElement(node) {
++  return isElt(node) && (node.contentEditable == "false" || (node.getAttribute("contenteditable") || "").toLowerCase() == "false");
++}
++function isOpaqueViewDesc(desc) {
++  return !!desc && (desc instanceof WidgetViewDesc || desc instanceof NodeViewDesc && !desc.contentDOM && !desc.node.isText);
++}
++function isNonEditableOrOpaque(node, root, stopAtNonTextNode) {
++  if (!node || !root) return true;
++  var start = isText(node) ? node.parentNode : node;
++  var cur = start;
++  while (cur && cur != root) {
++    if (isUneditableElement(cur)) return true;
++    var desc = cur.pmViewDesc;
++    if (desc instanceof WidgetViewDesc) return true;
++    if (desc instanceof NodeViewDesc && !desc.node.isText && (stopAtNonTextNode || !desc.contentDOM || !desc.contentDOM.contains(start))) return true;
++    cur = cur.parentNode;
++  }
++  return cur != root;
++}
++function descOwnsDOM(descs, target) {
++  for (var i = 0; i < descs.length; i++) {
++    var child = descs[i];
++    if (child.dom == target || isElt(target) && target.contains(child.dom) || isElt(child.dom) && child.dom.contains(target)) return true;
++    if (child.children.length && descOwnsDOM(child.children, target)) return true;
++  }
++  return false;
++}
++function hasNonTextNodeDesc(desc) {
++  if (desc instanceof NodeViewDesc && !desc.node.isText) return true;
++  for (var i = 0; i < desc.children.length; i++) if (hasNonTextNodeDesc(desc.children[i])) return true;
++  return false;
++}
++function canReplaceRange(nodes, from, to) {
++  if (from < 0 || to <= from) return false;
++  var off = 0,
++    matched = false;
++  for (var i = 0; i < nodes.length; i++) {
++    var child = nodes[i],
++      start = off,
++      end = off += child.size;
++    if (start >= to || end <= from) continue;
++    if (child instanceof NodeViewDesc && !child.node.isText) return false;
++    if (start < from || end > to) {
++      if (typeof child.slice != "function") return false;
++      if (child instanceof MarkViewDesc && !canReplaceRange(child.children, Math.max(0, from - start), Math.min(child.size, to - start))) return false;
++    } else if (child instanceof MarkViewDesc && hasNonTextNodeDesc(child)) {
++      return false;
++    }
++    matched = true;
++  }
++  return matched && to <= off;
++}
+ function textNodeBefore$1(node, offset) {
+   for (;;) {
+     if (isText(node) && offset) return node;
+     if (isElt(node) && offset > 0) {
+-      if (node.contentEditable == "false") return null;
++      if (isUneditableElement(node) || isOpaqueViewDesc(node.pmViewDesc)) return null;
+       node = node.childNodes[offset - 1];
+       offset = nodeSize(node);
+-    } else if (node.parentNode && !hasBlockDesc(node)) {
++    } else if (node.parentNode && !hasBlockDesc(node) && !isUneditableElement(node) && !isOpaqueViewDesc(node.pmViewDesc)) {
+       offset = domIndex(node);
+       node = node.parentNode;
+     } else {
+@@ -102,10 +154,10 @@ function textNodeAfter$1(node, offset) {
+   for (;;) {
+     if (isText(node) && offset < node.nodeValue.length) return node;
+     if (isElt(node) && offset < node.childNodes.length) {
+-      if (node.contentEditable == "false") return null;
++      if (isUneditableElement(node) || isOpaqueViewDesc(node.pmViewDesc)) return null;
+       node = node.childNodes[offset];
+       offset = 0;
+-    } else if (node.parentNode && !hasBlockDesc(node)) {
++    } else if (node.parentNode && !hasBlockDesc(node) && !isUneditableElement(node) && !isOpaqueViewDesc(node.pmViewDesc)) {
+       offset = domIndex(node) + 1;
+       node = node.parentNode;
+     } else {
+@@ -1258,12 +1310,23 @@ var MarkViewDesc = function (_ViewDesc3) {
+   }, {
+     key: "slice",
+     value: function slice(from, to, view) {
++      var includeStartZero = arguments.length > 3 && arguments[3] !== undefined ? arguments[3] : true;
+       var copy = MarkViewDesc.create(this.parent, this.mark, true, view);
+-      var nodes = this.children,
+-        size = this.size;
+-      if (to < size) nodes = replaceNodes(nodes, to, size, view);
+-      if (from > 0) nodes = replaceNodes(nodes, 0, from, view);
+-      for (var i = 0; i < nodes.length; i++) nodes[i].parent = copy;
++      var nodes = [];
++      for (var i = 0, off = 0; i < this.children.length; i++) {
++        var child = this.children[i],
++          start = off,
++          end = off += child.size;
++        if (child.size == 0) {
++          if ((includeStartZero ? start >= from : start > from) && start <= to) nodes.push(child);
++        } else if (end > from && start < to) {
++          var sliceFrom = Math.max(0, from - start),
++            sliceTo = Math.min(child.size, to - start);
++          if (sliceFrom > 0 || sliceTo < child.size) child = child instanceof MarkViewDesc ? child.slice(sliceFrom, sliceTo, view, from > start ? includeStartZero : true) : child.slice(sliceFrom, sliceTo, view);
++          nodes.push(child);
++        }
++      }
++      for (var _i = 0; _i < nodes.length; _i++) nodes[_i].parent = copy;
+       copy.children = nodes;
+       return copy;
+     }
+@@ -1394,9 +1457,10 @@ var NodeViewDesc = function (_ViewDesc4) {
+         to = _view$state$selection.to;
+       if (!(view.state.selection instanceof prosemirrorState.TextSelection) || from < pos || to > pos + this.node.content.size) return null;
+       var textNode = view.input.compositionNode;
+-      if (!textNode || !this.dom.contains(textNode.parentNode)) return null;
++      if (!textNode || !this.contentDOM || !this.contentDOM.contains(textNode.parentNode) || isNonEditableOrOpaque(textNode, this.contentDOM, this.node.inlineContent)) return null;
+       if (this.node.inlineContent) {
+         var text = textNode.nodeValue;
++        if (!text) return null;
+         var textPos = findTextInFragment(this.node.content, text, from - pos, to - pos);
+         return textPos < 0 ? null : {
+           node: textNode,
+@@ -1419,11 +1483,12 @@ var NodeViewDesc = function (_ViewDesc4) {
+         text = _ref2.text;
+       if (this.getDesc(node)) return;
+       var topNode = node;
+-      for (;; topNode = topNode.parentNode) {
+-        if (topNode.parentNode == this.contentDOM) break;
+-        while (topNode.previousSibling) topNode.parentNode.removeChild(topNode.previousSibling);
+-        while (topNode.nextSibling) topNode.parentNode.removeChild(topNode.nextSibling);
+-        if (topNode.pmViewDesc) topNode.pmViewDesc = undefined;
++      while (topNode && topNode.parentNode != this.contentDOM) topNode = topNode.parentNode;
++      if (!topNode || descOwnsDOM(this.children, topNode) || !canReplaceRange(this.children, pos, pos + text.length)) return;
++      for (var cur = node; cur != topNode; cur = cur.parentNode) {
++        while (cur.previousSibling) cur.parentNode.removeChild(cur.previousSibling);
++        while (cur.nextSibling) cur.parentNode.removeChild(cur.nextSibling);
++        if (cur.pmViewDesc) cur.pmViewDesc = undefined;
+       }
+       var desc = new CompositionViewDesc(this, topNode, node, text);
+       view.input.compositionNodes.push(desc);
+@@ -1868,12 +1933,12 @@ var ViewTreeUpdater = function () {
+     value: function findNodeMatch(node, outerDeco, innerDeco, index) {
+       var found = -1,
+         targetDesc;
+-      if (index >= this.preMatch.index && (targetDesc = this.preMatch.matches[index - this.preMatch.index]).parent == this.top && targetDesc.matchesNode(node, outerDeco, innerDeco)) {
++      if (index >= this.preMatch.index && (targetDesc = this.preMatch.matches[index - this.preMatch.index]).parent == this.top && targetDesc.matchesNode(node, outerDeco, innerDeco) && !this.isLockedForReuse(targetDesc)) {
+         found = this.top.children.indexOf(targetDesc, this.index);
+       } else {
+         for (var i = this.index, e = Math.min(this.top.children.length, i + 5); i < e; i++) {
+           var child = this.top.children[i];
+-          if (child.matchesNode(node, outerDeco, innerDeco) && !this.preMatch.matched.has(child)) {
++          if (child.matchesNode(node, outerDeco, innerDeco) && !this.preMatch.matched.has(child) && !this.isLockedForReuse(child)) {
+             found = i;
+             break;
+           }
+@@ -1920,7 +1985,7 @@ var ViewTreeUpdater = function () {
+           if (_preMatch != null && _preMatch != index) return false;
+           var nextDOM = next.dom,
+             updated = void 0;
+-          var locked = this.isLocked(nextDOM) && !(node.isText && next.node && next.node.isText && next.nodeDOM.nodeValue == node.text && next.dirty != NODE_DIRTY && sameOuterDeco(outerDeco, next.outerDeco));
++          var locked = this.isLocked(nextDOM) && !(node.isText && next.node && next.node.isText && next.nodeDOM == this.lock && next.nodeDOM.nodeValue == node.text && next.dirty != NODE_DIRTY && sameOuterDeco(outerDeco, next.outerDeco));
+           if (!locked && next.update(node, outerDeco, innerDeco, view)) {
+             this.destroyBetween(this.index, i);
+             if (next.dom != nextDOM) this.changed = true;
+@@ -1979,7 +2044,7 @@ var ViewTreeUpdater = function () {
+     key: "placeWidget",
+     value: function placeWidget(widget, view, pos) {
+       var next = this.index < this.top.children.length ? this.top.children[this.index] : null;
+-      if (next && next.matchesWidget(widget) && (widget == next.widget || !next.widget.type.toDOM.parentNode)) {
++      if (next && next.matchesWidget(widget) && !this.isLocked(next.dom) && (widget == next.widget || !next.widget.type.toDOM.parentNode)) {
+         this.index++;
+       } else {
+         var desc = new WidgetViewDesc(this.top, widget, view, pos);
+@@ -2023,6 +2088,11 @@ var ViewTreeUpdater = function () {
+     value: function isLocked(node) {
+       return this.lock && (node == this.lock || isElt(node) && node.contains(this.lock.parentNode));
+     }
++  }, {
++    key: "isLockedForReuse",
++    value: function isLockedForReuse(desc) {
++      return this.isLocked(desc.dom) && !(desc instanceof TextViewDesc && desc.nodeDOM == this.lock);
++    }
+   }]);
+   return ViewTreeUpdater;
+ }();
+@@ -2173,12 +2243,12 @@ function replaceNodes(nodes, from, to, view, replacement) {
+     if (start >= to || end <= from) {
+       result.push(child);
+     } else {
+-      if (start < from) result.push(child.slice(0, from - start, view));
++      if (start < from) result.push(child instanceof MarkViewDesc ? child.slice(0, from - start, view, true) : child.slice(0, from - start, view));
+       if (replacement) {
+         result.push(replacement);
+         replacement = undefined;
+       }
+-      if (end > to) result.push(child.slice(to - start, child.size, view));
++      if (end > to) result.push(child instanceof MarkViewDesc ? child.slice(to - start, child.size, view, from != to) : child.slice(to - start, child.size, view));
+     }
+   }
+   return result;
+@@ -2989,6 +3059,7 @@ var InputState = _createClass(function InputState() {
+   this.domChangeCount = 0;
+   this.eventHandlers = Object.create(null);
+   this.hideSelectionGuard = null;
++  this.destroyed = false;
+ });
+ function initInput(view) {
+   var _loop2 = function _loop2() {
+@@ -3012,6 +3083,10 @@ function setSelectionOrigin(view, origin) {
+   view.input.lastSelectionTime = Date.now();
+ }
+ function destroyInput(view) {
++  view.input.destroyed = true;
++  view.input.composing = false;
++  view.input.compositionNode = null;
++  view.input.compositionNodes.length = 0;
+   if (view.input.mouseDown) view.input.mouseDown.done();
+   view.domObserver.stop();
+   for (var type in view.input.eventHandlers) view.dom.removeEventListener(type, view.input.eventHandlers[type]);
+@@ -3488,7 +3563,9 @@ function findCompositionNode(view) {
+   var sel = view.domSelectionRange();
+   if (!sel.focusNode) return null;
+   var textBefore = textNodeBefore$1(sel.focusNode, sel.focusOffset);
++  if (textBefore && isNonEditableOrOpaque(textBefore, view.dom)) textBefore = null;
+   var textAfter = textNodeAfter$1(sel.focusNode, sel.focusOffset);
++  if (textAfter && isNonEditableOrOpaque(textAfter, view.dom)) textAfter = null;
+   if (textBefore && textAfter && textBefore != textAfter) {
+     var descAfter = textAfter.pmViewDesc,
+       lastChanged = view.domObserver.lastChangedTextNode;
+@@ -4453,6 +4530,7 @@ var DOMObserver = function () {
+   }, {
+     key: "start",
+     value: function start() {
++      if (!this.view.docView || this.view.input.destroyed) return;
+       if (this.observer) {
+         this.observer.takeRecords();
+         this.observer.observe(this.view.dom, observeOptions);
+@@ -4480,6 +4558,7 @@ var DOMObserver = function () {
+   }, {
+     key: "connectSelection",
+     value: function connectSelection() {
++      if (!this.view.docView || this.view.input.destroyed) return;
+       this.view.dom.ownerDocument.addEventListener("selectionchange", this.onSelectionChange);
+     }
+   }, {
+@@ -5231,25 +5310,28 @@ var EditorView = function () {
+       var oldScrollPos = scroll == "preserve" && updateSel && this.dom.style.overflowAnchor == null && storeScrollPos(this);
+       if (updateSel) {
+         this.domObserver.stop();
+-        var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
+-        if (updateDoc) {
+-          var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
+-          if (this.composing) this.input.compositionNode = findCompositionNode(this);
+-          if (redraw || !this.docView.update(state.doc, outerDeco, innerDeco, this)) {
+-            this.docView.updateOuterDeco(outerDeco);
+-            this.docView.destroy();
+-            this.docView = docViewDesc(state.doc, outerDeco, innerDeco, this.dom, this);
++        try {
++          var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
++          if (updateDoc) {
++            var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
++            if (this.composing) this.input.compositionNode = findCompositionNode(this);
++            if (redraw || !this.docView.update(state.doc, outerDeco, innerDeco, this)) {
++              this.docView.updateOuterDeco(outerDeco);
++              this.docView.destroy();
++              this.docView = docViewDesc(state.doc, outerDeco, innerDeco, this.dom, this);
++            }
++            if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
+           }
+-          if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
+-        }
+-        var mouseDown = this.input.mouseDown;
+-        if (forceSelUpdate || !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) && anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
+-          selectionToDOM(this, forceSelUpdate);
+-        } else {
+-          syncNodeSelection(this, state.selection);
+-          this.domObserver.setCurSelection();
++          var mouseDown = this.input.mouseDown;
++          if (forceSelUpdate || !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) && anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
++            selectionToDOM(this, forceSelUpdate);
++          } else {
++            syncNodeSelection(this, state.selection);
++            this.domObserver.setCurSelection();
++          }
++        } finally {
++          if (this.docView && !this.input.destroyed) this.domObserver.start();
+         }
+-        this.domObserver.start();
+       }
+       this.updatePluginViews(prev);
+       if (((_a = this.dragging) === null || _a === void 0 ? void 0 : _a.node) && !prev.doc.eq(state.doc)) this.updateDraggedNode(this.dragging, prev);
+@@ -5351,9 +5433,12 @@ var EditorView = function () {
+     key: "focus",
+     value: function focus() {
+       this.domObserver.stop();
+-      if (this.editable) focusPreventScroll(this.dom);
+-      selectionToDOM(this);
+-      this.domObserver.start();
++      try {
++        if (this.editable) focusPreventScroll(this.dom);
++        selectionToDOM(this);
++      } finally {
++        if (this.docView && !this.input.destroyed) this.domObserver.start();
++      }
+     }
+   }, {
+     key: "root",
+diff --git a/dist/index.js b/dist/index.js
+index e7afadb77457943de14e5108aaee7c60f0c590d2..2d5b8708cdeef14d9309b5369c3ac104779458b5 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -73,17 +73,83 @@ function isText(node) { return node.nodeType == 3; }
+ function contains(parent, child) {
+     return child ? parent.contains(isElt(child) ? child : child.parentNode) : false;
+ }
++function isUneditableElement(node) {
++    return isElt(node) && (node.contentEditable == "false" || (node.getAttribute("contenteditable") || "").toLowerCase() == "false");
++}
++function isOpaqueViewDesc(desc) {
++    return !!desc && (desc instanceof WidgetViewDesc || (desc instanceof NodeViewDesc && !desc.contentDOM && !desc.node.isText));
++}
++function isNonEditableOrOpaque(node, root, stopAtNonTextNode) {
++    if (!node || !root)
++        return true;
++    let start = isText(node) ? node.parentNode : node;
++    let cur = start;
++    while (cur && cur != root) {
++        if (isUneditableElement(cur))
++            return true;
++        let desc = cur.pmViewDesc;
++        if (desc instanceof WidgetViewDesc)
++            return true;
++        if (desc instanceof NodeViewDesc && !desc.node.isText &&
++            (stopAtNonTextNode || !desc.contentDOM || !desc.contentDOM.contains(start)))
++            return true;
++        cur = cur.parentNode;
++    }
++    return cur != root;
++}
++function descOwnsDOM(descs, target) {
++    for (let i = 0; i < descs.length; i++) {
++        let child = descs[i];
++        if (child.dom == target || (isElt(target) && target.contains(child.dom)) || (isElt(child.dom) && child.dom.contains(target)))
++            return true;
++        if (child.children.length && descOwnsDOM(child.children, target))
++            return true;
++    }
++    return false;
++}
++function hasNonTextNodeDesc(desc) {
++    if (desc instanceof NodeViewDesc && !desc.node.isText)
++        return true;
++    for (let i = 0; i < desc.children.length; i++)
++        if (hasNonTextNodeDesc(desc.children[i]))
++            return true;
++    return false;
++}
++function canReplaceRange(nodes, from, to) {
++    if (from < 0 || to <= from)
++        return false;
++    let off = 0, matched = false;
++    for (let i = 0; i < nodes.length; i++) {
++        let child = nodes[i], start = off, end = off += child.size;
++        if (start >= to || end <= from)
++            continue;
++        if (child instanceof NodeViewDesc && !child.node.isText)
++            return false;
++        if (start < from || end > to) {
++            if (typeof child.slice != "function")
++                return false;
++            if (child instanceof MarkViewDesc &&
++                !canReplaceRange(child.children, Math.max(0, from - start), Math.min(child.size, to - start)))
++                return false;
++        }
++        else if (child instanceof MarkViewDesc && hasNonTextNodeDesc(child)) {
++            return false;
++        }
++        matched = true;
++    }
++    return matched && to <= off;
++}
+ function textNodeBefore$1(node, offset) {
+     for (;;) {
+         if (isText(node) && offset)
+             return node;
+         if (isElt(node) && offset > 0) {
+-            if (node.contentEditable == "false")
++            if (isUneditableElement(node) || isOpaqueViewDesc(node.pmViewDesc))
+                 return null;
+             node = node.childNodes[offset - 1];
+             offset = nodeSize(node);
+         }
+-        else if (node.parentNode && !hasBlockDesc(node)) {
++        else if (node.parentNode && !hasBlockDesc(node) && !isUneditableElement(node) && !isOpaqueViewDesc(node.pmViewDesc)) {
+             offset = domIndex(node);
+             node = node.parentNode;
+         }
+@@ -97,12 +163,12 @@ function textNodeAfter$1(node, offset) {
+         if (isText(node) && offset < node.nodeValue.length)
+             return node;
+         if (isElt(node) && offset < node.childNodes.length) {
+-            if (node.contentEditable == "false")
++            if (isUneditableElement(node) || isOpaqueViewDesc(node.pmViewDesc))
+                 return null;
+             node = node.childNodes[offset];
+             offset = 0;
+         }
+-        else if (node.parentNode && !hasBlockDesc(node)) {
++        else if (node.parentNode && !hasBlockDesc(node) && !isUneditableElement(node) && !isOpaqueViewDesc(node.pmViewDesc)) {
+             offset = domIndex(node) + 1;
+             node = node.parentNode;
+         }
+@@ -1266,13 +1332,24 @@ class MarkViewDesc extends ViewDesc {
+             this.dirty = NOT_DIRTY;
+         }
+     }
+-    slice(from, to, view) {
++    slice(from, to, view, includeStartZero = true) {
+         let copy = MarkViewDesc.create(this.parent, this.mark, true, view);
+-        let nodes = this.children, size = this.size;
+-        if (to < size)
+-            nodes = replaceNodes(nodes, to, size, view);
+-        if (from > 0)
+-            nodes = replaceNodes(nodes, 0, from, view);
++        let nodes = [];
++        for (let i = 0, off = 0; i < this.children.length; i++) {
++            let child = this.children[i], start = off, end = off += child.size;
++            if (child.size == 0) {
++                if ((includeStartZero ? start >= from : start > from) && start <= to)
++                    nodes.push(child);
++            }
++            else if (end > from && start < to) {
++                let sliceFrom = Math.max(0, from - start), sliceTo = Math.min(child.size, to - start);
++                if (sliceFrom > 0 || sliceTo < child.size)
++                    child = child instanceof MarkViewDesc
++                        ? child.slice(sliceFrom, sliceTo, view, from > start ? includeStartZero : true)
++                        : child.slice(sliceFrom, sliceTo, view);
++                nodes.push(child);
++            }
++        }
+         for (let i = 0; i < nodes.length; i++)
+             nodes[i].parent = copy;
+         copy.children = nodes;
+@@ -1450,13 +1527,16 @@ class NodeViewDesc extends ViewDesc {
+         if (!(view.state.selection instanceof TextSelection) || from < pos || to > pos + this.node.content.size)
+             return null;
+         let textNode = view.input.compositionNode;
+-        if (!textNode || !this.dom.contains(textNode.parentNode))
++        if (!textNode || !this.contentDOM || !this.contentDOM.contains(textNode.parentNode) ||
++            isNonEditableOrOpaque(textNode, this.contentDOM, this.node.inlineContent))
+             return null;
+         if (this.node.inlineContent) {
+             // Find the text in the focused node in the node, stop if it's not
+             // there (may have been modified through other means, in which
+             // case it should overwritten)
+             let text = textNode.nodeValue;
++            if (!text)
++                return null;
+             let textPos = findTextInFragment(this.node.content, text, from - pos, to - pos);
+             return textPos < 0 ? null : { node: textNode, pos: textPos, text };
+         }
+@@ -1468,17 +1548,19 @@ class NodeViewDesc extends ViewDesc {
+         // The node is already part of a local view desc, leave it there
+         if (this.getDesc(node))
+             return;
+-        // Create a composition view for the orphaned nodes
++        // Validate ownership and replaceable range before mutating DOM
+         let topNode = node;
+-        for (;; topNode = topNode.parentNode) {
+-            if (topNode.parentNode == this.contentDOM)
+-                break;
+-            while (topNode.previousSibling)
+-                topNode.parentNode.removeChild(topNode.previousSibling);
+-            while (topNode.nextSibling)
+-                topNode.parentNode.removeChild(topNode.nextSibling);
+-            if (topNode.pmViewDesc)
+-                topNode.pmViewDesc = undefined;
++        while (topNode && topNode.parentNode != this.contentDOM)
++            topNode = topNode.parentNode;
++        if (!topNode || descOwnsDOM(this.children, topNode) || !canReplaceRange(this.children, pos, pos + text.length))
++            return;
++        for (let cur = node; cur != topNode; cur = cur.parentNode) {
++            while (cur.previousSibling)
++                cur.parentNode.removeChild(cur.previousSibling);
++            while (cur.nextSibling)
++                cur.parentNode.removeChild(cur.nextSibling);
++            if (cur.pmViewDesc)
++                cur.pmViewDesc = undefined;
+         }
+         let desc = new CompositionViewDesc(this, topNode, node, text);
+         view.input.compositionNodes.push(desc);
+@@ -1881,13 +1963,15 @@ class ViewTreeUpdater {
+         let found = -1, targetDesc;
+         if (index >= this.preMatch.index &&
+             (targetDesc = this.preMatch.matches[index - this.preMatch.index]).parent == this.top &&
+-            targetDesc.matchesNode(node, outerDeco, innerDeco)) {
++            targetDesc.matchesNode(node, outerDeco, innerDeco) &&
++            !this.isLockedForReuse(targetDesc)) {
+             found = this.top.children.indexOf(targetDesc, this.index);
+         }
+         else {
+             for (let i = this.index, e = Math.min(this.top.children.length, i + 5); i < e; i++) {
+                 let child = this.top.children[i];
+-                if (child.matchesNode(node, outerDeco, innerDeco) && !this.preMatch.matched.has(child)) {
++                if (child.matchesNode(node, outerDeco, innerDeco) && !this.preMatch.matched.has(child) &&
++                    !this.isLockedForReuse(child)) {
+                     found = i;
+                     break;
+                 }
+@@ -1940,7 +2024,8 @@ class ViewTreeUpdater {
+                 // it's a text node whose content already matches the new text
+                 // and whose decorations match the new ones.
+                 let locked = this.isLocked(nextDOM) &&
+-                    !(node.isText && next.node && next.node.isText && next.nodeDOM.nodeValue == node.text &&
++                    !(node.isText && next.node && next.node.isText && next.nodeDOM == this.lock &&
++                        next.nodeDOM.nodeValue == node.text &&
+                         next.dirty != NODE_DIRTY && sameOuterDeco(outerDeco, next.outerDeco));
+                 if (!locked && next.update(node, outerDeco, innerDeco, view)) {
+                     this.destroyBetween(this.index, i);
+@@ -1993,7 +2078,7 @@ class ViewTreeUpdater {
+     }
+     placeWidget(widget, view, pos) {
+         let next = this.index < this.top.children.length ? this.top.children[this.index] : null;
+-        if (next && next.matchesWidget(widget) &&
++        if (next && next.matchesWidget(widget) && !this.isLocked(next.dom) &&
+             (widget == next.widget || !next.widget.type.toDOM.parentNode)) {
+             this.index++;
+         }
+@@ -2044,6 +2129,9 @@ class ViewTreeUpdater {
+     isLocked(node) {
+         return this.lock && (node == this.lock || isElt(node) && node.contains(this.lock.parentNode));
+     }
++    isLockedForReuse(desc) {
++        return this.isLocked(desc.dom) && !(desc instanceof TextViewDesc && desc.nodeDOM == this.lock);
++    }
+ }
+ // Iterate from the end of the fragment and array of descs to find
+ // directly matching ones, in order to avoid overeagerly reusing those
+@@ -2219,13 +2307,17 @@ function replaceNodes(nodes, from, to, view, replacement) {
+         }
+         else {
+             if (start < from)
+-                result.push(child.slice(0, from - start, view));
++                result.push(child instanceof MarkViewDesc
++                    ? child.slice(0, from - start, view, true)
++                    : child.slice(0, from - start, view));
+             if (replacement) {
+                 result.push(replacement);
+                 replacement = undefined;
+             }
+             if (end > to)
+-                result.push(child.slice(to - start, child.size, view));
++                result.push(child instanceof MarkViewDesc
++                    ? child.slice(to - start, child.size, view, from != to)
++                    : child.slice(to - start, child.size, view));
+         }
+     }
+     return result;
+@@ -3158,6 +3250,7 @@ class InputState {
+         this.domChangeCount = 0;
+         this.eventHandlers = Object.create(null);
+         this.hideSelectionGuard = null;
++        this.destroyed = false;
+     }
+ }
+ function initInput(view) {
+@@ -3181,6 +3274,10 @@ function setSelectionOrigin(view, origin) {
+     view.input.lastSelectionTime = Date.now();
+ }
+ function destroyInput(view) {
++    view.input.destroyed = true;
++    view.input.composing = false;
++    view.input.compositionNode = null;
++    view.input.compositionNodes.length = 0;
+     if (view.input.mouseDown)
+         view.input.mouseDown.done();
+     view.domObserver.stop();
+@@ -3686,7 +3783,11 @@ function findCompositionNode(view) {
+     if (!sel.focusNode)
+         return null;
+     let textBefore = textNodeBefore$1(sel.focusNode, sel.focusOffset);
++    if (textBefore && isNonEditableOrOpaque(textBefore, view.dom))
++        textBefore = null;
+     let textAfter = textNodeAfter$1(sel.focusNode, sel.focusOffset);
++    if (textAfter && isNonEditableOrOpaque(textAfter, view.dom))
++        textAfter = null;
+     if (textBefore && textAfter && textBefore != textAfter) {
+         let descAfter = textAfter.pmViewDesc, lastChanged = view.domObserver.lastChangedTextNode;
+         if (textBefore == lastChanged || textAfter == lastChanged)
+@@ -4791,6 +4892,8 @@ class DOMObserver {
+         }
+     }
+     start() {
++        if (!this.view.docView || this.view.input.destroyed)
++            return;
+         if (this.observer) {
+             this.observer.takeRecords();
+             this.observer.observe(this.view.dom, observeOptions);
+@@ -4814,6 +4917,8 @@ class DOMObserver {
+         this.disconnectSelection();
+     }
+     connectSelection() {
++        if (!this.view.docView || this.view.input.destroyed)
++            return;
+         this.view.dom.ownerDocument.addEventListener("selectionchange", this.onSelectionChange);
+     }
+     disconnectSelection() {
+@@ -5653,44 +5758,49 @@ class EditorView {
+         let oldScrollPos = scroll == "preserve" && updateSel && this.dom.style.overflowAnchor == null && storeScrollPos(this);
+         if (updateSel) {
+             this.domObserver.stop();
+-            // Work around an issue in Chrome, IE, and Edge where changing
+-            // the DOM around an active selection puts it into a broken
+-            // state where the thing the user sees differs from the
+-            // selection reported by the Selection object (#710, #973,
+-            // #1011, #1013, #1035).
+-            let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
+-                !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
+-            if (updateDoc) {
+-                // If the node that the selection points into is written to,
+-                // Chrome sometimes starts misreporting the selection, so this
+-                // tracks that and forces a selection reset when our update
+-                // did write to the node.
+-                let chromeKludge = chrome ? (this.trackWrites = this.domSelectionRange().focusNode) : null;
+-                if (this.composing)
+-                    this.input.compositionNode = findCompositionNode(this);
+-                if (redraw || !this.docView.update(state.doc, outerDeco, innerDeco, this)) {
+-                    this.docView.updateOuterDeco(outerDeco);
+-                    this.docView.destroy();
+-                    this.docView = docViewDesc(state.doc, outerDeco, innerDeco, this.dom, this);
++            try {
++                // Work around an issue in Chrome, IE, and Edge where changing
++                // the DOM around an active selection puts it into a broken
++                // state where the thing the user sees differs from the
++                // selection reported by the Selection object (#710, #973,
++                // #1011, #1013, #1035).
++                let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
++                    !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
++                if (updateDoc) {
++                    // If the node that the selection points into is written to,
++                    // Chrome sometimes starts misreporting the selection, so this
++                    // tracks that and forces a selection reset when our update
++                    // did write to the node.
++                    let chromeKludge = chrome ? (this.trackWrites = this.domSelectionRange().focusNode) : null;
++                    if (this.composing)
++                        this.input.compositionNode = findCompositionNode(this);
++                    if (redraw || !this.docView.update(state.doc, outerDeco, innerDeco, this)) {
++                        this.docView.updateOuterDeco(outerDeco);
++                        this.docView.destroy();
++                        this.docView = docViewDesc(state.doc, outerDeco, innerDeco, this.dom, this);
++                    }
++                    if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites)))
++                        forceSelUpdate = true;
++                }
++                // Work around for an issue where an update arriving right between
++                // a DOM selection change and the "selectionchange" event for it
++                // can cause a spurious DOM selection update, disrupting mouse
++                // drag selection.
++                let mouseDown = this.input.mouseDown;
++                if (forceSelUpdate ||
++                    !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) &&
++                        anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
++                    selectionToDOM(this, forceSelUpdate);
++                }
++                else {
++                    syncNodeSelection(this, state.selection);
++                    this.domObserver.setCurSelection();
+                 }
+-                if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites)))
+-                    forceSelUpdate = true;
+-            }
+-            // Work around for an issue where an update arriving right between
+-            // a DOM selection change and the "selectionchange" event for it
+-            // can cause a spurious DOM selection update, disrupting mouse
+-            // drag selection.
+-            let mouseDown = this.input.mouseDown;
+-            if (forceSelUpdate ||
+-                !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) &&
+-                    anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
+-                selectionToDOM(this, forceSelUpdate);
+             }
+-            else {
+-                syncNodeSelection(this, state.selection);
+-                this.domObserver.setCurSelection();
++            finally {
++                if (this.docView && !this.input.destroyed)
++                    this.domObserver.start();
+             }
+-            this.domObserver.start();
+         }
+         this.updatePluginViews(prev);
+         if (((_a = this.dragging) === null || _a === void 0 ? void 0 : _a.node) && !prev.doc.eq(state.doc))
+@@ -5809,10 +5919,15 @@ class EditorView {
+     */
+     focus() {
+         this.domObserver.stop();
+-        if (this.editable)
+-            focusPreventScroll(this.dom);
+-        selectionToDOM(this);
+-        this.domObserver.start();
++        try {
++            if (this.editable)
++                focusPreventScroll(this.dom);
++            selectionToDOM(this);
++        }
++        finally {
++            if (this.docView && !this.input.destroyed)
++                this.domObserver.start();
++        }
+     }
+     /**
+     Get the document root in which the editor exists. This will

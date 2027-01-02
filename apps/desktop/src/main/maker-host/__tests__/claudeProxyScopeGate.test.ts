@@ -1,5 +1,6 @@
-import { buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
-import { setCustomProviders } from '../active-catalog';
+import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
+import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
+import { setActiveCatalog, setCustomProviders } from '../active-catalog';
 
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import { createAnthropicCompatProxy, type ProxyHandle } from '@cindy/anthropic-compat-proxy';
@@ -39,6 +40,7 @@ import {
   setClaudeProxySessionIdResolver,
 } from '../anthropic-compat-proxy-host';
 import { setSessionProvider, clearSessionProvider } from '../session-provider-store';
+import { registerSessionSubscriptionAccount } from '../../subscription-accounts/session';
 import {
   readClaudeSessionRoute,
   resetClaudeSessionRouteRegistryForTest,
@@ -514,6 +516,75 @@ async function expectLocalPiRefusal(decision: unknown, tokenReader: ReturnType<t
   expect(tokenReader).not.toHaveBeenCalledWith('anthropic', 'pi');
 }
 
+describe('Claude Code task whose added subscription account was deleted while it runs', () => {
+  const headers = { 'x-claude-code-session-id': 'sdk-removed' };
+  const decide = (model: string) => Promise.resolve(createModelRoutingTransform()({ model }, ctxWith(headers)));
+  const added = (kind: 'xai' | 'openai') => {
+    const base = BUNDLED_CATALOG.providers.find(provider => provider.id === kind)!;
+    return { ...base, id: `${kind}-added`, source: 'user' as const, auth: { ...base.auth, native: kind === 'xai' ? 'xai' as const : 'codex' as const } };
+  };
+  const listed = (kind: 'xai' | 'openai') =>
+    setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, added(kind)] });
+  const answer = async (decision: Awaited<ReturnType<typeof decide>>) => {
+    const writeHead = vi.fn(), end = vi.fn();
+    await decision?.localHandler?.({ res: { writeHead, end, headersSent: false } } as never);
+    return { status: writeHead.mock.calls[0]?.[0], error: JSON.parse(end.mock.calls[0]?.[0] ?? '{}').error };
+  };
+
+  beforeEach(() => {
+    setClaudeProxyGatewayKeyReader(() => 'sk-gw');
+    setClaudeProxyOwnerBoundaryPendingChecker(() => false);
+    setClaudeProxyOwnerScopeKeyReader(() => 'owner');
+    setClaudeProxySessionIdResolver(() => 'running-task');
+  });
+  afterEach(() => {
+    setClaudeProxySessionIdResolver(() => null);
+    setClaudeProxyOwnerScopeKeyReader(() => '');
+    clearSessionProvider('running-task');
+    setActiveCatalog(BUNDLED_CATALOG);
+  });
+
+  it.each([
+    ['xai', 'xai/grok-4.6'],
+    ['openai', 'chatgpt/gpt-5.4'],
+  ] as const)('is refused once for an added %s account (%s) instead of using the main account', async (kind, model) => {
+    listed(kind);
+    setSessionProvider('running-task', added(kind).id);
+    setActiveCatalog(BUNDLED_CATALOG);
+
+    const { status, error } = await answer(await decide(model));
+
+    expect(status).toBe(403);
+    expect(error.code).toBe('subscription_account_unavailable');
+    expect(localizeSubscriptionAccountError(`API Error: 403 ${error.message}`, key => key)).toBe('chat.subscriptionAccountError.unavailable');
+  });
+
+  it('leaves a task on an API connection that is briefly missing from the list retryable', async () => {
+    setSessionProvider('running-task', 'my-api-connection');
+
+    expect((await answer(await decide('grok-4.6'))).status).toBe(503);
+  });
+
+  it('keeps serving a ChatGPT task that still holds its own account', async () => {
+    listed('openai');
+    setSessionProvider('running-task', 'openai-added');
+    const used: string[] = [];
+    const release = registerSessionSubscriptionAccount('running-task', {
+      id: 'second', configDir: '/tmp/second', assertCurrent: () => { used.push('second'); },
+      readState: async () => ({ authenticated: true }),
+      readCodexTokens: async () => ({ accessToken: 'second', chatgptAccountId: 'second' }),
+    });
+    setActiveCatalog(BUNDLED_CATALOG);
+    used.length = 0;
+    try {
+      expect((await decide('chatgpt/gpt-5.4'))?.localHandler).toEqual(expect.any(Function));
+      expect(used).toContain('second');
+    } finally {
+      release();
+    }
+  });
+});
+
 describe('pi routingTransform — xdt session header selects the Pi provider route', () => {
   afterEach(() => {
     clearSessionProvider('sess-pi');
@@ -898,6 +969,93 @@ describe('pi routingTransform — xdt session header selects the Pi provider rou
 
     expect(response.status).toBe(403);
     expect(response.body).toContain('pi_provider_mismatch');
+  });
+
+  it('routes a created OpenAI subscription pool PI session to the native subscription handler and rejects header mismatch', async () => {
+    const openai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'openai')!;
+    const poolId = 'openai-sub-12345678';
+    setActiveCatalog({
+      ...BUNDLED_CATALOG,
+      providers: [
+        ...BUNDLED_CATALOG.providers,
+        { ...openai, id: poolId, name: 'Work Codex', subscriptionPool: 'openai' },
+      ],
+    });
+    try {
+      setSessionProvider('sess-pi-pool', poolId);
+      registerPiProxySession('sess-pi-pool', 'pool-secret', () => poolId);
+
+      const allowed = await createModelRoutingTransform()(
+        undefined,
+        ctxWith({
+          'x-cindy-pi-session-id': 'sess-pi-pool',
+          'x-cindy-pi-session-token': 'pool-secret',
+          'x-cindy-pi-provider-id': poolId,
+        }, '/codex/responses'),
+      );
+      expect(allowed).toEqual({ localHandler: expect.any(Function) });
+
+      const rejected = await createModelRoutingTransform()(
+        undefined,
+        ctxWith({
+          'x-cindy-pi-session-id': 'sess-pi-pool',
+          'x-cindy-pi-session-token': 'pool-secret',
+          'x-cindy-pi-provider-id': 'openai',
+        }, '/codex/responses'),
+      );
+      const response = {
+        status: 0,
+        body: '',
+        writeHead(status: number) { this.status = status; },
+        end(body: string) { this.body = body; },
+      };
+      await rejected?.localHandler?.({ res: response } as never);
+      expect(response.status).toBe(403);
+      expect(response.body).toContain('pi_provider_mismatch');
+    } finally {
+      clearSessionProvider('sess-pi-pool');
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('routes Claude Code ChatGPT requests on a created OpenAI pool through its bound subscription account', async () => {
+    const openai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'openai')!;
+    const poolId = 'openai-sub-12345678';
+    setActiveCatalog({
+      ...BUNDLED_CATALOG,
+      providers: [
+        ...BUNDLED_CATALOG.providers,
+        { ...openai, id: poolId, name: 'Work Codex', subscriptionPool: 'openai' },
+      ],
+    });
+    setClaudeProxySessionIdResolver((sdkId) => (sdkId === 'sdk-cc-pool' ? 'sess-cc-pool' : null));
+    setSessionProvider('sess-cc-pool', poolId);
+    const disposeAccount = registerSessionSubscriptionAccount('sess-cc-pool', {
+      id: 'pool:openai:first',
+      configDir: '/tmp/first',
+      assertCurrent: () => {},
+      readState: async () => ({ authenticated: true }),
+      readCodexTokens: async () => ({ accessToken: 'pool-token', chatgptAccountId: 'acct-1' }),
+    });
+    try {
+      const withAccount = await createModelRoutingTransform()(
+        { model: 'chatgpt/gpt-6.3-astra' },
+        ctxWith({ 'x-claude-code-session-id': 'sdk-cc-pool' }),
+      );
+      expect(withAccount).toEqual({ localHandler: expect.any(Function) });
+
+      disposeAccount();
+      const withoutAccount = await createModelRoutingTransform()(
+        { model: 'chatgpt/gpt-6.3-astra' },
+        ctxWith({ 'x-claude-code-session-id': 'sdk-cc-pool' }),
+      );
+      expect(withoutAccount?.localHandler).toBeUndefined();
+    } finally {
+      disposeAccount();
+      setClaudeProxySessionIdResolver(() => null);
+      clearSessionProvider('sess-cc-pool');
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
   });
 
   it('does not send an Anthropic-pinned PI request through the legacy prefix bridge', async () => {

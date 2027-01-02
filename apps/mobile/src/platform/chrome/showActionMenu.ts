@@ -10,6 +10,7 @@ import {
   type ChromeActionMenuResult,
   type IosActionSheetSpec,
 } from "@/platform/chrome/actionMenuModel";
+import { presentNativeActionMenu } from "@/session/nativeModalPresentation";
 
 let actionMenuPresented = false;
 
@@ -63,7 +64,20 @@ export async function showActionMenu<K extends string>(
   actionMenuPresented = true;
   try {
     const spec = buildIosActionSheetSpec(request);
-    const buttonIndex = await presentIosActionSheet(spec);
+    const buttonIndex = await new Promise<number>((resolve, reject) => {
+      presentNativeActionMenu((dismiss) => {
+        presentIosActionSheet(spec).then(
+          (index) => {
+            dismiss();
+            resolve(index);
+          },
+          (error) => {
+            dismiss();
+            reject(error);
+          },
+        );
+      });
+    });
     return resolveIosActionSheetResult(spec, buttonIndex);
   } finally {
     actionMenuPresented = false;
@@ -80,17 +94,31 @@ export function showConfirm(input: {
   onConfirm?: () => void;
 }): Promise<boolean> {
   return new Promise((resolve) => {
-    Alert.alert(input.title, input.message, [
-      {
-        style: "cancel",
-        text: input.cancelLabel,
-        onPress: () => resolve(false),
-      },
-      {
-        style: input.destructive === true ? "destructive" : "default",
-        text: input.confirmLabel,
-        onPress: () => { input.onConfirm?.(); resolve(true); },
-      },
-    ], { cancelable: input.cancelable ?? false, onDismiss: () => resolve(false) });
+    let settled = false;
+    const present = (dismiss?: () => void) => {
+      const finish = (accepted: boolean) => {
+        if (settled) return;
+        settled = true;
+        dismiss?.();
+        resolve(accepted);
+      };
+      Alert.alert(input.title, input.message, [
+        {
+          style: "cancel",
+          text: input.cancelLabel,
+          onPress: () => finish(false),
+        },
+        {
+          style: input.destructive === true ? "destructive" : "default",
+          text: input.confirmLabel,
+          onPress: () => { input.onConfirm?.(); finish(true); },
+        },
+      ], { cancelable: input.cancelable ?? false, onDismiss: () => finish(false) });
+    };
+    if (Platform.OS === "ios") {
+      presentNativeActionMenu(present);
+    } else {
+      present();
+    }
   });
 }

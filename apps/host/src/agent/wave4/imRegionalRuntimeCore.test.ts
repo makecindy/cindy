@@ -8,11 +8,14 @@ import { test, type TestContext } from 'node:test';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, commitVolatileAppSession, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { createRegionalClientGate } from '../../../../desktop/src/main/im/regionalClientHandoff.js';
 import { createRegionalOwnership } from '../../../../desktop/src/main/im/regionalOwnershipCore.js';
 import { captureImAccountGeneration } from '../../../../desktop/src/main/im/accountBoundary.js';
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../../../desktop/src/main/im/shared/runtimePorts.js';
+import { WechatTaskStore } from '../../../../desktop/src/main/im/wechat/taskStore.js';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { configureSqliteVecExtPath } from '../../../../desktop/src/main/localDb/sqliteVecLoader.js';
@@ -42,7 +45,7 @@ const unused = (): never => assert.fail('unexpected external IM access');
 const entry: HostIpcEntry = { channel: 'fixture:change', contractVersion: 1, documentScope: 'connection',
   nativeOnly: true, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', params: [], result: { type: 'boolean' } };
 
-async function fixture(context: TestContext, proof = true) {
+async function fixture(context: TestContext, proof = true, boundWechat = false) {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-regional-core-')));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -57,6 +60,9 @@ async function fixture(context: TestContext, proof = true) {
     held: false, generation: 0, current: true, events: [] as string[], live: 0,
     starts: 0, stopped: 0, boots: 0, writes: 0, fail: false, refuseStop: false,
     failTeamStartup: false, teamStarts: 0, teamDrains: 0, wait: Promise.resolve(),
+    wechatStarts: 0, wechatPolls: 0, wechatStops: 0,
+    onDrainStart: undefined as (() => void) | undefined,
+    onStopped: undefined as (() => void) | undefined,
   };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent: () => assert.ok(state.current),
@@ -80,6 +86,28 @@ async function fixture(context: TestContext, proof = true) {
   const owner = getActiveDataOwnerPushStamp(), instanceId = 'host';
   const rootDir = ownerScopedUserDataPath();
   await mkdir(rootDir, { recursive: true });
+  if (boundWechat) {
+    const data = Buffer.alloc(32, 1);
+    const store = new WechatTaskStore(client, data);
+    await store.activateBindingEpoch({ bindingEpoch: 'epoch', expectedActiveEpoch: null, now: 1 });
+    const { secrets } = createOwnerScopedImSecretStore({
+      userDataDir: () => profile,
+      ownerStorageKey: () => dataOwnerStorageKey('fixture'),
+      isAvailable: () => true,
+      encrypt: value => disk.encrypt(value),
+      decrypt: value => disk.decrypt(value),
+    });
+    assert.ok(secrets.write('wechat_data_key_v1', data.toString('base64')));
+    assert.ok(secrets.write('wechat_credentials_epoch', JSON.stringify({
+      bindingEpoch: 'epoch',
+      botToken: 'fixture',
+      ilinkBotId: 'bot',
+      userId: 'user',
+      baseUrl: 'https://fixture.weixin.qq.com',
+      boundAt: 1,
+    })));
+    store.destroy();
+  }
   const telegram = holdImAccountBoundary(profile, owner);
   t.after(() => { telegram.release(); });
   const registered = new Set<unknown>();
@@ -118,6 +146,7 @@ async function fixture(context: TestContext, proof = true) {
         teamTerms.push(term);
         boundTerm = term;
         term.onDrain(async () => {
+          state.onDrainStart?.();
           await drainHook;
           state.teamDrains++;
           if (boundTerm === term) boundTerm = undefined;
@@ -143,12 +172,30 @@ async function fixture(context: TestContext, proof = true) {
         if (state.refuseStop) throw Error('stop unconfirmed');
         await state.wait;
         state.stopped++;
+        state.onStopped?.();
       };
     }, media: { cacheImage: unused, getCachedImage: unused, resolveMediaUrl: unused }, files: { stage: unused },
       personalChannelChanged: unused, stream: unused, socket: unused,
       fetch: unused, isPackaged: false },
     wechat: { host: { paths: { feishuMediaDir: rootDir }, ipc: { handle: unused, throwIpcError: unused, broadcast(channel) { state.events.push(channel); } }, httpPostForm: unused },
-      fetch: unused, settings: { botActive: unused, changed: unused }, version: '1.0.0', publishExpiry: unused,
+      fetch: boundWechat ? async (url, init, check) => {
+        check();
+        const target = new URL(url);
+        assert.equal(target.hostname, 'fixture.weixin.qq.com');
+        if (target.pathname.endsWith('/getupdates')) {
+          state.wechatPolls++;
+          await new Promise<void>(resolve => {
+            if (init.signal?.aborted) resolve();
+            else init.signal?.addEventListener('abort', () => resolve(), { once: true });
+          });
+          throw init.signal?.reason ?? Error('aborted');
+        }
+        if (target.pathname.endsWith('/notifystart')) state.wechatStarts++;
+        else if (target.pathname.endsWith('/notifystop')) state.wechatStops++;
+        else unused();
+        return Response.json({ ret: 0 });
+      } : unused,
+      settings: { botActive: unused, changed: unused }, version: '1.0.0', publishExpiry: unused,
       config: { agentKind: 'claude-code', defaultModel: 'fixture', defaultPermissionMode: 'default' }, isCompatibilityDisabled: () => false },
     team: {
       runtime: { archiveLanes: unused, directDeliveryDirectory: unused, clearDirectDeliveries: unused,
@@ -261,7 +308,7 @@ async function fixture(context: TestContext, proof = true) {
           assertDrained() {},
           assertActive() {},
           assertRecovery(last) {
-            assert.equal(last?.phase, 'active');
+            assert.equal(last?.phase, 'abort');
             assert.equal(last?.epoch, expectedEpoch);
             assert.equal(last?.target, instanceId);
           },
@@ -529,4 +576,172 @@ test('failed pause followed by premature resume still lets a later close release
   } finally {
     reclaimed.release();
   }
+});
+
+async function eventually<T>(attempt: () => Promise<T>, timeoutMs = 5000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  }
+}
+
+test('SSE disconnect drains the Host and writes abort so the Desktop reclaims without waiting for close', async t => {
+  const f = await fixture(t);
+  await f.a.request('take');
+  await f.a.request('active');
+  await f.center.whenTeammatesReady();
+
+  const disconnectDrained = Promise.withResolvers<void>();
+  f.state.onStopped = disconnectDrained.resolve;
+  f.a.stop();
+  await disconnectDrained.promise;
+  assert.equal(f.state.stopped, 1);
+
+  const peer = await eventually(() => f.gate.reclaim('peer-after-disconnect', 2));
+  assert.equal(peer.phase, 'active');
+  assert.equal(peer.epoch, 3);
+  assert.equal(peer.holder, 'desktop');
+  assert.equal(f.gate.phase(), 'local');
+  assert.equal(f.state.live, 3);
+  await f.gate.retireLocal();
+  assert.equal(f.gate.phase(), 'idle');
+});
+
+test('after SSE disconnect the Host resumes from its own abort on another connection', async t => {
+  const f = await fixture(t);
+  await f.a.request('take');
+  await f.a.request('active');
+  await f.center.whenTeammatesReady();
+
+  const disconnectDrained = Promise.withResolvers<void>();
+  f.state.onStopped = disconnectDrained.resolve;
+  f.a.stop();
+  await disconnectDrained.promise;
+
+  const resumed = await eventually(() => f.b.request('take', 'resume', 3));
+  assert.equal(resumed.phase, 'take');
+  assert.equal((await f.b.request('active', 'resume', 3)).phase, 'active');
+  await f.center.whenTeammatesReady();
+  assert.equal(f.state.starts, 2);
+  await assert.rejects(f.gate.reclaim('blocked-while-host-serves', 3));
+});
+
+test('SSE disconnect with bound WeChat releases the lock so Desktop can reclaim', async t => {
+  const f = await fixture(t, true, true);
+  await f.a.request('take');
+  await f.a.request('active');
+  await f.center.whenTeammatesReady();
+  assert.deepEqual([f.state.wechatStarts, f.state.wechatPolls, f.state.wechatStops], [1, 1, 0]);
+
+  const disconnectDrained = Promise.withResolvers<void>();
+  f.state.onStopped = disconnectDrained.resolve;
+  f.a.stop();
+  await disconnectDrained.promise;
+  assert.equal(f.state.stopped, 1);
+
+  const peer = await eventually(() => f.gate.reclaim('peer-after-wechat-disconnect', 2));
+  assert.equal(peer.phase, 'active');
+  assert.equal(peer.epoch, 3);
+  assert.equal(peer.holder, 'desktop');
+  assert.equal(f.gate.phase(), 'local');
+  assert.equal(f.state.live, 3);
+  assert.equal(f.state.wechatStops, 0);
+  await f.gate.retireLocal();
+  assert.equal(f.gate.phase(), 'idle');
+});
+
+test('SSE disconnect with bound WeChat lets Host resume, preserves normal stop notification, and allows logout close', async t => {
+  const f = await fixture(t, true, true);
+  await f.a.request('take');
+  await f.a.request('active');
+  await f.center.whenTeammatesReady();
+  assert.deepEqual([f.state.wechatStarts, f.state.wechatStops], [1, 0]);
+
+  const firstDisconnect = Promise.withResolvers<void>();
+  f.state.onStopped = firstDisconnect.resolve;
+  f.a.stop();
+  await firstDisconnect.promise;
+
+  const resumed = await eventually(() => f.b.request('take', 'resume', 3));
+  assert.equal(resumed.phase, 'take');
+  assert.equal((await f.b.request('active', 'resume', 3)).phase, 'active');
+  await f.center.whenTeammatesReady();
+  assert.equal(f.state.starts, 2);
+  assert.equal(f.state.wechatStarts, 2);
+  assert.equal(f.state.wechatStops, 0);
+
+  f.state.held = true;
+  f.state.generation++;
+  await f.center.pause();
+  assert.equal(f.state.wechatStops, 1);
+
+  f.state.held = false;
+  f.center.resume();
+  assert.equal((await f.b.request('take', 'resume-after-hold', 4)).phase, 'take');
+  assert.equal((await f.b.request('active', 'resume-after-hold', 4)).phase, 'active');
+  await f.center.whenTeammatesReady();
+  assert.equal(f.state.wechatStarts, 3);
+
+  const secondDisconnect = Promise.withResolvers<void>();
+  f.state.onStopped = secondDisconnect.resolve;
+  f.b.stop();
+  await secondDisconnect.promise;
+
+  commitVolatileAppSession('cloud', 'other', true);
+  await f.center.close();
+  assert.equal(f.state.stopped, 3);
+  assert.equal(f.state.wechatStops, 1);
+});
+
+test('concurrent hold during SSE disconnect drain preserves previousConnectionLost for reconnect recovery', async t => {
+  const f = await fixture(t);
+  await f.a.request('take');
+  await f.a.request('active');
+  await f.center.whenTeammatesReady();
+
+  const drainStarted = Promise.withResolvers<void>();
+  const waitDrain = Promise.withResolvers<void>();
+  const disconnectDrained = Promise.withResolvers<void>();
+  f.setDrainHook(waitDrain.promise);
+  f.state.onDrainStart = drainStarted.resolve;
+  f.state.onStopped = disconnectDrained.resolve;
+
+  f.a.stop();
+  await drainStarted.promise;
+  const paused = f.center.pause();
+  waitDrain.resolve();
+  await Promise.all([disconnectDrained.promise, paused]);
+
+  f.center.resume();
+  const recovered = await f.b.request('take', 'reconnect-after-overlap', 3);
+  assert.equal(recovered.phase, 'take');
+  assert.equal(recovered.epoch, 3);
+  await f.b.request('active', 'reconnect-after-overlap', 3);
+  await f.center.whenTeammatesReady();
+  await f.center.close();
+});
+
+test('SSE disconnect during take startup failure still retires cleanly so Desktop can reclaim', async t => {
+  const f = await fixture(t);
+  f.state.fail = true;
+  const takeRejected = assert.rejects(f.a.request('take'));
+  void takeRejected.catch(() => {});
+  await eventually(async () => {
+    const taken = f.gate.ledgerTail();
+    assert.ok(taken?.epoch === 2 && taken.holder === 'host');
+  });
+  f.a.stop();
+  await takeRejected;
+
+  const peer = await eventually(() => f.gate.reclaim('peer-after-take-startup-disconnect', 2));
+  assert.equal(peer.phase, 'active');
+  assert.equal(peer.epoch, 3);
+  assert.equal(peer.holder, 'desktop');
+  await f.gate.retireLocal();
+  assert.equal(f.gate.phase(), 'idle');
 });

@@ -1,6 +1,15 @@
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
+import {
+  FileSidebarAction,
+  isDirectSidebarFileCandidate,
+  openResolvedFileInSidebar,
+  resolveSidebarFileTarget,
+} from './FileSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
 import { openHtmlFileByPreference } from './messageLinkActions';
+import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 import { DocSearchBar } from '@/features/cc-agent/workdir-browse/DocSearchBar';
 import {
   AttachmentCollectionPreview,
@@ -10,7 +19,9 @@ import {
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { isFileUrlHostHref, normalizeMarkdownImageSrc, toLocalFileUrl } from '@/lib/localPathResolver';
+import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import { RemoteFileWaiting } from './RemoteFileWaiting';
 import { AttachmentCollectionContext } from './AttachmentCollectionContext';
 import { ImageGalleryContext, ImageGalleryScopeContext, type GalleryImage } from './ImageGalleryContext';
 import {
@@ -30,6 +41,9 @@ import {
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
+import { toWorkdirRel } from '../../../shared/workdirPath';
+import type { DocumentGitOutcome, DocumentGitTarget } from './DocumentGitChanges';
 import {
   lazy,
   Suspense,
@@ -39,7 +53,7 @@ import { createPortal } from 'react-dom';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
-import { Copy, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Copy, Download, GitCompareArrows, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn, basename } from '@/lib/utils';
@@ -48,7 +62,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
 import { detectRenderable } from '@/lib/textPreview';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
-import { observeFileTransferProgressText } from '@/lib/fileTransferProgress';
+import { createDownloadProgressTracker, observeFileTransferProgress } from '@/lib/fileTransferProgress';
 import {
   chatFileErrorText,
   downloadRemoteChatEntry,
@@ -72,13 +86,16 @@ interface TextLightboxProps {
   filePath: string;
   fileName?: string;
   initialLine?: number;
+  initialFragment?: string;
   triggerRef?: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   changedBadge?: ReactNode;
   refreshToken?: number;
-  onRefreshed?: (fresh: boolean) => void;
+  onRefreshed?: (fresh: boolean, token?: number) => void;
+  forceModal?: boolean;
 }
 
+const DocumentGitChanges = lazy(() => import('./DocumentGitChanges'));
 const OVERSIZE_LIMIT_MB = 10;
 const OVERSIZE_LIMIT = OVERSIZE_LIMIT_MB * 1024 * 1024;
 const TEXT_LIGHTBOX_OVERLAY_Z_INDEX = Z_INDEX_LAYERS.fullscreen;
@@ -101,24 +118,70 @@ type LoadState =
   | { phase: 'oversize'; size: number; limitMb: number }
   | { phase: 'error'; message: string };
 
+function hasInitialLineTarget(initialLine?: number): boolean {
+  return initialLine != null && Number.isFinite(initialLine) && initialLine >= 1;
+}
+
+function isMermaidDocumentPath(filePath: string): boolean {
+  return /\.(mmd|mermaid)$/i.test(filePath);
+}
+
 export function TextLightbox(props: TextLightboxProps) {
-  const items = useOpeningCollection(props.filePath);
-  useLightboxLayerPresence(!items && props.trackPresence !== false);
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const ctx = useChatSessionFile();
+  const target = useSidebarTargetSessionId(ctx.disableFileSidebar ? undefined : ctx.sessionId);
+  const kind = attachmentPreviewKind(props.filePath);
+  const isMediaKind = kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'model';
+  const wantSidebar =
+    !props.forceModal &&
+    !disabled &&
+    !collection &&
+    !hasInitialLineTarget(props.initialLine) &&
+    !props.initialFragment &&
+    getMediaPreviewOpenPreference() === 'sidebar';
+  const isMermaid = isMermaidDocumentPath(props.filePath);
+  const directTarget = !isMermaid && isDirectSidebarFileCandidate(props.filePath)
+    ? resolveSidebarFileTarget({
+        target,
+        ctx,
+        filePath: props.filePath,
+        name: props.fileName ?? basename(props.filePath),
+        localPath: isRemoteFileOrigin(ctx.origin) ? null : props.filePath,
+      })
+    : null;
+  const suppressModal = useAutoOpenInSidebar({
+    enabled: wantSidebar && directTarget !== null,
+    open: (isCurrent) => openResolvedFileInSidebar(directTarget!, isCurrent),
+    onOpened: props.onClose,
+    errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
+  });
+  const openingItems = useOpeningCollection(props.filePath);
+  const items = wantSidebar && target && isMermaid ? null : openingItems;
+  const directMediaRedirect = wantSidebar && isMediaKind && Boolean(target);
+  useLightboxLayerPresence(!suppressModal && !directMediaRedirect && !items && props.trackPresence !== false);
+  if (suppressModal) return null;
+  if (directMediaRedirect)
+    return (
+      <Suspense fallback={null}>
+        <FileLightbox {...props} trackPresence={false} />
+      </Suspense>
+    );
   if (items)
     return (
       <AttachmentCollectionPreview
         items={items}
         source={props.filePath}
         initialLine={props.initialLine}
+        initial={props.initialFragment ? <TextDocumentLightbox {...props} /> : undefined}
         triggerRef={props.triggerRef}
         onClose={props.onClose}
       />
     );
-  const kind = attachmentPreviewKind(props.filePath);
   return kind === 'text' ||
     kind === 'markdown' ||
     kind === 'html' ||
-    /\.(mmd|mermaid)$/i.test(props.filePath) ? (
+    isMermaid ? (
     <TextDocumentLightbox {...props} />
   ) : (
     <Suspense
@@ -129,25 +192,51 @@ export function TextLightbox(props: TextLightboxProps) {
   );
 }
 
-function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed }: TextLightboxProps) {
+function TextDocumentLightbox({ filePath, fileName, initialLine, initialFragment, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed, forceModal }: TextLightboxProps) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
   const [isVisible, setIsVisible] = useState(false);
   const [loadState, setLoadState] = useState<LoadState>({ phase: 'loading' });
   const sessionFileCtx = useChatSessionFile();
+  const sidebarTarget = useSidebarTargetSessionId(
+    sessionFileCtx.disableFileSidebar ? undefined : sessionFileCtx.sessionId,
+  );
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
+  const { sessionId, workingDir, localConfirmed } = sessionFileCtx;
+  const currentRelPath = useMemo(() => {
+    if (!localConfirmed || remoteOrigin || !sessionId) return null;
+    return toWorkdirRel(workingDir, filePath);
+  }, [localConfirmed, remoteOrigin, sessionId, workingDir, filePath]);
+  const gitTarget = useMemo<DocumentGitTarget | null>(() => {
+    if (!currentRelPath || !sessionId) return null;
+    return { sessionId, workingDir, relPath: currentRelPath };
+  }, [currentRelPath, sessionId, workingDir]);
+  const [review, setReview] = useState<DocumentGitTarget | null>(null);
+  useEffect(() => {
+    setReview(null);
+  }, [filePath, sessionId, workingDir, localConfirmed, remoteOrigin]);
+  const showingChanges = review !== null && review.sessionId === sessionId
+    && review.workingDir === workingDir && review.relPath === currentRelPath;
+  const [refreshRead, setRefreshRead] = useState<{ token: number; fresh: boolean } | null>(null);
+  const [diffOutcome, setDiffOutcome] = useState<DocumentGitOutcome | null>(null);
+  const completedReadToken = refreshRead?.token;
+  const changesTarget = useMemo(() => {
+    if (!showingChanges || !review) return null;
+    return completedReadToken ? { ...review } : review;
+  }, [showingChanges, review, completedReadToken]);
   const previewRemoteMediaOrigin = useMemo(
     () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
     [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
   );
   const [remoteCopy, setRemoteCopy] = useState<{ cachePath: string; stale: boolean } | null>(null);
-  const [fetchProgressText, setFetchProgressText] = useState<string | null>(null);
+  const [fetchProgress, setFetchProgress] = useState(initialDownloadProgress);
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
-  const initialLineScrollKeyRef = useRef<string | null>(null);
+  const initialScrollKeyRef = useRef<string | null>(null);
 
   const displayName = useMemo(() => fileName ?? basename(filePath), [fileName, filePath]);
   const renderable = useMemo(() => detectRenderable(filePath), [filePath]);
@@ -160,8 +249,16 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [filePath]);
 
   const [showSpinner, setShowSpinner] = useState(false);
-  const onRefreshedRef = useRef(onRefreshed);
-  onRefreshedRef.current = onRefreshed;
+  const reportedRefresh = useRef<typeof refreshRead>(null);
+  useEffect(() => {
+    if (!refreshRead || refreshRead.token !== refreshToken) return;
+    if (changesTarget && diffOutcome?.target !== changesTarget) return;
+    const fresh = refreshRead.fresh && (!changesTarget || diffOutcome?.fresh === true);
+    const reported = reportedRefresh.current;
+    if (reported?.token === refreshToken && (reported.fresh || !fresh)) return;
+    reportedRefresh.current = { token: refreshToken, fresh };
+    onRefreshed?.(fresh, refreshToken);
+  }, [refreshRead, refreshToken, changesTarget, diffOutcome, onRefreshed]);
 
   const targetLine = initialLine != null && Number.isFinite(initialLine) && initialLine >= 1
     ? Math.floor(initialLine)
@@ -170,8 +267,12 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [showSource, setShowSource] = useState(csvTargetLine !== null);
   useEffect(() => {
     setShowSource(csvTargetLine !== null);
+    setSearch(false);
   }, [filePath, csvTargetLine]);
   const showingCsvTable = isCsv && !showSource;
+  const hasSearchableEditor =
+    loadState.phase === 'ready' &&
+    ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource);
   const csvTable = useMemo(() => {
     if (!showingCsvTable || loadState.phase !== 'ready') return null;
     return parseDelimitedPreview(loadState.content, {
@@ -189,6 +290,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const openSearch = () => {
     setShowSource(true);
     setSearch(true);
+  };
+  const updateSourceView = (next: boolean) => {
+    if (!next) setSearch(false);
+    setShowSource(next);
   };
   useEffect(() => {
     if (!search) {
@@ -213,6 +318,29 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     loadState.phase === 'error' ||
     loadState.phase === 'ready';
   const localActionsReady = !remoteOrigin || remoteCopy !== null;
+  const deferredSidebarTarget =
+    !isMermaidDocumentPath(filePath) && loadState.phase === 'ready' && localActionsReady
+      ? resolveSidebarFileTarget({
+          target: sidebarTarget,
+          ctx: sessionFileCtx,
+          filePath,
+          name: displayName,
+          localPath: remoteCopy?.cachePath ?? filePath,
+        })
+      : null;
+  useAutoOpenInSidebar({
+    enabled:
+      !forceModal &&
+      !disabled &&
+      !collection &&
+      targetLine === null &&
+      !initialFragment &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      deferredSidebarTarget !== null,
+    open: (isCurrent) => openResolvedFileInSidebar(deferredSidebarTarget!, isCurrent),
+    onOpened: onClose,
+    errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
+  });
 
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
@@ -231,8 +359,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [onClose, triggerRef]);
 
   useEffect(() => {
-    initialLineScrollKeyRef.current = null;
-  }, [filePath, initialLine]);
+    initialScrollKeyRef.current = null;
+  }, [filePath, initialLine, initialFragment]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
@@ -243,7 +371,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const isCovered = useCallback(() => !overlayRef.current || isLightboxCovered(overlayRef.current) ||
     overlayRef.current.contains(document.fullscreenElement), []);
   useAppShortcut('find-in-page', (event) => {
-    if (event.defaultPrevented || event.keyCode === 229 || isCovered() ||
+    if (event.defaultPrevented || event.keyCode === 229 || isCovered() || showingChanges ||
         (renderable.kind === 'markdown' && !showSource)) return false;
     setShowSource(true);
     setSearch(true);
@@ -280,7 +408,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         handledFullscreenExit = fullscreen || ownsNativeFullscreen;
         return;
       }
-      if (search) {
+      if (search && hasSearchableEditor) {
         e.preventDefault();
         setSearch(false);
         return;
@@ -297,7 +425,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keyup', onKeyUp, true);
     };
-  }, [handleClose, search, renderable.kind, showSource]);
+  }, [handleClose, search, hasSearchableEditor]);
 
   useEffect(() => {
     const container = document.querySelector('[data-scroll-container]') as HTMLElement | null;
@@ -315,11 +443,19 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   useEffect(() => {
     let cancelled = false;
+    if (refreshToken <= 0) {
+      setRefreshRead(null);
+      reportedRefresh.current = null;
+    }
     setLoadState({ phase: 'loading' });
-    setFetchProgressText(null);
-    const progress = remoteOrigin ? observeFileTransferProgressText(setFetchProgressText) : null;
+    setFetchProgress(initialDownloadProgress());
+    const track = createDownloadProgressTracker();
+    const progress = remoteOrigin ? observeFileTransferProgress((event) => setFetchProgress(track(event))) : null;
+    let fetching = remoteOrigin !== null;
     const reportRefresh = (fresh: boolean) => {
-      if (refreshToken > 0) onRefreshedRef.current?.(fresh);
+      if (refreshToken <= 0) return;
+      setRefreshRead((current) =>
+        current?.token === refreshToken && current.fresh === fresh ? current : { token: refreshToken, fresh });
     };
     (async () => {
       try {
@@ -327,6 +463,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           const fetched = await fetchChatFileToCache(
             remoteOrigin, sessionFileCtx.workingDir, filePath, progress?.requestId,
           );
+          fetching = false;
           progress?.dispose();
           if (cancelled) return;
           if (!fetched.ok) {
@@ -390,23 +527,24 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     return () => {
       cancelled = true;
       progress?.dispose();
+      if (progress && fetching) void window.electronAPI.fileBrowser.chatCancel(progress.requestId).catch(() => {});
     };
   }, [filePath, remoteOrigin, sessionFileCtx.workingDir, t, retry, refreshToken]);
 
 
   useEffect(() => {
-    if (loadState.phase !== 'ready' || targetLine === null || showingCsvTable) return;
+    if (loadState.phase !== 'ready' || showingCsvTable || (targetLine === null && !initialFragment)) return;
 
-    const line = targetLine;
-    const scrollKey = `${filePath}:${line}:${renderable.kind}`;
-    if (initialLineScrollKeyRef.current === scrollKey) return;
+    const scrollKey = JSON.stringify([filePath, targetLine, initialFragment, renderable.kind]);
+    if (initialScrollKeyRef.current === scrollKey) return;
 
     if (renderable.kind !== 'markdown') {
+      if (targetLine === null) return;
       const raf = requestAnimationFrame(() => {
         const editor = editorRef.current;
         if (!editor) return;
-        editor.scrollToLine(line);
-        initialLineScrollKeyRef.current = scrollKey;
+        editor.scrollToLine(targetLine);
+        initialScrollKeyRef.current = scrollKey;
       });
       return () => cancelAnimationFrame(raf);
     }
@@ -415,20 +553,26 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       const scroller = bodyScrollRef.current;
       if (!scroller) return;
 
-      const entries = Array.from(
-        scroller.querySelectorAll<HTMLElement>('[data-source-line]'),
-      ).map((el) => ({ el, line: Number(el.getAttribute('data-source-line')) }));
-      const target = pickSourceLineAnchor(entries, line)?.el;
+      let target: Element | undefined;
+      const line = targetLine;
+      if (line === null) {
+        target = Array.from(scroller.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]'))
+          .find((heading) => heading.id === initialFragment);
+      } else {
+        const entries = Array.from(scroller.querySelectorAll('[data-source-line]'),
+          (el) => ({ el, line: Number(el.getAttribute('data-source-line')) }));
+        target = pickSourceLineAnchor(entries, line)?.el;
+      }
       if (target) {
         const targetRect = target.getBoundingClientRect();
         const scrollerRect = scroller.getBoundingClientRect();
         scroller.scrollTop = targetRect.top - scrollerRect.top + scroller.scrollTop;
-        initialLineScrollKeyRef.current = scrollKey;
       }
+      if (target || initialFragment) initialScrollKeyRef.current = scrollKey;
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [filePath, loadState.phase, renderable.kind, showingCsvTable, targetLine]);
+  }, [filePath, loadState.phase, renderable.kind, showingCsvTable, targetLine, initialFragment]);
 
   async function copyPath() {
     try {
@@ -477,6 +621,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         : null;
 
   const showOversize = loadState.phase === 'oversize';
+  const openBlocked =
+    remoteOrigin !== null && [filePath, remoteCopy?.cachePath ?? ''].some(isRemoteFileOpenBlocked);
   const oversizeSizeText = showOversize ? formatBytes(loadState.size) : '';
   const oversizeLimitMb = showOversize ? loadState.limitMb : OVERSIZE_LIMIT_MB;
 
@@ -491,7 +637,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       const mediaOrigin = isFileUrlHostHref(target, fileParentDir)
         ? undefined
         : previewRemoteMediaOrigin;
-      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true, mediaOrigin);
+      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true,
+        mediaOrigin ?? (previewRemoteMediaOrigin ? null : undefined));
       if (!normalized) continue;
       const src = rewriteToRemoteMediaOrigin(normalized, mediaOrigin);
       out.push({
@@ -504,6 +651,12 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     return out;
   }, [loadState, renderable.kind, showSource, initialLine, fileParentDir, previewRemoteMediaOrigin, filePath]);
 
+  const changesMenu = gitTarget && loadState.phase === 'ready' ? (
+    <DropdownMenuItem onClick={() => { setSearch(false); setReview(gitTarget); }}>
+      <GitCompareArrows className="mr-2 h-4 w-4" />
+      {t('chat.agentActionRow.verb.gitDiff')}
+    </DropdownMenuItem>
+  ) : null;
   const overlay = (
     <div
       data-text-lightbox-overlay
@@ -525,7 +678,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       <PreviewScrim onClose={handleClose} zIndex={0} />
       <div
         data-text-lightbox-card
-        data-text-lightbox-search-host={renderable.kind === 'markdown' && !showSource ? '' : undefined}
+        data-text-lightbox-search-host={!showingChanges && renderable.kind === 'markdown' && !showSource ? '' : undefined}
         className={cn(
           'cursor-auto flex flex-col pt-16',
           collection && 'pb-16',
@@ -533,6 +686,26 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         )}
         style={{ ...PREVIEW_PANEL_STYLE, zIndex: 1 }}
       >
+        {changesTarget ? (
+          <>
+            <PreviewHeader
+              name={displayName}
+              detail={t('chat.agentActionRow.verb.gitDiff')}
+              onClose={handleClose}
+              actions={
+                <>
+                  {changedBadge}
+                  <PreviewButton label={t('chat.ghostHook.viewOriginal')} onClick={() => setReview(null)}>
+                    <ArrowLeft className="h-4 w-4" />
+                  </PreviewButton>
+                </>
+              }
+            />
+            <Suspense fallback={null}>
+              <DocumentGitChanges target={changesTarget} onSettled={setDiffOutcome} />
+            </Suspense>
+          </>
+        ) : <>
         <PreviewHeader
           name={displayName}
           detail={[displaySize, remoteCopy?.stale ? t('chat.remoteFile.staleBadge') : null]
@@ -551,6 +724,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           actions={
             <>
               {changedBadge}
+              {loadState.phase === 'ready' && localActionsReady && (
+                <FileSidebarAction filePath={filePath} name={displayName}
+                  localPath={remoteCopy?.cachePath ?? filePath} onOpened={handleClose} />
+              )}
               <PreviewButton
                 label={t('attachmentPreview.find')}
                 onClick={openSearch}
@@ -569,6 +746,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           }
           menu={
             <>
+              {changesMenu}
               {attachmentPreviewKind(filePath) === 'html' ? (
                 <DropdownMenuItem
                   onClick={() => {
@@ -585,7 +763,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                 </DropdownMenuItem>
               ) : null}
               {renderable.kind === 'markdown' || isCsv ? (
-                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                <DropdownMenuItem onClick={() => updateSourceView(!showSource)}>
                   {t(
                     isCsv
                       ? showSource
@@ -618,7 +796,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           }
         />
 
-        {search ? (
+        {search && hasSearchableEditor ? (
           <div className="absolute right-4 top-[72px] z-page-float">
             <DocSearchBar
               ref={searchInput}
@@ -633,7 +811,11 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           </div>
         ) : null}
         {!contentReady &&
-          (showSpinner ? (
+          (remoteOrigin ? (
+            <div className="min-h-0 flex-1">
+              <RemoteFileWaiting name={displayName} progress={fetchProgress} />
+            </div>
+          ) : showSpinner ? (
             <div
               className={cn(
                 'flex flex-1 flex-col items-center justify-center gap-3',
@@ -641,11 +823,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               )}
             >
               <Spinner size={32} className="text-[var(--msg-tool-card-chevron)]" />
-              <div>
-                {remoteOrigin
-                  ? (fetchProgressText ?? t('chat.remoteFile.fetching'))
-                  : t('chat.textLightbox.loading')}
-              </div>
+              <div>{t('chat.textLightbox.loading')}</div>
             </div>
           ) : (
             <div className="flex-1" />
@@ -686,20 +864,37 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               className="text-13 leading-[1.6] text-[var(--msg-tool-card-chevron)]"
               style={{ maxWidth: 480 }}
             >
-              {t('chat.textLightbox.oversizeBody', { size: oversizeSizeText, limit: oversizeLimitMb })}
+              {openBlocked
+                ? t('chat.textLightbox.oversizeDownloadBody', { size: oversizeSizeText, limit: oversizeLimitMb })
+                : t('chat.textLightbox.oversizeBody', { size: oversizeSizeText, limit: oversizeLimitMb })}
             </div>
-            <Button
-              variant="cta"
-              size="lg"
-              compact
-              type="button"
-              onClick={openInSystem}
-              disabled={!localActionsReady}
-              className="mt-2"
-            >
-              <ExternalLink size={14} />
-              {t('chat.textLightbox.openInSystem')}
-            </Button>
+            {openBlocked ? (
+              <Button
+                variant="cta"
+                size="lg"
+                compact
+                type="button"
+                onClick={showInFolder}
+                disabled={!localActionsReady}
+                className="mt-2"
+              >
+                <Download size={14} />
+                {t('chat.remoteFile.downloadToLocal')}
+              </Button>
+            ) : (
+              <Button
+                variant="cta"
+                size="lg"
+                compact
+                type="button"
+                onClick={openInSystem}
+                disabled={!localActionsReady}
+                className="mt-2"
+              >
+                <ExternalLink size={14} />
+                {t('chat.textLightbox.openInSystem')}
+              </Button>
+            )}
           </div>
         )}
 
@@ -708,7 +903,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             <SegmentedControl
               density="sm"
               value={showSource ? 'source' : 'table'}
-              onValueChange={(next) => setShowSource(next === 'source')}
+              onValueChange={(next) => updateSourceView(next === 'source')}
               aria-label={t('ccAgent.workdirBrowse.fileBody.spreadsheet.viewModeAria')}
               options={[
                 {
@@ -748,9 +943,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             </div>
           )}
 
-        {contentReady &&
-          loadState.phase === 'ready' &&
-          ((renderable.kind === 'text' && !isCsv) || renderable.kind === 'code' || showSource) && (
+        {hasSearchableEditor && (
             <PlaintextEditor
               key={filePath}
               ref={editorRef}
@@ -787,6 +980,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                         workingDir={fileParentDir}
                         content={loadState.content}
                         emitSourceLines={initialLine != null}
+                        sourceLineAnchor={targetLine ?? undefined}
                         remoteMediaOrigin={previewRemoteMediaOrigin}
                         enableDocumentGallery
                         gallerySection={filePath}
@@ -798,6 +992,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             </div>
           )}
 
+        </>}
         {collection ? <PreviewFooter /> : null}
       </div>
     </div>
@@ -807,8 +1002,17 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     <FocusScope onUnmountAutoFocus={restorePreviewFocus} trapped loop asChild>
       {overlay}
     </FocusScope>, document.body);
-  if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource)
-    return <MarkdownMermaidBlock raw={loadState.content} fullscreen fullscreenFallback={documentView} onClose={handleClose} />;
+  if (isMermaidDocumentPath(filePath) && loadState.phase === 'ready' && !showSource && !showingChanges)
+    return (
+      <MarkdownMermaidBlock
+        raw={loadState.content}
+        fullscreen
+        fullscreenFallback={documentView}
+        fullscreenMenu={changesMenu}
+        forceModal={forceModal || targetLine !== null}
+        onClose={handleClose}
+      />
+    );
   return documentView;
 }
 

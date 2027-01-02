@@ -1,4 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 const SAFE_STORAGE_PROBE_PLAINTEXT = 'cindy-safe-storage-round-trip-probe-v1';
+const UNREADABLE_BACKUP_MARKER = '.enc.unreadable-';
+const UNREADABLE_BACKUP_SUFFIX = '.bak';
 
 export interface SafeStorageCryptoLike {
   isEncryptionAvailable(): boolean;
@@ -26,6 +31,39 @@ export type ExplicitLoginVaultRecoveryDecision =
     }
   | { recover: false; stage: 'io' }
   | { recover: false; stage: 'backend'; probeOk: false; error?: unknown };
+
+export type ColdStartCredentialReadFailureDecision =
+  | {
+      action: 'abandon-recovery';
+      stage: 'decrypt-mismatch';
+      probeOk: true;
+      error: unknown;
+    }
+  | {
+      action: 'backend-unavailable';
+      stage: 'backend';
+      probeOk: false;
+      error?: unknown;
+    }
+  | {
+      action: 'retry';
+      stage: 'io' | 'transient';
+    };
+
+export class UndecryptableCredentialError extends Error {
+  readonly code = 'CREDENTIAL_STORE_UNDECRYPTABLE';
+
+  constructor(
+    message = 'Saved account credentials cannot be decrypted with the active encryption key',
+  ) {
+    super(message);
+    this.name = 'UndecryptableCredentialError';
+  }
+}
+
+export function isUndecryptableCredentialError(error: unknown): boolean {
+  return error instanceof UndecryptableCredentialError;
+}
 
 export function probeSafeStorageRoundTrip(
   crypto: SafeStorageCryptoLike,
@@ -109,4 +147,49 @@ export function evaluateExplicitLoginVaultRecovery(
     probeOk: true,
     previousCiphertext: readResult.ciphertext,
   };
+}
+
+export function evaluateColdStartCredentialReadFailure(
+  reads: readonly AtomicSafeReadResult[],
+  probeBackend: () => SafeStorageProbeResult,
+): ColdStartCredentialReadFailureDecision {
+  if (reads.some((read) => read.status === 'backend-unavailable')) {
+    return { action: 'backend-unavailable', stage: 'backend', probeOk: false };
+  }
+  if (reads.some((read) => read.status === 'io-error')) {
+    return { action: 'retry', stage: 'io' };
+  }
+  const decryptFailed = reads.find(
+    (read): read is Extract<AtomicSafeReadResult, { status: 'decrypt-failed' }> =>
+      read.status === 'decrypt-failed',
+  );
+  if (!decryptFailed) {
+    return { action: 'retry', stage: 'transient' };
+  }
+  const probe = probeBackend();
+  if (!probe.ok) {
+    return {
+      action: 'backend-unavailable',
+      stage: 'backend',
+      probeOk: false,
+      ...(probe.error !== undefined ? { error: probe.error } : {}),
+    };
+  }
+  return {
+    action: 'abandon-recovery',
+    stage: 'decrypt-mismatch',
+    probeOk: true,
+    error: decryptFailed.error,
+  };
+}
+
+export function clearUnreadableLoginBackupsInDir(safeStorageDir: string): void {
+  try {
+    for (const name of fs.readdirSync(safeStorageDir)) {
+      if (name.includes(UNREADABLE_BACKUP_MARKER) && name.endsWith(UNREADABLE_BACKUP_SUFFIX)) {
+        fs.rmSync(path.join(safeStorageDir, name), { force: true });
+      }
+    }
+  } catch {
+  }
 }

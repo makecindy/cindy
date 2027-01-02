@@ -23,9 +23,9 @@ export function trackTurnEndSnapshot(session: Session, generation: number, signa
   return release;
 }
 
-export function pendingTurnEndSnapshot(session: Session, generation: number) {
+export function pendingTurnEndSnapshot(session: Session, generation?: number) {
   const snapshots = pending.get(session);
   if (!snapshots) return;
-  const current = [...snapshots].filter(item => item.generation === generation);
+  const current = [...snapshots].filter(item => generation === undefined || item.generation === generation);
   if (current.length) return Promise.all(current.map(item => item.settled));
 }

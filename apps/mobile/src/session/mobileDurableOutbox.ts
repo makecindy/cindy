@@ -3,18 +3,19 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGener
 import {
   createDurableOutbox,
   isDurableOutboxSettled,
+  isDurableOutboxUnsent,
   needsHostCreation,
   type DurableOutboxRecord,
   type DurableOutboxStore,
 } from "./durableOutbox";
-import { durableOutboxUploadUri, removeOutboxFiles } from "./durableOutboxFiles";
-import { cancelAdoptedInFlightUploads } from "./inFlightUploadAdoption";
-import { cancelNativeBackgroundUpload } from "./nativeBackgroundUpload";
+import { clearAllOutboxFiles, durableOutboxUploadUri, removeOutboxFiles } from "./durableOutboxFiles";
+import { cancelAdoptedInFlightUploads, cancelAllAdoptedInFlightUploads } from "./inFlightUploadAdoption";
+import { cancelNativeBackgroundUpload, listActiveNativeBackgroundUploadIds } from "./nativeBackgroundUpload";
 import { buildAttachmentOssRef } from './attachmentOssRef';
 import { outboxItemAttachments, type MobileOutboxItem } from "./sessionOutbox";
 import { discardMobileUploadedAttachment } from "./mobileAttachmentUpload";
 import type { RemoteSerializedAttachment } from "./types";
-import { reconcileCommittedComposerDraft } from './composerDraftStore';
+import { readDetachedComposerSend, reconcileCommittedComposerDraft } from './composerDraftStore';
 import { withAsyncStorageFullRecovery } from './asyncStorageFull';
 import { migrateLegacySessionMessageCache } from './mobileSessionMessageCache';
 import { cancelledCreationDraft } from './cancelledCreationDraft';
@@ -29,7 +30,9 @@ export const mobileDurableOutbox = createDurableOutbox(outboxStorage, async (rec
       throw new Error('OUTBOX_OWNER_CHANGED');
     }
   };
-  await reconcileCommittedComposerDraft(record.item.sessionId, record.draftHandoff, check);
+  await reconcileCommittedComposerDraft(
+    record.item.sessionId, record.draftHandoff, check, record.draftHandoff.detached ? record.item.clientId : undefined,
+  );
 });
 
 export async function suspendCreationDraftForCleanup(record: { sessionId: string; deviceId: string }): Promise<void> {
@@ -68,35 +71,43 @@ export async function persistCancelledCreationDraft(record: { sessionId: string;
   }
   guard();
 }
-export async function reconcileMobileOutboxDrafts(sessionId: string): Promise<void> {
+export async function reconcileMobileOutboxDrafts(sessionId: string, deviceId: string | null | undefined, recoveryError: string): Promise<number | undefined> {
   const owner = getMobileAuthOwner();
+  const guard = () => {
+    if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  };
   if (!owner.accountKey) return;
   await mobileDurableOutbox.activate(owner.accountKey);
-  if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  guard();
   await mobileDurableOutbox.reconcileDrafts(sessionId);
+  if (!deviceId) return;
+  const recovery = await readDetachedComposerSend(sessionId, owner.accountKey, deviceId, guard);
+  guard();
+  if (recovery) mobileDurableOutbox.restoreLocalSave(recovery, recoveryError);
+  return recovery?.createdAt;
 }
 
 export async function cancelSideChatOutboxRecords(sessionId: string, deviceId: string): Promise<void> {
   const owner = getMobileAuthOwner();
-  if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) return;
+  const guard = () => {
+    if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  };
+  guard();
   await mobileDurableOutbox.activate(owner.accountKey);
-  if (!isMobileAuthOwnerCurrent(owner)) return;
-  const records = getCurrentMobileOutboxRecords().filter(
-    (record) =>
-      !record.chat
-      && record.deviceId === deviceId
-      && record.item.sessionId === sessionId
-      && (record.state === 'queued' || record.state === 'failed'),
-  );
+  guard();
+  const matches = (record: DurableOutboxRecord) =>
+    !record.chat && record.deviceId === deviceId && record.item.sessionId === sessionId;
+  const records = getCurrentMobileOutboxRecords().filter(matches);
   for (const record of records) {
-    if (!isMobileAuthOwnerCurrent(owner)) return;
-    await mobileDurableOutbox.update(record, {
-      state: 'host-owned',
-      cleanupOutcome: 'cancelled',
-      historyConfirmation: undefined,
-      retryAfterConfirmedMiss: undefined,
-      error: undefined,
-    }).catch(() => {});
+    await mobileDurableOutbox.cancelPending(record, current => {
+      guard();
+      if (isDurableOutboxSettled(current) || current.historyConfirmed) return 'keep';
+      if (current.cancelRequested && !record.cancelRequested && isDurableOutboxUnsent(current)) return 'keep';
+      if (current.state === 'queued' || current.state === 'failed'
+        || (current.state === 'confirming' && current.cancelRequested)) return 'settle';
+      return 'keep';
+    });
+    guard();
   }
 }
 export async function cleanupOutboxResources(
@@ -126,6 +137,38 @@ export async function cleanupOutboxResources(
     await removeOutboxFiles(record);
   } finally {
     if (cancelled) discardOutboxUploads(record, owner, getToken);
+  }
+}
+export async function clearAllMobileDurableOutbox(): Promise<void> {
+  cancelAllAdoptedInFlightUploads();
+  const transferIds = new Set<string>();
+  const collectTransfers = (records: readonly DurableOutboxRecord[]) => {
+    for (const record of records) {
+      if (!Array.isArray(record.uploads)) continue;
+      for (const upload of record.uploads) {
+        const transferId = upload?.pendingTransfer?.transferId;
+        if (typeof transferId === 'string' && transferId) transferIds.add(transferId);
+      }
+    }
+  };
+  collectTransfers(mobileDurableOutbox.getSnapshot());
+  let cleared = false;
+  await mobileDurableOutbox.clearAll(async (persistedRecords) => {
+    cleared = true;
+    cancelAllAdoptedInFlightUploads();
+    collectTransfers(persistedRecords);
+    const activeIds = await listActiveNativeBackgroundUploadIds().catch(() => []);
+    for (const transferId of activeIds) {
+      if (transferId) transferIds.add(transferId);
+    }
+    await Promise.all(
+      [...transferIds].map((transferId) =>
+        cancelNativeBackgroundUpload(transferId).catch(() => undefined),
+      ),
+    );
+  });
+  if (cleared && !mobileDurableOutbox.getAccountId()) {
+    await clearAllOutboxFiles().catch(() => undefined);
   }
 }
 export function getCurrentMobileOutboxRecords(): readonly DurableOutboxRecord[] {

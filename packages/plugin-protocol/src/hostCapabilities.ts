@@ -24,6 +24,9 @@ const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
   'wechat',
   'dingtalk',
   'wecom',
+  'wecom-hook',
+  'dingtalk-hook',
+  'taptap-hook',
   'imessage',
 ]);
 
@@ -44,7 +47,9 @@ export function deriveGhostSessionTaskKind(input: {
 
 export interface GhostSessionContextInjected {
   session_id: string | null;
+  device_id?: string;
   workdir: string | null;
+  shared_workspace?: { project_root: string; platform: 'win32' | 'linux' | 'darwin' };
   workdir_is_local: boolean;
   workdir_is_read_only: boolean;
   goal_active?: boolean;
@@ -61,6 +66,8 @@ export interface GhostSessionContextInjected {
 export interface GhostSessionContextSnapshotInput {
   workingDir: string | null;
   remoteHostId: string | null;
+  deviceId?: string | null;
+  sharedWorkspace?: { workingDir: string; projectRoot: string; platform: 'win32' | 'linux' | 'darwin' };
   workdirIsReadOnly: boolean;
   goalActive?: boolean;
   workspaceKind?: 'project' | 'dialogue' | null;
@@ -76,6 +83,7 @@ export interface GhostSessionContextSnapshotInput {
 export interface GhostSessionRawSnapshot {
   workingDir: string | null;
   remoteHostId: string | null;
+  deviceId?: string | null;
   workspaceKind?: 'project' | 'dialogue' | null;
   status?: 'active' | 'archived' | 'deleted' | null;
   source?: string | null;
@@ -107,6 +115,7 @@ export function toGhostSessionContextSnapshot(
   return {
     workingDir: snapshot.workingDir ?? null,
     remoteHostId: snapshot.remoteHostId ?? null,
+    ...(typeof snapshot.deviceId === 'string' && snapshot.deviceId.trim() ? { deviceId: snapshot.deviceId } : {}),
     workdirIsReadOnly: extra.workdirIsReadOnly,
     ...(extra.goalActive === true ? { goalActive: true } : {}),
     ...(snapshot.workspaceKind === 'project' || snapshot.workspaceKind === 'dialogue'
@@ -134,11 +143,34 @@ export function toGhostSessionContextSnapshot(
   };
 }
 
+const sharedStagingPath = /[\\/]device-share-workspaces[\\/]+(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)(?:[\\/]|$)/i;
+
 export function deriveGhostSessionContext(
   sessionId: string | null,
   fallbackWorkdir: string | null,
   snapshot: GhostSessionContextSnapshotInput | null,
+  remoteDeviceId?: string | null,
 ): GhostSessionContextInjected {
+  const deviceId = typeof remoteDeviceId === 'string' && remoteDeviceId.trim()
+    ? remoteDeviceId
+    : typeof snapshot?.deviceId === 'string' && snapshot.deviceId.trim() ? snapshot.deviceId : undefined;
+  if (sessionId && snapshot?.sharedWorkspace && !deviceId) {
+    const { workingDir, projectRoot, platform } = snapshot.sharedWorkspace;
+    return { session_id: sessionId, workdir: workingDir, workdir_is_local: false, workdir_is_read_only: true,
+      shared_workspace: { project_root: projectRoot, platform } };
+  }
+  if (sharedStagingPath.test(snapshot?.workingDir ?? fallbackWorkdir ?? '')) {
+    return { session_id: sessionId, workdir: null, workdir_is_local: false, workdir_is_read_only: true };
+  }
+  if (deviceId) {
+    return {
+      session_id: sessionId,
+      device_id: deviceId,
+      workdir: snapshot?.workingDir ?? fallbackWorkdir,
+      workdir_is_local: false,
+      workdir_is_read_only: true,
+    };
+  }
   if (!sessionId) {
     return {
       session_id: null,
@@ -201,6 +233,7 @@ export interface GhostHostFeatureFlags {
   'card.liveSlots': boolean;
   'card.taskArchive': boolean;
   'card.copyLink': boolean;
+  'card.taskPr'?: boolean;
 }
 
 export interface GhostHostCatalogServiceEntry {
@@ -280,6 +313,7 @@ export function buildGhostHostCapabilities(
       'card.liveSlots': input.features['card.liveSlots'] === true,
       'card.taskArchive': input.features['card.taskArchive'] === true,
       'card.copyLink': input.features['card.copyLink'] === true,
+      'card.taskPr': input.hostKind === 'desktop' && input.surfaces.card === true && input.features['card.taskPr'] === true,
     },
     hostTools,
   };

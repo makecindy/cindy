@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "git-context:get-for-ssh-draft",
+  "row": "| `git-context:get-for-ssh-draft` | invoke | contract | — | 0 | `git-context/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

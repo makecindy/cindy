@@ -11,6 +11,8 @@ import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { SSH_TUNNEL_CHANNEL } from './sshTunnel.js';
+import { WEB_TUNNEL_CHANNEL } from './webTunnel.js';
+import { PLUGIN_PREVIEW_OPEN_CHANNEL } from './pluginPreview.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
 import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
@@ -62,6 +64,7 @@ import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_CHANNELS,
 } from './remoteResources.js';
+import { REMOTE_PLUGIN_CALL_INVOKE_CHANNEL } from './remotePluginCall.js';
 
 export const DL_SUBSCRIBE_CHANNEL = 'device-link:subscribe';
 export const DL_UNSUBSCRIBE_CHANNEL = 'device-link:unsubscribe';
@@ -210,6 +213,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'local-db:messages:view-intent',
   'local-db:messages:around',
   'local-db:messages:around-client-id',
+  'local-db:messages:nav-index',
   'local-db:messages:estimatedSessionValue',
   'local-db:recent-workdirs:list',
   'local-db:project-aliases:list',
@@ -231,6 +235,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   AGENT_NET_SWITCH_CHANNEL,
   SSH_ACCESS_CHANNEL,
   SSH_TUNNEL_CHANNEL,
+  WEB_TUNNEL_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   WOL_WAKE_CHANNEL,
@@ -307,6 +312,7 @@ const EXTENDED_INVOKE_CHANNELS: readonly string[] = [
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   ORCA_EXECUTION_DEVICES_CHANNEL,
+  REMOTE_PLUGIN_CALL_INVOKE_CHANNEL,
   MACHINE_STATUS_CHANNEL,
   COMPANION_CLOUD_CAPS_CHANNEL,
   COMPANION_LIVE_CHANNEL,
@@ -497,6 +503,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   PR_STATUS_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
+  PLUGIN_PREVIEW_OPEN_CHANNEL,
   'maker:new-maker-draft:changed',
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
@@ -517,6 +524,8 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   'worktree:restore-for-session': 300_000,
   'maker:create-session': 120_000,
   [CREATE_SESSION_AND_ENQUEUE_CHANNEL]: 120_000,
+  'maker:session:enable-orca': 120_000,
+  'maker:worker:create': 120_000,
   'worktree:sync-branch': 90_000,
   'worktree:discard-precreated': 60_000,
   'worktree:cancel-precreated': 60_000,

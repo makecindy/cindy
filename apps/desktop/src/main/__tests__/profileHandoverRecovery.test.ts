@@ -11,6 +11,8 @@ import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope, cutov
 import { linuxCutoverPaths, linuxDesktopLaunchPaths, linuxDesktopTarget, publishLinuxRetirement } from '../linuxCutoverBinding';
 import * as bootIdentity from '../localDb/schemaMigrationBootIdentity';
 import { showStartupErrorBox } from '../desktopStartupLifecycle';
+import { explainRefusedEntry } from '../handoverFailureCore';
+import type { ProfileEntryKind } from '../managedProfileCheckCore';
 import { recoveryFailure, recoveryMessage, resolveRestart } from '../profileHandoverRecovery';
 
 let profile: string;
@@ -28,6 +30,43 @@ async function launch(env: NodeJS.ProcessEnv = {}) {
   expect(authenticatedClientSingleton(profile, env)).toBeUndefined();
   return render(error);
 }
+
+it.each<[string, ProfileEntryKind, string?]>([
+  ['owners/a/dialogues/d/run.sock', 'socket', 'ENTRY_REFUSED'],
+  ['owners/a/bots/b/settings.json', 'link', 'ENTRY_REFUSED'],
+  ['run.sock', 'socket', 'ENTRY_REFUSED'],
+  ['owners/a/run.sock', 'pipe', 'ENTRY_REFUSED'],
+  ['safe-storage/auth-session.enc', 'hard-link', 'ENTRY_LINKED'],
+  ['cindy-versions/pending.json', 'hard-link', 'ENTRY_LINKED'],
+  ['owners/a/bots/b/bot.json', 'hard-link', 'ENTRY_LINKED'],
+  ['owners/a/dialogues/d/cindy.db', 'hard-link', 'ENTRY_LINKED'],
+  ['settings.json', 'hard-link', 'ENTRY_LINKED'],
+  ['owners/a/cindy.db-wal', 'hard-link', 'ENTRY_LINKED'],
+  ['../elsewhere/file', 'hard-link'],
+  ['settings.json', 'socket'],
+  ['owners/a/dialogues', 'link'],
+  ['owners/a', 'link'],
+  ['owners', 'link'],
+  ['.', 'link'],
+  ['../elsewhere/file', 'socket'],
+  ['owners/a/bots', 'directory'],
+  ['owners/a/bots/b/bot.json', 'file'],
+])('names %s (%s), only suggests moving what Cindy can do without and never moves a hard link', (name, kind, advice) => {
+  const error = recoveryFailure('VERIFY');
+  const file = join(profile, name);
+  explainRefusedEntry(error, profile, { ok: false, operation: 'scan-profile', stage: 'entry', code: 'UNKNOWN', kind, path: file });
+  expect(render(error).split('\n\n')).toEqual(advice
+    ? ['profileHandover.' + advice, file, `profileHandover.${advice}_HELP`, '[PH-VERIFY]']
+    : ['profileHandover.HANDOVER_UNVERIFIED', file, '[PH-VERIFY]']);
+});
+
+it('keeps the usual guidance when nothing in particular was found', () => {
+  const error = recoveryFailure('VERIFY');
+  explainRefusedEntry(error, profile, { ok: true });
+  explainRefusedEntry(error, profile, { ok: false, operation: 'check-profile', stage: 'timeout', code: 'UNKNOWN', kind: 'unknown' });
+  explainRefusedEntry(error, profile, { ok: false, operation: 'scan-profile', stage: 'read', code: 'ENOENT', kind: 'missing', path: join(profile, 'gone') });
+  expect(render(error)).toBe(expected('HANDOVER_UNVERIFIED', 'VERIFY'));
+});
 
 it('starts a packaged Linux dev desktop without preparing a Host cutover', () => {
   expect(linuxDesktopLaunchPaths(profile, 'dev', { handover: false })).toBeUndefined();
@@ -73,6 +112,11 @@ it.each(['darwin', 'win32'] as const)('shows the recovery dialog immediately on 
   expect(showErrorBox).toHaveBeenCalledWith('Cindy', expected('WRITER_RESTART_REQUIRED', 'REBOOT'));
   expect(whenReady).not.toHaveBeenCalled();
   await shown;
+});
+
+it('asks for a restart in other words once this computer has switched', () => {
+  expect(recoveryMessage(recoveryFailure('REBOOT'), key => key, true)).toBe(expected('HOST_RESTART_REQUIRED', 'REBOOT'));
+  expect(recoveryMessage(recoveryFailure('OFFLINE'), key => key, true)).toBe(expected('HOST_OFFLINE', 'OFFLINE'));
 });
 
 it('distinguishes an active writer from an unverifiable handover without printing diagnostic input', () => {

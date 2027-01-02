@@ -32,10 +32,15 @@ async function isSymlinkPath(target: string): Promise<boolean> {
   }
 }
 
+function canonicalHostedSkillIdentity(realFile: string): string {
+  const identity = path.basename(realFile).toLowerCase() === 'skill.md' ? path.dirname(realFile) : realFile;
+  return process.platform === 'win32' ? identity.toLowerCase() : identity;
+}
+
 async function readContainedPrefixUtf8(
   candidatePath: string,
   realShadowRoot: string,
-): Promise<string | null> {
+): Promise<{ realFile: string; raw: string } | null> {
   let realFile: string;
   try {
     realFile = await realpath(candidatePath);
@@ -49,7 +54,7 @@ async function readContainedPrefixUtf8(
     if (!stat.isFile() || stat.size <= 0) return null;
     const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_FRONTMATTER_READ_BYTES));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, bytesRead).toString('utf8');
+    return { realFile, raw: buffer.subarray(0, bytesRead).toString('utf8') };
   } finally {
     await handle.close();
   }
@@ -60,14 +65,14 @@ async function readHostedSkillEntry(
   entryName: string,
   isDir: boolean,
   realShadowRoot: string,
-): Promise<{ mdPath: string; raw: string } | null> {
+): Promise<{ mdPath: string; realFile: string; raw: string } | null> {
   const candidates = isDir
     ? SKILL_ENTRY_FILES.map((file) => path.join(absDir, entryName, file))
     : [path.join(absDir, entryName)];
   for (const mdPath of candidates) {
     try {
-      const raw = await readContainedPrefixUtf8(mdPath, realShadowRoot);
-      if (raw) return { mdPath, raw };
+      const read = await readContainedPrefixUtf8(mdPath, realShadowRoot);
+      if (read) return { mdPath, realFile: read.realFile, raw: read.raw };
     } catch {
       continue;
     }
@@ -88,14 +93,14 @@ export async function listHostedPluginEngineSkills(
   }
 
   const managedSet = new Set((options?.managedSkillDirs ?? []).map(normalizeRelativeDir).filter(Boolean));
-  const managedSkills: PluginEngineBriefingSkill[] = [];
-  const customSkills: PluginEngineBriefingSkill[] = [];
+  const managedSkills: Array<{ skill: PluginEngineBriefingSkill; identity: string }> = [];
+  const customSkills: Array<{ skill: PluginEngineBriefingSkill; identity: string }> = [];
   let scanned = 0;
 
   const pushSkill = (
     relEntryDir: string,
     fallbackName: string,
-    loaded: { mdPath: string; raw: string },
+    loaded: { mdPath: string; realFile: string; raw: string },
   ): void => {
     if (!fallbackName || fallbackName.toLowerCase() === EXCLUDED_HOSTED_SKILL_NAME) return;
     const parsed = parseFrontmatter(loaded.raw);
@@ -107,11 +112,14 @@ export async function listHostedPluginEngineSkills(
     if (!key || key === EXCLUDED_HOSTED_SKILL_NAME) return;
     const target = managed ? managedSkills : customSkills;
     target.push({
-      name,
-      ...(parsed.description ? { description: parsed.description } : {}),
-      path: loaded.mdPath,
-      scope: managed ? 'user' : 'repo',
-      ...(managed ? { managed: true } : {}),
+      skill: {
+        name,
+        ...(parsed.description ? { description: parsed.description } : {}),
+        path: loaded.mdPath,
+        scope: managed ? 'user' : 'repo',
+        ...(managed ? { managed: true } : {}),
+      },
+      identity: canonicalHostedSkillIdentity(loaded.realFile),
     });
   };
 
@@ -181,12 +189,22 @@ export async function listHostedPluginEngineSkills(
   }
 
   const seenNames = new Set<string>();
+  const slotByIdentity = new Map<string, number>();
   const skills: PluginEngineBriefingSkill[] = [];
-  for (const skill of [...managedSkills, ...customSkills]) {
-    const key = skill.name.toLowerCase();
+  for (const entry of [...managedSkills, ...customSkills]) {
+    const key = entry.skill.name.toLowerCase();
     if (seenNames.has(key)) continue;
+    const existingIndex = slotByIdentity.get(entry.identity);
+    if (existingIndex !== undefined) {
+      const existing = skills[existingIndex]!;
+      if (!existing.aliases?.some((alias) => alias.toLowerCase() === key)) {
+        skills[existingIndex] = { ...existing, aliases: [...(existing.aliases ?? []), entry.skill.name] };
+      }
+      continue;
+    }
     seenNames.add(key);
-    skills.push(skill);
+    slotByIdentity.set(entry.identity, skills.length);
+    skills.push(entry.skill);
   }
   return skills;
 }

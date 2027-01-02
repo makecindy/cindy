@@ -27,6 +27,7 @@ export function createProviderShareMemberNotesStore(options: {
       store.invalidateIfChanged();
       return store.read().notes;
     },
+    onChanged: store.onChanged,
     async readStrict(): Promise<Record<string, string>> {
       const scope = options.scopeKey();
       const file = options.filePath();

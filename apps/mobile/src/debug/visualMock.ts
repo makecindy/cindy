@@ -13,6 +13,8 @@ import {
   visualPickerSetPendingRouteEffort,
   visualPickerUnbindRoute,
 } from './modelPickerVisualFixture';
+import type { ConversationSearchRequest } from '@cindy/maker-shared/conversation-search';
+import { searchCachedDeviceSessions } from '@/session/conversationSearch';
 import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { pluginPreviewFixture } from './pluginPreviewFixture';
 import { groupExecutionVisualFixture } from './groupExecutionVisualFixture';
@@ -59,6 +61,7 @@ import {
   type RemoteModelFavorite,
   type RemoteResource,
   type RemoteResourceRef,
+  DL_VOICE_CALL_CHANNEL,
 } from '@cindy/device-link';
 import type { MobileAgentNetSharedTaskTransportBlocker } from '@/device-link/agentNetSharing';
 import type { DeviceConnectionReading } from '@/device-link/deviceManagementConnection';
@@ -103,9 +106,22 @@ import { PLUGIN_MARKET_VISUAL_SECOND_DEVICE_ID, pluginMarketVisualDeviceScenario
 import { prCardVisualFixture } from '@/debug/prCardVisualFixture';
 import { actionsCardVisualFixture } from '@/debug/actionsCardVisualFixture';
 import { mailDraftCardFixture, mailVisualFixture, VISUAL_MAIL_DRAFT_CALL_ID, VISUAL_MAIL_DRAFT_SESSION_ID } from '@/debug/mailVisualFixture';
+import {
+  isVisualSilentTurnsSession,
+  silentTurnsLiveStages,
+  silentTurnsLiveVisualMessages,
+  silentTurnsTopicVisualMessages,
+  silentTurnsVisualMessages,
+  VISUAL_SILENT_TURNS_LIVE_SESSION_ID,
+  VISUAL_SILENT_TURNS_PAGE_TURNS,
+  VISUAL_SILENT_TURNS_SESSION_ID,
+  VISUAL_SILENT_TURNS_TOPIC_BOT_ID,
+  VISUAL_SILENT_TURNS_TOPIC_SESSION_ID,
+} from '@/debug/silentTurnsVisualFixture';
 import { teammateVisualFixture, teammateVisualReplyAt, VISUAL_TEAMMATE_SESSION_ID, VISUAL_TEAMMATE_THREAD_ROOT_ID, visualTeammateThreads } from '@/debug/teammateVisualFixture';
 import { markdownPreviewFixture } from '@/debug/markdownPreviewFixture';
 import { providerShareVisualInvoke, providerShareVisualProviders } from '@/debug/providerShareVisualFixture';
+import { visualMockVoiceSettings } from '@/debug/visualMockVoiceSettings';
 import type { InputProjection, PendingInteraction, QueuedRemoteMessage, RemoteMessage, RemoteSession } from '@/session/types';
 
 export const VISUAL_MOCK_DEVICE_ID = 'cindy-visual-mock-mac';
@@ -157,6 +173,16 @@ function entryReplayMessages(sessionId: string): RemoteMessage[] {
     message(sessionId, 'replay-progress', 'assistant', 'The task is running.', -2000),
     message(sessionId, 'replay-result', 'assistant', `Completed replay ${sessionId.split('-').at(-1)}. This result must be visible.`, -1000),
   ].slice(0, entryReplayCounts.get(sessionId));
+}
+let silentTurnsLive: { openedAt: number; stage: number } | null = null;
+function playSilentTurnsLive(): void {
+  if (silentTurnsLive) return;
+  const live = { openedAt: Date.now(), stage: 0 };
+  silentTurnsLive = live;
+  silentTurnsLiveStages().forEach((at, index) => setTimeout(() => {
+    live.stage = index + 1;
+    findRemoteHistoryView(VISUAL_MOCK_DEVICE_ID, VISUAL_SILENT_TURNS_LIVE_SESSION_ID)?.invalidate();
+  }, at));
 }
 const codexQuestionSession = 'visual-codex-questions';
 const codexUrlSession = 'visual-codex-url';
@@ -646,6 +672,25 @@ function handleVisualForkRequest(req: Partial<ForkRequest>): ForkReceipt<RemoteS
   return receipt;
 }
 
+function visualProjectFolder(repositoryUrl: string | undefined, name: string | undefined): string {
+  let slug = typeof name === 'string' ? name.trim() : '';
+  if (repositoryUrl) {
+    const url = repositoryUrl.trim();
+    let end = url.length;
+    while (end > 0 && url[end - 1] === '/') end -= 1;
+    const path = url.slice(0, end);
+    const start = Math.max(path.lastIndexOf('/'), path.lastIndexOf(':')) + 1;
+    slug = path.slice(start).replace(/\.git$/i, '');
+  }
+
+  const folder = slug.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  let start = 0;
+  let end = folder.length;
+  while (start < end && folder[start] === '-') start += 1;
+  while (end > start && folder[end - 1] === '-') end -= 1;
+  return folder.slice(start, end) || `project-${++visualProjectCreateSeq}`;
+}
+
 function visualProjectInfo() {
   return {
     aliases: Array.from(visualProjectNames, ([projectKey, alias]) => ({ projectKey, alias })),
@@ -804,6 +849,7 @@ async function visualMockInvoke<T = unknown>(
   }
   try { opts?.preSend?.(); } catch (error) { opts?.onNotSent?.(); throw error; }
   opts?.onRequestWritten?.();
+  if (channel === DL_VOICE_CALL_CHANNEL) return visualMockVoiceSettings(_deviceId, args[0]) as T;
   if (channel === MACHINE_STATUS_CHANNEL) {
     return visualMockMachineStatus(_deviceId) as T;
   }
@@ -857,6 +903,19 @@ async function visualMockInvoke<T = unknown>(
   if (channel === 'provider-group:remote') {
     const reply = providerShareVisualInvoke(_deviceId, args[0]);
     if (reply !== undefined) return reply as T;
+  }
+  if (channel === 'maker:usage:device-rows') {
+    const { gzip } = await import('pako');
+    const now = new Date();
+    const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const modelRows = Array.from({length: _deviceId === VISUAL_MOCK_DEVICE_ID ? 75 : 3}, (_, i) => {
+      const day = new Date(today-i*86400000).toISOString().slice(0,10);
+      return ['gpt-5.4','claude-opus-4-6','gemini-2.5-pro','gpt-5.3-codex','deepseek-chat'].map((model,j) => ({
+        day,model,agentKind:['codex','claude-code','pi','codex','pi'][j],
+        inputTokens:Math.round(81000*(1.2+Math.sin(i/7+j*2))**2/(j+1)),outputTokens:2300,cacheReadTokens:47090,cacheCreateTokens:0,
+      }));
+    }).flat();
+    return {format:'usage-device-rows-v1',sinceDay:null,todayKey:modelRows[0].day,rowsGz:btoa(String.fromCharCode(...gzip(JSON.stringify({modelRows}))))} as T;
   }
   if (channel === DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL && _deviceId === VISUAL_MOCK_DEVICE_ID) {
     const now = new Date();
@@ -953,15 +1012,29 @@ async function visualMockInvoke<T = unknown>(
       '| B | | 进行中 | 末列第二行 |',
       '', '~~~text', 'code | unchanged', '~~~',
       '', '表格后正文：上下滚动仍可阅读。',
+      '', '| 城市 | 一月 | 二月 | 三月 | 四月 | 五月 | 六月 | 合计 |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| 北城 | 12 | 15 | 18 | 21 | 24 | 27 | 117 |', '| 南港 | 9 | 11 | 13 | 15 | 17 | 19 | 84 |',
+      '', '$$', 'f(x)=a_0+a_1x+a_2x^2+a_3x^3+a_4x^4+a_5x^5+a_6x^6+a_7x^7+a_8x^8+a_9x^9+a_{10}x^{10}', '$$',
+      '', '宽表下方的正文：在这里左滑引用。',
+    ].join('\n');
+    const richContent = [
+      '富文本消息里的宽表：',
+      '', '| 编号 | 名称 | 颜色 | 尺寸 | 产地 | 库存 | 单价 | 备注 |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+      '| A1 | [样品甲](https://example.com/a) | 蓝 | 中 | 东岸 | 40 | 12 | 无 |', '| B2 | 样品乙 | 绿 | 大 | 西岸 | 25 | 18 | 无 |',
+      '', '```cindy-ui',
+      JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'note', kind: 'markdown', props: { text: '富文本块：这里左滑引用。' } }),
+      '```',
     ].join('\n');
     return {
       ref: { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: 'table-qa' }, revision: '1',
       display: { title: 'Table QA · Synthetic data' }, actions: [], links: [],
       blocks: [{ id: 'chat', primitive: BOT_GROUP_CHAT_PRIMITIVE, fallbackMarkdown: content, data: {
-        id: 'table-qa', name: 'Table QA · Synthetic data',
+        id: 'table-qa', name: 'Table QA · Synthetic data', serverBacked: true,
         members: [{ botId: 'table-bot', name: 'QA Partner', status: 'active' }],
         messages: [{ id: 'table-message', sequence: 1, kind: 'message', authorKind: 'bot',
-          authorBotId: 'table-bot', authorName: 'QA Partner', content, createdAt: NOW }],
+          authorBotId: 'table-bot', authorName: 'QA Partner', content, createdAt: NOW },
+        { id: 'rich-table-message', sequence: 2, kind: 'message', authorKind: 'bot',
+          authorBotId: 'table-bot', authorName: 'QA Partner', content: richContent, createdAt: NOW + 60_000 }],
         plans: [], createdAt: NOW, updatedAt: NOW,
       } }],
     } as T;
@@ -1002,6 +1075,15 @@ async function visualMockInvoke<T = unknown>(
   const teammateResult = realData ? undefined : teammateVisualFixture(channel, args);
   if (teammateResult !== undefined)
     return (channel === REMOTE_RESOURCE_MANIFEST_CHANNEL ? withPluginManagementManifest(teammateResult) : teammateResult) as T;
+  if (channel === 'local-db:conversations:search') {
+    const deviceId = realData?.device.deviceId ?? VISUAL_MOCK_DEVICE_ID;
+    const sessions = _deviceId === deviceId ? realData?.sessions ?? visualMockSessions('all') : [];
+    return searchCachedDeviceSessions(
+      { deviceId: _deviceId, deviceName: realData?.device.name ?? VISUAL_MOCK_DEVICE_NAME, reachable: true },
+      args[0] as ConversationSearchRequest,
+      sessions.map(session => ({ ...session, deviceLinkDeviceId: deviceId })),
+    ) as T;
+  }
   if (channel === 'local-db:task-tags:execute') {
     const request = args[0] as TaskTagRequest;
     if (request.action !== 'list' && request.action !== 'get') {
@@ -1132,10 +1214,7 @@ async function visualMockInvoke<T = unknown>(
         : request.field === 'name' ? { name: request.value as string } : { icon: request.value as string | null };
       let projectKey = request.projectKey;
       if (request.create && (projectKey === 'local:' || request.repositoryUrl)) {
-        const rawSlug = request.repositoryUrl
-          ? request.repositoryUrl.trim().replace(/\/+$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/i, '') ?? ''
-          : (typeof changes.name === 'string' ? changes.name.trim() : '');
-        const folder = rawSlug.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || `project-${++visualProjectCreateSeq}`;
+        const folder = visualProjectFolder(request.repositoryUrl, changes.name);
         const baseDir = projectKey === 'local:' ? `${VISUAL_PROJECT_CREATION_ROOT}/${folder}` : projectKey.slice(6);
         projectKey = `local:${baseDir}`;
         recordVisualCreatedDir(baseDir);
@@ -1313,11 +1392,20 @@ async function visualMockInvoke<T = unknown>(
       return visualMockMessages(String(args[0] ?? VISUAL_MOCK_SESSION_ID)) as T;
     case 'local-db:messages:view': {
       const sessionId = String(args[0] ?? VISUAL_MOCK_SESSION_ID);
+      if (sessionId === VISUAL_SILENT_TURNS_LIVE_SESSION_ID) playSilentTurnsLive();
       const rows = visualMockMessages(sessionId);
       if (sessionId === 'ui-mock-my-questions') {
         const before = (args[1] as { before?: string } | undefined)?.before;
         const end = before ? rows.findIndex(row => row.id === before) : rows.length;
         const start = Math.max(0, end - 34);
+        return { version: 1, items: projectHistoryView(rows.slice(start, end), false),
+          hasMore: start > 0, nextCursor: start > 0 ? rows[start].id : null } as T;
+      }
+      if (sessionId === VISUAL_SILENT_TURNS_SESSION_ID) {
+        const before = (args[1] as { before?: string } | undefined)?.before;
+        const end = before ? rows.findIndex(row => row.id === before) : rows.length;
+        const starts = rows.slice(0, end).flatMap((row, index) => row.role === 'user' ? [index] : []);
+        const start = starts.at(-VISUAL_SILENT_TURNS_PAGE_TURNS) ?? 0;
         return { version: 1, items: projectHistoryView(rows.slice(start, end), false),
           hasMore: start > 0, nextCursor: start > 0 ? rows[start].id : null } as T;
       }
@@ -1695,8 +1783,13 @@ async function visualMockInvoke<T = unknown>(
       return { success: true, commands: [{ kind: 'agent-builtin', name: 'status', description: 'Show status' }] } as T;
     case 'maker:list-agent-skills':
       return { success: true, skills: [{ kind: 'agent-skill', name: 'visual-check', source: 'skill' }] } as T;
-    case 'maker:scan-at-resources':
+    case 'maker:scan-at-resources': {
+      const { workingDir } = (args[1] ?? {}) as { workingDir?: string };
+      if (workingDir === '/Users/demo/Library/Application Support/Cindy/dialogues/visual-prompt-recommendation') {
+        return { success: false, error: 'Register this project directory to scan resources', items: [], truncated: false } as T;
+      }
       return { success: true, items: [{ type: 'file', name: 'README.md', relPath: 'README.md' }] } as T;
+    }
     case 'maker:goal:get-status':
       return null as T;
     case 'maker:plugins:get-state':
@@ -2205,7 +2298,7 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
     { ...richBase, id: retainedInputSession,
       title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
-    ...['visual-teammate-process', 'visual-teammate-handoff'].map(id => ({
+    ...['visual-teammate-process', 'visual-teammate-handoff', VISUAL_SILENT_TURNS_SESSION_ID, VISUAL_SILENT_TURNS_LIVE_SESSION_ID].map(id => ({
       ...richBase, id, source: 'bot' as const, title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' as const },
     })),
     ...catalogBase,
@@ -2275,7 +2368,8 @@ function visualMockSession(id: string): RemoteSession {
     title: id === pluginInstallCardSession ? 'Agent 安装插件确认' : 'Agent 安装插件确认（缺来源）', _count: { messages: 1 } };
   if (id === 'visual-teammate-b2b') return { ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy · 内部通讯',
     companion: { id: 'visual-bot-b2b', role: 'canonical' } };
-  if (id === 'visual-teammate-process' || id === 'visual-teammate-handoff') return { ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' } };
+  if (id === 'visual-teammate-process' || id === 'visual-teammate-handoff' || isVisualSilentTurnsSession(id)) return { ...visualMockSession('ui-mock-rich-answer'), id, source: 'bot', title: 'Cindy',
+    companion: { id: id === VISUAL_SILENT_TURNS_TOPIC_SESSION_ID ? VISUAL_SILENT_TURNS_TOPIC_BOT_ID : 'cindy-default', role: 'canonical' } };
   if (id === VISUAL_MAIL_DRAFT_SESSION_ID) return { ...visualMockSession('ui-mock-rich-answer'), id, title: '回复试玩反馈' };
   if (id === VISUAL_TEAMMATE_SESSION_ID || id.startsWith(`${VISUAL_TEAMMATE_SESSION_ID}:`)
     || [...visualTeammateThreads.values()].some(
@@ -2324,6 +2418,11 @@ function sessionFromShared(
 function visualMockMessages(sessionId: string): RemoteMessage[] {
   const forked = visualForkedSessions.get(sessionId);
   if (forked) return forked.messages;
+  if (sessionId === VISUAL_SILENT_TURNS_SESSION_ID) return silentTurnsVisualMessages(NOW);
+  if (sessionId === VISUAL_SILENT_TURNS_TOPIC_SESSION_ID) return silentTurnsTopicVisualMessages(NOW);
+  if (sessionId === VISUAL_SILENT_TURNS_LIVE_SESSION_ID) {
+    return silentTurnsLiveVisualMessages(silentTurnsLive?.openedAt ?? NOW, silentTurnsLive?.stage ?? 0);
+  }
   if (sessionId === 'visual-teammate-handoff') {
     const target = 'ui-mock-showcase-feedback-zh';
     const title = '试玩反馈整理';

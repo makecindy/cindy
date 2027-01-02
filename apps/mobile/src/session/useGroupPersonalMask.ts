@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useIsFocused } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, type ChatMaskAction, type ChatMaskMention, type ChatMaskOriginal, type ChatMaskSettings, type ChatMaskState, type BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
@@ -30,7 +30,7 @@ function trackMobileMentionRecovery(key: string, send: (batch: MentionReadBatch)
     }
     if (pendingMentionSenders.size === 0) stopMentionRecovery?.();
   });
-  const app = AppState.addEventListener('change', value => { if (value === 'active') replay(); });
+  const app = subscribeAppForegroundState(value => { if (value === 'active') replay(); });
   let network: { remove(): void } | undefined;
   const stop = () => {
     app.remove();
@@ -153,11 +153,14 @@ export function useGroupPersonalMask(groupId: string, deviceId: string, enabled:
     return original;
   }, [current, deviceId, api, groupId]);
   const flushMentionReadsRef = useRef<(includeFailed?: boolean) => Promise<void>>(async () => {});
+  const visit = useRef<object | null>(null);
   const reload = useCallback(async () => {
-    if (!deps.current.enabled || !current() || AppState.currentState !== 'active') return;
+    const visible = visit.current;
+    if (!visible || !deps.current.enabled || !current() || getEffectiveAppState() !== 'active') return;
     if (busy.current) { pending.current = true; return; }
     busy.current = true;
-    const revision = version.current, readVersion = mobileMentionReads.getVersion(), valid = () => current() && version.current === revision;
+    const revision = version.current, readVersion = mobileMentionReads.getVersion(), valid = () =>
+      current() && version.current === revision && visit.current === visible && getEffectiveAppState() === 'active';
     try {
       let config: ChatMaskState | null = null;
       if (BOT_GROUP_PERSONAL_REPLIES_ENABLED) {
@@ -212,11 +215,25 @@ export function useGroupPersonalMask(groupId: string, deviceId: string, enabled:
   const readFor = useRef<{ reload: typeof reload; change: unknown } | null>(null);
   useEffect(() => {
     if (!enabled || !focused) { readFor.current = null; return; }
+    visit.current = {};
     readFor.current = { reload, change: deps.current.change };
     void reload();
     const timer = setInterval(() => void reload(), 15000);
-    const subscription = AppState.addEventListener('change', value => { if (value === 'active') void reload(); });
-    return () => { clearInterval(timer); subscription.remove(); };
+    const subscription = subscribeAppForegroundState(value => {
+      if (value === 'active') {
+        visit.current ??= {};
+        void reload();
+      } else {
+        visit.current = null;
+        pending.current = false;
+      }
+    });
+    return () => {
+      visit.current = null;
+      pending.current = false;
+      clearInterval(timer);
+      subscription.remove();
+    };
   }, [enabled, focused, reload]);
   useEffect(() => {
     if (!focused || (readFor.current?.reload === reload && readFor.current.change === change)) return;

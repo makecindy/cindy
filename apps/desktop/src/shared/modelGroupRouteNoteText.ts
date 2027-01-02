@@ -1,6 +1,7 @@
 import type {
   ModelGroupAppliedException,
   ModelGroupAgentKind,
+  ModelGroupResolvedRoute,
   ModelGroupResolveResult,
   ModelGroupRouteNote,
   ModelGroupTraceEntry,
@@ -26,13 +27,21 @@ function formatReset(ms: number, locale: string): string {
 }
 
 export function modelGroupWhyText(
-  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs' | 'reservePercent'> & { sourceName?: string },
+  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs' | 'reservePercent' | 'coolingUntilMs' | 'cooldownRemainingSeconds' | 'cooldownKind' | 'cooldownScope'> & { sourceName?: string },
   t: ModelGroupTranslate,
   locale: string,
   picked?: Pick<ModelGroupTraceEntry, 'why' | 'quota'> | null,
 ): string {
   const left = entry.quota ? Math.max(0, Math.round(100 - entry.quota.usedPercent)) : null;
   const reset = entry.quota?.resetAtMs ? formatReset(entry.quota.resetAtMs, locale) : null;
+  if (entry.why === 'cooldown') {
+    const details = [entry.cooldownKind ? t(`modelGroups.cooldownKind.${entry.cooldownKind}`) : '', entry.cooldownScope ? t(`modelGroups.cooldownScope.${entry.cooldownScope}`) : ''].filter(Boolean).join(' · ');
+    const remaining = entry.cooldownRemainingSeconds;
+    const timing = typeof remaining === 'number' && Number.isFinite(remaining) && remaining >= 0
+      ? t('modelGroups.why.cooldownUntil', { seconds: remaining })
+      : t('modelGroups.settings.temporarilyUnavailable');
+    return [details, timing].filter(Boolean).join(' · ');
+  }
   if (entry.why === 'belowReserve') {
     return typeof entry.reservePercent === 'number' && entry.reservePercent > 0
       ? t('modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
@@ -88,9 +97,10 @@ export function modelGroupSourceLabel(
   locationName: ModelGroupLocationName,
   t: ModelGroupTranslate,
 ): string {
-  return entry.agentDeviceId
-    ? t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device: locationName(entry.agentDeviceId) })
-    : entry.sourceName;
+  if (!entry.agentDeviceId) return entry.sourceName;
+  const device = locationName(entry.agentDeviceId);
+  if (device.startsWith(`${entry.sourceName} · `)) return device;
+  return t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device });
 }
 
 export function modelGroupSwitchOfferModelLabel(
@@ -108,7 +118,7 @@ export function modelGroupSkippedSourcesText(
   locationName: ModelGroupLocationName,
 ): string {
   return (trace ?? []).filter((entry) => entry.state === 'skipped').map((entry) => t('modelGroups.picker.skippedSource', {
-    source: modelGroupSwitchOfferModelLabel(entry, locationName, t),
+    source: entry.why === 'cooldown' ? entry.modelName : modelGroupSwitchOfferModelLabel(entry, locationName, t),
     reason: modelGroupWhyText(entry, t, locale),
   })).join(t('modelGroups.why.separator'));
 }
@@ -119,6 +129,7 @@ export function buildModelGroupRouteNote(
   t: ModelGroupTranslate,
   locale: string,
   locationName: ModelGroupLocationName,
+  harnessName?: (route: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId'>) => string | undefined,
 ): ModelGroupRouteNoteBody | null {
   if (!result || result.outcome === 'missing') return null;
   if (result.outcome !== 'routed') {
@@ -130,11 +141,12 @@ export function buildModelGroupRouteNote(
     modelName: [
       result.modelName,
       modelGroupSourceLabel({ sourceName: result.sourceName, agentDeviceId: result.route.agentDeviceId }, locationName, t),
-      modelGroupHarnessLabel(result.route.agentKind),
+      harnessName?.(result.route) ?? modelGroupHarnessLabel(result.route.agentKind),
     ].filter(Boolean).join(' · '),
     ...(result.route.effort ? { effort: result.route.effort } : {}),
     reason: [
       modelGroupExceptionText(result.exceptions, t),
+      modelGroupSkippedSourcesText(result.trace.filter(entry => entry.why === 'cooldown'), t, locale, locationName),
       modelGroupWhyText({
         why: result.why, quota: result.quota, sourceName: result.sourceName,
         limitedUntilMs: result.trace.find((entry) => entry.state === 'picked')?.limitedUntilMs,

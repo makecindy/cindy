@@ -6,9 +6,11 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { defaultBotModelChain } from '../../shared/botDefaultModelChain.js';
+import { isExpandedModelGroupId } from '../../shared/modelGroups.js';
 
 import {
   normalizeBotModelChain,
+  readExplicitBotModelChain,
   type BotModelRoute,
 } from '../../shared/botModelChain.js';
 import { activeOwnerScopeKey, getActiveAppSession, ownerScopedUserDataPath } from '../appSessionState.js';
@@ -56,24 +58,16 @@ function settingsFilePath(rootPath: string): string {
   return path.join(rootPath, 'bot-model-chain-settings.json');
 }
 
-export function readExplicitBotModelChain(config: Record<string, unknown>): BotModelRoute[] | null {
-  if (Array.isArray(config.modelChainOverride)) {
-    const explicit = normalizeBotModelChain(config.modelChainOverride);
-    if (explicit.length > 0) return explicit;
-  }
-  if (config.modelChainOverride !== null && config.modelOverride !== null) {
-    const legacy = normalizeBotModelChain(config.modelChain, config);
-    if (legacy.length || typeof config.model === 'string') return legacy;
-  }
-  return null;
-}
+export { readExplicitBotModelChain };
 
-export interface BotModelGroupPick { localOnly?: boolean }
+export interface BotModelGroupPick { localOnly?: boolean; savedEffort?: string }
+export interface BotPrimaryRouteOptions { localOnly?: boolean; ignoreSavedEffort?: boolean; override?: BotModelRoute }
 type BotModelGroupPreview = (groupId: string, pick?: BotModelGroupPick) => Promise<BotModelRoute | null>;
 type VisibilityCheck = NonNullable<Parameters<typeof defaultBotModelChain>[0]['isModelEnabled']>;
 export function createBotModelChainStore(ports: {
   legacyUserDataDir(): string;
   readProviders(): Promise<ProviderView[]>;
+  isDeletedRoute?(id: string): boolean;
   availableAgents(): ReadonlySet<'cc' | 'codex' | 'pi'>;
   waitForModelVisibility?(): Promise<unknown>;
   modelVisibilityOverride(agent: Parameters<VisibilityCheck>[0], providerId: string, modelId: string): boolean | undefined;
@@ -122,27 +116,32 @@ export function createBotModelChainStore(ports: {
     return (await readBotModelChainSettingsState(options)).value;
   }
 
+  function hasSelection(chain: readonly BotModelRoute[]): boolean {
+    const primary = chain[0];
+    return !!primary && !(primary.modelGroup && ports.isDeletedRoute?.(primary.modelGroup));
+  }
+
   async function readBotModelChainSettingsState(
     options?: { rootPath?: string; providers?: readonly ProviderView[]; availableAgents?: ReadonlySet<'cc' | 'codex' | 'pi'> },
   ): Promise<OverrideSettingsState<BotModelChainSettings>> {
     const store = currentStore(options?.rootPath);
     store.invalidateIfChanged();
     const state = store.readState();
-    if (state.isCustomized) return state;
+    if (state.isCustomized && hasSelection(state.value.modelChain)) return state;
     const owner = activeOwnerScopeKey();
     await ports.waitForModelVisibility?.();
     const providers = options?.providers ?? await readConnectedProviders(owner);
     if (activeOwnerScopeKey() !== owner) throw new Error('Bot model defaults owner changed');
     store.invalidateIfChanged();
     const latest = store.readState();
-    if (latest.isCustomized) return latest;
+    if (latest.isCustomized && hasSelection(latest.value.modelChain)) return latest;
     const availableAgents = options?.availableAgents ?? ports.availableAgents();
     const value = { modelChain: defaultBotModelChain({ providers, providersLoading: false,
       availableAgents, availableAgentsLoaded: true,
       isModelEnabled: (agent, providerId, model) => isModelVisible(
         ports.modelVisibilityOverride(agent, providerId, model.id), model.defaultEnabled),
     }) };
-    return { ...latest, value, defaults: value };
+    return { ...latest, value, defaults: value, isCustomized: false, customizedKeys: [] };
   }
 
   async function writeBotModelChainSettings(
@@ -212,7 +211,7 @@ export function createBotModelChainStore(ports: {
     options?: Parameters<typeof readBotModelChainSettingsState>[0],
   ): Promise<{ chain: BotModelRoute[]; followsCindyDefault: boolean }> {
     const explicit = readExplicitBotModelChain(config);
-    if (explicit !== null) {
+    if (explicit && hasSelection(explicit)) {
       return {
         chain: await followMovedCindyAuto(explicit, options?.providers),
         followsCindyDefault: false,
@@ -241,17 +240,19 @@ export function createBotModelChainStore(ports: {
   async function readEffectiveBotPrimaryRoute(
     config: Record<string, unknown>,
     options?: Parameters<typeof readBotModelChainSettingsState>[0],
-    pick?: BotModelGroupPick,
+    pick?: BotPrimaryRouteOptions,
   ): Promise<BotModelRoute | null> {
-    const [primary] = await readEffectiveBotModelChain(config, options);
-    if (!primary?.modelGroup || !previewModelGroup) return primary ?? null;
-    const picked = await previewModelGroup(primary.modelGroup, pick).catch((error: unknown) => {
-      log.warn('Bot model group preview failed; using the saved model', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
-    });
-    return picked ? { ...picked, modelGroup: primary.modelGroup } : primary;
+    const primary = pick?.override && hasSelection([pick.override])
+      ? pick.override : (await readEffectiveBotModelChain(config, options))[0];
+    if (!primary?.modelGroup) return primary ?? null;
+    const savedEffort = !pick?.ignoreSavedEffort && isExpandedModelGroupId(primary.modelGroup) ? primary.effort : '';
+    const preview: BotModelGroupPick | undefined = pick?.localOnly || savedEffort
+      ? { ...(pick?.localOnly ? { localOnly: true } : {}), ...(savedEffort ? { savedEffort } : {}) }
+      : undefined;
+    const picked = await previewModelGroup?.(primary.modelGroup, preview);
+    if (!picked && pick?.localOnly) return null;
+    if (!picked) throw new Error('伙伴的智能路由暂时没有可用来源，请检查路由中的模型和连接');
+    return { ...picked, modelGroup: primary.modelGroup };
   }
 
   return {

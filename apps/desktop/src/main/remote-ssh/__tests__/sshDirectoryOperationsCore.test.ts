@@ -3,9 +3,16 @@ import { link, symlink, mkdtemp, mkdir, readFile, rename, rm, utimes, writeFile 
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createIpcError } from '../../../shared/ipc-errors.js';
 import { captureSshAgentSession, captureSshKeySelection, createSshKeyOperations } from '../sshKeyOperationsCore.js';
 import { selectDesktopCodexAuth, sshCodexAuthActions } from '../sshCodexAuthCore.js';
 import { buildInstallCommand, listLocalSshKeys } from '../ssh-keys.js';
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', async (importOriginal) => {
+  const logger = await importOriginal<typeof import('../../logger.js')>();
+  return { ...logger, createLogger: (scope: string) => ({ ...logger.createLogger(scope), warn }) };
+});
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
@@ -155,6 +162,240 @@ describe('SSH public key selection and agent admission', () => {
 });
 
 describe('linked SSH resources', () => {
+  it('logs only the failing stage and a safe code when Codex login cannot be read or confirmed', async () => {
+    warn.mockClear();
+    const failure = Object.assign(new Error('private login material'), { code: 'ECONNRESET' });
+    const inspect = vi.fn().mockRejectedValue(new Error('private probe response'));
+    const restart = vi.fn();
+    const actions = sshCodexAuthActions({ id: 'private host', async exec(_command, options) {
+      options?.beforeDispatch?.();
+      throw failure;
+    } }, () => {}, {
+      async select() {
+        return { current() {}, async publish(host) { await host.exec('fixture publish'); } };
+      },
+      inspect, restart,
+    });
+
+    await expect(actions.check()).rejects.toThrow('[SSH_EXEC_FAILED] Could not check the remote Codex login');
+    await expect(actions.sync()).rejects.toThrow('[RESULT_UNKNOWN] The original SSH connection did not confirm the update');
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(restart).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([
+      ['Codex login check failed stage=inspect code=UNKNOWN'],
+      ['Codex login sync failed stage=publish code=ECONNRESET'],
+    ]);
+  });
+
+  it('distinguishes pre-input refusal, channel-open transport failure, and post-input failure for stdin Codex pushes', async () => {
+    warn.mockClear();
+    let held = false;
+    const inspect = vi.fn().mockResolvedValue({ remoteExists: false, remoteMtime: null });
+    const restart = vi.fn();
+    const actionsRefusal = sshCodexAuthActions(
+      {
+        id: 'stdin-host',
+        async exec(_command, options) {
+          options?.beforeDispatch?.();
+          held = true;
+          options?.beforeInput?.();
+          return { stdout: 'OK\n', stderr: '', exitCode: 0, signal: null };
+        },
+      },
+      () => {
+        if (held) throw createIpcError('PRECONDITION_FAILED', 'profile held');
+      },
+      {
+        async select() {
+          return { current() {}, async publish(host) { await host.exec('fixture publish', { input: '{"token":"secret"}' }); } };
+        },
+        inspect,
+        restart,
+      },
+    );
+    await expect(actionsRefusal.sync()).rejects.toThrow('[PRECONDITION_FAILED] profile held');
+    expect(inspect).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+
+    const channelErr = Object.assign(new Error('raw ssh channel open details'), { code: 'ECONNRESET' });
+    const actionsOpenFail = sshCodexAuthActions(
+      {
+        id: 'stdin-host',
+        async exec(_command, options) {
+          options?.beforeDispatch?.();
+          throw channelErr;
+        },
+      },
+      () => {},
+      {
+        async select() {
+          return { current() {}, async publish(host) { await host.exec('fixture publish', { input: '{"token":"secret"}' }); } };
+        },
+        inspect,
+        restart,
+      },
+    );
+    await expect(actionsOpenFail.sync()).rejects.toThrow('[SSH_EXEC_FAILED] Could not update the remote Codex login');
+    expect(inspect).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([['Codex login sync failed stage=publish code=ECONNRESET']]);
+
+    warn.mockClear();
+    const actionsAfterInput = sshCodexAuthActions(
+      {
+        id: 'stdin-host',
+        async exec(_command, options) {
+          options?.beforeDispatch?.();
+          options?.beforeInput?.();
+          throw channelErr;
+        },
+      },
+      () => {},
+      {
+        async select() {
+          return { current() {}, async publish(host) { await host.exec('fixture publish', { input: '{"token":"secret"}' }); } };
+        },
+        inspect,
+        restart,
+      },
+    );
+    await expect(actionsAfterInput.sync()).rejects.toThrow('[RESULT_UNKNOWN] The original SSH connection did not confirm the update');
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(restart).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([['Codex login sync failed stage=publish code=ECONNRESET']]);
+
+    warn.mockClear();
+    inspect.mockClear();
+    const root = await mkdtemp(path.join(os.tmpdir(), 'fixture-codex-unlink-'));
+    roots.push(root);
+    const managed = path.join(root, 'managed-auth.json');
+    const system = path.join(root, 'system-auth.json');
+    await writeFile(system, '{"token":"fixture"}');
+    const actionsDeleted = sshCodexAuthActions(
+      {
+        id: 'stdin-host',
+        async exec(_command, options) {
+          options?.beforeDispatch?.();
+          await rm(system);
+          options?.beforeInput?.();
+          return { stdout: 'OK\n', stderr: '', exitCode: 0, signal: null };
+        },
+      },
+      () => {},
+      {
+        select: check => selectDesktopCodexAuth(managed, system, check, async (host, content) => {
+          await host.exec('fixture publish', { input: content });
+        }),
+        inspect,
+        restart,
+      },
+    );
+    await expect(actionsDeleted.sync()).rejects.toThrow('[PRECONDITION_FAILED] The selected SSH resource changed');
+    expect(inspect).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+
+    warn.mockClear();
+    let denied = false;
+    const actionsAccessDenied = sshCodexAuthActions(
+      {
+        id: 'stdin-host',
+        async exec(_command, options) {
+          options?.beforeDispatch?.();
+          denied = true;
+          options?.beforeInput?.();
+          return { stdout: 'OK\n', stderr: '', exitCode: 0, signal: null };
+        },
+      },
+      () => {},
+      {
+        async select() {
+          return {
+            current() {
+              if (denied) {
+                throw Object.assign(new Error('EACCES: permission denied, lstat /private/secret/.codex/auth.json'), {
+                  code: 'EACCES',
+                  errno: -13,
+                });
+              }
+            },
+            async publish(host) { await host.exec('fixture publish', { input: '{"token":"secret"}' }); },
+          };
+        },
+        inspect,
+        restart,
+      },
+    );
+    await expect(actionsAccessDenied.sync()).rejects.toThrow('[PRECONDITION_FAILED] The selected SSH resource changed');
+    expect(inspect).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([['Codex login sync failed stage=publish code=UNKNOWN']]);
+
+    warn.mockClear();
+    let oneShotDenied = false;
+    const actionsTransientAccessDenied = sshCodexAuthActions(
+      {
+        id: 'stdin-host',
+        async exec(_command, options) {
+          options?.beforeDispatch?.();
+          oneShotDenied = true;
+          options?.beforeInput?.();
+          return { stdout: 'OK\n', stderr: '', exitCode: 0, signal: null };
+        },
+      },
+      () => {},
+      {
+        async select() {
+          return {
+            current() {
+              if (oneShotDenied) {
+                oneShotDenied = false;
+                throw Object.assign(new Error('EACCES: transient permission denied, lstat /private/secret/.codex/auth.json'), {
+                  code: 'EACCES',
+                  errno: -13,
+                });
+              }
+            },
+            async publish(host) { await host.exec('fixture publish', { input: '{"token":"secret"}' }); },
+          };
+        },
+        inspect,
+        restart,
+      },
+    );
+    await expect(actionsTransientAccessDenied.sync()).rejects.toThrow('[PRECONDITION_FAILED] The selected SSH resource changed');
+    expect(inspect).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([['Codex login sync failed stage=publish code=UNKNOWN']]);
+
+    warn.mockClear();
+    const execNeverCalled = vi.fn();
+    const actionsReadFail = sshCodexAuthActions(
+      { id: 'stdin-host', exec: execNeverCalled },
+      () => {},
+      {
+        async select() {
+          return {
+            current() {},
+            async publish() {
+              throw Object.assign(new Error('EACCES: permission denied, open /private/secret/.codex/auth.json'), {
+                code: 'EACCES',
+                errno: -13,
+              });
+            },
+          };
+        },
+        inspect,
+        restart,
+      },
+    );
+    await expect(actionsReadFail.sync()).rejects.toThrow('[PRECONDITION_FAILED] Could not read the local Codex login');
+    expect(execNeverCalled).not.toHaveBeenCalled();
+    expect(inspect).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([['Codex login sync failed stage=read code=UNKNOWN']]);
+  });
+
   it.each(['symlink', 'hardlink'])('checks and syncs the shared %s and refuses a replaced binding', async topology => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'fixture-shared-login-'));
     roots.push(root);
@@ -235,5 +476,19 @@ describe('linked SSH resources', () => {
     expect(writes).toBe(1);
     await expect(api.load(f.document, { privateKeyPath: key }, f.check)).rejects.toThrow();
     expect(f.agent).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty list when the SSH directory is a dangling symlink', async () => {
+    const f = await setup();
+    const dangling = path.join(path.dirname(f.directory), 'dangling-ssh');
+    await symlink(path.join(path.dirname(f.directory), 'missing-target'), dangling, 'junction');
+    const api = createSshKeyOperations({
+      directory: dangling,
+      list: listLocalSshKeys,
+      captureAgent: () => () => { throw Error('fake agent offline'); },
+      generate: f.generate,
+      load: f.agent,
+    });
+    expect(await api.list(f.document, f.check)).toEqual({ keys: [] });
   });
 });

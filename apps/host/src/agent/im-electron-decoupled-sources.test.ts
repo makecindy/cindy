@@ -19,6 +19,7 @@ import { createBotImConnectionAdd } from '../../../desktop/src/main/im/shared/bo
 import { addBotImConnectionRecord, listBotImConnections, readBotImConnection, removeBotImConnectionRecord, secretKeyPrefixFor, updateBotImConnectionRecord } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { readPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { readWechatChannelSettings, writeWechatWorkingDir } from '../../../desktop/src/main/im/wechat/channelSettings.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { createWechatMediaStaging } from '../../../desktop/src/main/im/wechat/mediaStagingCore.js';
 import { decodeWechatSilkToWav } from '../../../desktop/src/main/im/wechat/silkDecoder.js';
 import { createImPersonalBindings } from '../assembly/im-personal.js';
@@ -168,6 +169,10 @@ test('six WeChat commands use the original opener, SQLite binding, owner setting
   await invoke('wechatBot:reset-working-directory', []);
   assert.equal(readWechatChannelSettings(ownerRoot).workingDir, null);
   assert.equal(readWechatChannelSettings(ownerRoot).companionBotId, 'teammate');
+  await assert.rejects(invoke('wechatBot:set-working-directory', ['']), /WECHAT_WORKING_DIR_INVALID/);
+  await invoke('wechatBot:set-working-directory', [ownerRoot]);
+  assert.equal(readWechatChannelSettings(ownerRoot).workingDir, normalizeWorkingDirForStorage(fs.realpathSync.native(ownerRoot)));
+  await invoke('wechatBot:reset-working-directory', []);
   await invoke('wechatBot:authorize', [], screen);
   await connected;
   assert.deepEqual(state.screen, ['https://fixture.invalid/qr']);
@@ -217,12 +222,19 @@ for (const mode of ['hold', 'account', 'lease', 'retire']) {
   });
 }
 
+function matchesWechatSettings(ownerRoot: string, candidate: unknown): boolean {
+  if (typeof candidate !== 'string' || path.basename(candidate) !== 'wechat-channel.json') return false;
+  const owner = fs.statSync(ownerRoot, { bigint: true });
+  const directory = fs.statSync(path.dirname(candidate), { bigint: true });
+  return directory.dev === owner.dev && directory.ino === owner.ino;
+}
+
 test('hold after WeChat settings rename still delivers the bound companion', async t => {
   const { invoke, state, ownerRoot } = domestic(t);
   const rename = fs.renameSync;
   t.mock.method(fs, 'renameSync', (from: string, to: string) => {
     rename(from, to);
-    if (to === path.join(ownerRoot, 'wechat-channel.json')) state.hold++;
+    if (matchesWechatSettings(ownerRoot, to)) state.hold++;
   });
   const result = await invoke('wechatBot:set-companion', ['bot']);
   assert.equal(state.hold, 1);
@@ -472,7 +484,7 @@ for (const operation of ['reset', 'switch', 'directory']) {
     const before = read(file);
     let failures = 0;
     t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof read>) => {
-      if (args[0] === file && !failures) {
+      if (!failures && matchesWechatSettings(ownerRoot, args[0])) {
         failures++;
         throw Object.assign(Error('read error'), { code: 'EIO' });
       }

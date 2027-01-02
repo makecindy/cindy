@@ -10,8 +10,10 @@ import { makerSessionLifecycleFamily } from '../maker-session-lifecycle.js';
 import { makerSessionStopAssembly } from '../maker-session-stop.js';
 import { makerTitlePromptAssembly } from '../maker-title-prompt.js';
 import { orcaMembersAssembly } from '../orca-members.js';
+import { orcaPeerCollabAssembly } from '../orca-peer-collab.js';
 import { orcaSavedTeamsAssembly } from '../orca-saved-teams.js';
 import { orcaWorkerIndexAssembly } from '../orca-worker-index.js';
+import { peerInboxFamily } from '../peer-inbox.js';
 import { sessionActionsFamily } from '../session-actions.js';
 import { sessionModelPreferenceAssembly } from '../session-model-preference.js';
 import { sessionReadsAssembly } from '../session-reads.js';
@@ -31,8 +33,10 @@ export const families = [
   makerSessionStopAssembly,
   makerTitlePromptAssembly,
   orcaMembersAssembly,
+  orcaPeerCollabAssembly,
   orcaSavedTeamsAssembly,
   orcaWorkerIndexAssembly,
+  peerInboxFamily,
   sessionActionsFamily,
   sessionModelPreferenceAssembly,
   sessionReadsAssembly,

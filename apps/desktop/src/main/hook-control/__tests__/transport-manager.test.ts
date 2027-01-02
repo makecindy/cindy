@@ -16,11 +16,19 @@ import {
   HOOK_FEATURE_PROVIDER_BIND,
   HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
   HOOK_FEATURE_FEISHU_MULTI_APP,
+  HOOK_FEATURE_FEISHU_GROUP_SETTINGS,
+  FEISHU_GROUP_SETTINGS_SYNC,
+  FEISHU_GROUP_VALIDATE,
+  HOOK_FEATURE_FEISHU_GROUP_VALIDATION,
+  IM_OUTBOUND_TOOL_SEND_MESSAGE,
   HOOK_FEATURE_PROVIDER_BEHAVIOR,
   HOOK_FEATURE_PROVIDER_DISCORD,
   HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
+  HOOK_FEATURE_PROVIDER_WECOM,
+  HOOK_FEATURE_PROVIDER_DINGTALK,
+  HOOK_FEATURE_PROVIDER_TAPTAP,
   HOOK_FEATURE_PROVIDER_X,
   HOOK_FEATURE_MESSAGE_OPS,
   HOOK_FEATURE_SESSION_PICKER,
@@ -30,6 +38,8 @@ import {
   HOOK_FEATURE_SLACK_TOOLS,
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_FEATURE_X_MEDIA_RELAY,
+  TELEGRAM_UPLOAD_FEATURE,
+  TELEGRAM_LOCAL_UPLOAD,
   makeXMediaResult,
   makeBindState,
   makeBindUpdate,
@@ -47,6 +57,7 @@ import {
   makeWelcome,
   parseHookMessage,
   serializeHookMessage,
+  type BindUpdatePayload,
   type HookMessage,
   type GroupMessagePayload,
   type ProviderBindStatusPayload,
@@ -62,6 +73,7 @@ import {
   telegramGroupMessageOwner,
   type HookControlManagerDeps,
 } from '../manager';
+import { dingtalkLaneIdentityOf, taptapLaneIdentityOf, wecomLaneIdentityOf } from '../providerRouting';
 import {
   computeBackoffDelayMs,
   createHookTransport as createTransport,
@@ -71,6 +83,7 @@ import {
 import type { SlackHookStore, SlackHookConfigState } from '../store';
 
 const noopLog = { info: () => {}, warn: () => {} };
+const TAPTAP_THREAD = '0123456789abcdef0123456789abcdef';
 
 function createHookTransport(
   options: HookTransportOpts,
@@ -81,11 +94,15 @@ function createHookTransport(
 
 function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): SlackHookStore {
   let state: SlackHookConfigState = {
+    feishuGroupSettings: initial.feishuGroupSettings,
     enabled: initial.enabled ?? true,
     telegramEnabled: initial.telegramEnabled ?? false,
     xEnabled: initial.xEnabled ?? false,
     feishuEnabled: initial.feishuEnabled ?? false,
     discordEnabled: initial.discordEnabled ?? false,
+    wecomEnabled: initial.wecomEnabled ?? false,
+    dingtalkEnabled: initial.dingtalkEnabled ?? false,
+    taptapEnabled: initial.taptapEnabled ?? false,
     urlOverride: initial.url,
     workspaces: initial.workspaces ?? {},
     bindingsCache: initial.bindingsCache ?? [],
@@ -98,6 +115,12 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
     feishuDefaultWorkspace: initial.feishuDefaultWorkspace ?? null,
     discordBindingCache: initial.discordBindingCache ?? null,
     discordDefaultWorkspace: initial.discordDefaultWorkspace ?? null,
+    wecomBindingCache: initial.wecomBindingCache ?? null,
+    wecomDefaultWorkspace: initial.wecomDefaultWorkspace ?? null,
+    dingtalkBindingCache: initial.dingtalkBindingCache ?? null,
+    dingtalkDefaultWorkspace: initial.dingtalkDefaultWorkspace ?? null,
+    taptapBindingCache: initial.taptapBindingCache ?? null,
+    taptapDefaultWorkspace: initial.taptapDefaultWorkspace ?? null,
   };
   return {
     get: () => ({
@@ -108,6 +131,9 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
       xBindingCache: state.xBindingCache ? { ...state.xBindingCache } : null,
       feishuBindingCache: state.feishuBindingCache ? { ...state.feishuBindingCache } : null,
       discordBindingCache: state.discordBindingCache ? { ...state.discordBindingCache } : null,
+      wecomBindingCache: state.wecomBindingCache ? { ...state.wecomBindingCache } : null,
+      dingtalkBindingCache: state.dingtalkBindingCache ? { ...state.dingtalkBindingCache } : null,
+      taptapBindingCache: state.taptapBindingCache ? { ...state.taptapBindingCache } : null,
     }),
     effectiveUrl: () => state.urlOverride ?? 'wss://unused.example',
     setEnabled(enabled) {
@@ -124,12 +150,19 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
               ? { ...state, feishuEnabled: enabled }
               : provider === 'discord'
                 ? { ...state, discordEnabled: enabled }
-                : { ...state, telegramEnabled: enabled };
+                : provider === 'wecom'
+                  ? { ...state, wecomEnabled: enabled }
+                  : provider === 'dingtalk'
+                    ? { ...state, dingtalkEnabled: enabled }
+                    : provider === 'taptap'
+                      ? { ...state, taptapEnabled: enabled }
+                      : { ...state, telegramEnabled: enabled };
       return state;
     },
     anyProviderEnabled() {
       return (
-        state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled
+        state.enabled || state.telegramEnabled || state.xEnabled || state.feishuEnabled || state.discordEnabled ||
+        state.wecomEnabled || state.dingtalkEnabled || state.taptapEnabled
       );
     },
     setWorkspaces(workspaces) {
@@ -164,7 +197,13 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
             ? { ...state, feishuBindingCache: entry ? { ...entry } : null }
             : provider === 'discord'
               ? { ...state, discordBindingCache: entry ? { ...entry } : null }
-              : { ...state, telegramBindingCache: entry ? { ...entry } : null };
+              : provider === 'wecom'
+                ? { ...state, wecomBindingCache: entry ? { ...entry } : null }
+                : provider === 'dingtalk'
+                  ? { ...state, dingtalkBindingCache: entry ? { ...entry } : null }
+                  : provider === 'taptap'
+                    ? { ...state, taptapBindingCache: entry ? { ...entry } : null }
+                    : { ...state, telegramBindingCache: entry ? { ...entry } : null };
       return state;
     },
     setXCompanionBotId(botId) {
@@ -177,7 +216,10 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
         : { ...state, companionBotIds: { ...state.companionBotIds, [provider]: botId } };
       return state;
     },
-    setProviderDefaultWorkspace(provider: 'telegram' | 'x' | 'feishu' | 'discord', alias: string | null) {
+    setProviderDefaultWorkspace(
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
+      alias: string | null,
+    ) {
       state =
         provider === 'x'
           ? { ...state, xDefaultWorkspace: alias }
@@ -185,7 +227,13 @@ function memoryStore(initial: Partial<SlackHookConfigState> & { url: string }): 
             ? { ...state, feishuDefaultWorkspace: alias }
             : provider === 'discord'
               ? { ...state, discordDefaultWorkspace: alias }
-              : { ...state, telegramDefaultWorkspace: alias };
+              : provider === 'wecom'
+                ? { ...state, wecomDefaultWorkspace: alias }
+                : provider === 'dingtalk'
+                  ? { ...state, dingtalkDefaultWorkspace: alias }
+                  : provider === 'taptap'
+                    ? { ...state, taptapDefaultWorkspace: alias }
+                    : { ...state, telegramDefaultWorkspace: alias };
       return state;
     },
   };
@@ -198,6 +246,7 @@ function makeManager(
   return createHookControlManager({
     store,
     createTransport: createHookTransport,
+    resolveTelegramDispatcher: async () => undefined,
     getTelegramUrl: () => store.effectiveUrl(),
     getXUrl: () => '',
     getFeishuUrl: () => '',
@@ -835,6 +884,85 @@ describe('provider dispatch boundary', () => {
     ).toBeNull();
   });
 
+  it('routes official WeCom dispatches only when source and lane key agree', () => {
+    for (const externalKey of [
+      'wecom:dm:aib-bot-1:member-1:g0',
+      'wecom:grp:aib-bot-1:wrchat-1:member-1:g1',
+    ]) {
+      expect(providerForTaskDispatch({ externalKey, source: { im: 'wecom' } })).toBe('wecom');
+      expect(providerForTaskDispatch({ externalKey })).toBeNull();
+      expect(providerForTaskDispatch({ externalKey, source: { im: 'feishu' } })).toBeNull();
+    }
+    expect(
+      providerForTaskDispatch({ externalKey: 'feishu:dm:cli_a000000000000001:ou_user:g0', source: { im: 'wecom' } }),
+    ).toBeNull();
+    expect(wecomLaneIdentityOf('wecom:dm:aib-bot-1:member-1:g0')).toEqual({ botId: 'aib-bot-1', userId: 'member-1' });
+    expect(wecomLaneIdentityOf('wecom:grp:aib-bot-1:wrchat-1:member-1:g3')).toEqual({ botId: 'aib-bot-1', userId: 'member-1' });
+    for (const malformed of [
+      'wecom:dm:aib-bot-1:member-1',
+      'wecom:dm:aib-bot-1::g0',
+      'wecom:grp:aib-bot-1:member-1:g0',
+      'wecom:ch:aib-bot-1:wrchat-1:member-1:g0',
+      'discord:dm:100000000000000001:200000000000000002:g0',
+    ]) {
+      expect(wecomLaneIdentityOf(malformed)).toBeNull();
+    }
+  });
+
+  it('routes official DingTalk dispatches only when source and lane key agree, for robot and official-app scopes', () => {
+    for (const externalKey of [
+      'dingtalk:dm:dingrobot1:staff-1:g0',
+      'dingtalk:grp:dingrobot1:cidAbC+/x==:staff-1:g1',
+      'dingtalk:dm:official:corp-1:staff-1:g2',
+      'dingtalk:grp:official:corp-1:cidAbC+/x==:staff-1:g3',
+    ]) {
+      expect(providerForTaskDispatch({ externalKey, source: { im: 'dingtalk' } })).toBe('dingtalk');
+      expect(providerForTaskDispatch({ externalKey })).toBeNull();
+      expect(providerForTaskDispatch({ externalKey, source: { im: 'wecom' } })).toBeNull();
+    }
+    expect(providerForTaskDispatch({ externalKey: 'wecom:dm:aib-bot-1:member-1:g0', source: { im: 'dingtalk' } })).toBeNull();
+    expect(dingtalkLaneIdentityOf('dingtalk:dm:dingrobot1:staff-1:g0')).toEqual({ scopeId: 'dingrobot1', staffId: 'staff-1' });
+    expect(dingtalkLaneIdentityOf('dingtalk:grp:dingrobot1:cidAbC+/x==:staff-1:g4'))
+      .toEqual({ scopeId: 'dingrobot1', staffId: 'staff-1' });
+    expect(dingtalkLaneIdentityOf('dingtalk:dm:official:corp-1:staff-1:g0'))
+      .toEqual({ scopeId: 'official:corp-1', staffId: 'staff-1' });
+    expect(dingtalkLaneIdentityOf('dingtalk:grp:official:corp-1:cid1:staff-1:g0'))
+      .toEqual({ scopeId: 'official:corp-1', staffId: 'staff-1' });
+    for (const malformed of [
+      'dingtalk:dm:dingrobot1:staff-1',
+      'dingtalk:dm:dingrobot1::g0',
+      'dingtalk:grp:dingrobot1:staff-1:g0',
+      'dingtalk:dm:official::staff-1:g0',
+      'dingtalk:dm:official:corp-1:g0',
+      'dingtalk:grp:official:corp-1:staff-1:g0',
+      'dingtalk:ch:dingrobot1:cid1:staff-1:g0',
+      'wecom:dm:aib-bot-1:member-1:g0',
+    ]) {
+      expect(dingtalkLaneIdentityOf(malformed), malformed).toBeNull();
+    }
+  });
+
+  it('routes official TapTap dispatches only when source and lane key agree, and reads the bot and player from the key', () => {
+    const lane = `taptap:thr:9001:10001:${TAPTAP_THREAD}:g0`;
+    expect(providerForTaskDispatch({ externalKey: lane, source: { im: 'taptap' } })).toBe('taptap');
+    expect(providerForTaskDispatch({ externalKey: lane })).toBeNull();
+    expect(providerForTaskDispatch({ externalKey: lane, source: { im: 'dingtalk' } })).toBeNull();
+    expect(providerForTaskDispatch({ externalKey: 'dingtalk:dm:dingrobot1:staff-1:g0', source: { im: 'taptap' } })).toBeNull();
+    expect(taptapLaneIdentityOf(lane)).toEqual({ botId: '9001', userId: '10001' });
+    for (const malformed of [
+      `taptap:thr:9001:10001:${TAPTAP_THREAD}`,
+      `taptap:thr:9001::${TAPTAP_THREAD}:g0`,
+      `taptap:thr:9001:${TAPTAP_THREAD}:g0`,
+      `taptap:thr:9001:user-1:${TAPTAP_THREAD}:g0`,
+      `taptap:thr:9001:10001:${TAPTAP_THREAD.slice(1)}:g0`,
+      `taptap:thr:9001:10001:${TAPTAP_THREAD}:10002:g0`,
+      `taptap:dm:9001:10001:${TAPTAP_THREAD}:g0`,
+      `dingtalk:thr:9001:10001:${TAPTAP_THREAD}:g0`,
+    ]) {
+      expect(taptapLaneIdentityOf(malformed), malformed).toBeNull();
+    }
+  });
+
   it('routes only known provider lane keys for session archive', () => {
     expect(providerForExternalKey('slack:dm:T1:U1:g2')).toBe('slack');
     expect(providerForExternalKey('dm:U1:g2')).toBe('slack');
@@ -845,6 +973,9 @@ describe('provider dispatch boundary', () => {
     expect(providerForExternalKey('x:conv:999:conv-1:111:g1')).toBe('x');
     expect(providerForExternalKey('feishu:dm:cli_a000000000000001:ou_user:g1')).toBe('feishu');
     expect(providerForExternalKey('discord:dm:100000000000000001:200000000000000002:g1')).toBe('discord');
+    expect(providerForExternalKey('wecom:dm:aib-bot-1:member-1:g1')).toBe('wecom');
+    expect(providerForExternalKey('dingtalk:dm:dingrobot1:staff-1:g1')).toBe('dingtalk');
+    expect(providerForExternalKey(`taptap:thr:9001:10001:${TAPTAP_THREAD}:g1`)).toBe('taptap');
     expect(providerForExternalKey('matrix:channel-1')).toBeNull();
     expect(providerForExternalKey('arbitrary')).toBeNull();
   });
@@ -1723,6 +1854,54 @@ const TELEGRAM_CONFIRMED: ProviderBindStatusPayload = {
 };
 
 describe('Telegram provider capability, binding and prefs', () => {
+  it('releases the pending Telegram chunk on cancellation and isolates late replies from retries', async () => {
+    const dispatcher = stubDispatcher();
+    const transports: HookTransportOpts[] = [];
+    const sendBinary = vi.fn((_frame: Buffer) => true);
+    const manager = makeManager(memoryStore({ url: 'wss://hook.test', enabled: false, telegramEnabled: true }), {
+      dispatcher,
+      createTransport: opts => {
+        transports.push(opts);
+        return { send: () => true, sendBinary, dispose: vi.fn() };
+      },
+    });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    const transport = transports[0]!;
+    expect(transport.buildHello().features).toEqual(expect.arrayContaining([
+      'telegram-local-download-2000000000-v1', 'telegram-task-file-chunks-v1',
+    ]));
+    transport.onWelcome?.({ serverName: 'telegram', features: [...TELEGRAM_FEATURES, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_LOCAL_UPLOAD] });
+    transport.onStatus('connected', null);
+    const upload = vi.mocked(dispatcher.onConnected).mock.lastCall![3]!;
+    const cancel = new AbortController();
+    expect(upload.download).toBeUndefined();
+    const send = (signal: AbortSignal) => upload(Buffer.from('x'), undefined, undefined, signal);
+    const reply = (index: number) => {
+      const replyTo = sendBinary.mock.calls[index]![0].toString('utf8', 4, 40);
+      transport.onMessage(makeToolResponse({ replyTo, ok: true, result: {} }), () => true);
+    };
+    vi.useFakeTimers();
+    try {
+      const first = send(cancel.signal).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(1);
+      cancel.abort();
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+      const retry = send(new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      reply(0);
+      expect(vi.getTimerCount()).toBe(1);
+      reply(1);
+      await expect(retry).resolves.toEqual(expect.any(String));
+      expect(vi.getTimerCount()).toBe(0);
+      expect(sendBinary).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('冷启动与账号重激活都从缓存恢复 Telegram actions', async () => {
     const store = memoryStore({
       url: 'wss://unused.example',
@@ -1996,6 +2175,23 @@ describe('Telegram provider capability, binding and prefs', () => {
         lastError: 'Telegram service endpoint is not configured',
       },
     });
+  });
+
+  it('未配置 Slack 端点时明确报错且不建连接，退出账号后不留旧错误', async () => {
+    const manager = makeManager(memoryStore({ url: '', enabled: true }), {
+      createTransport: () => {
+        throw new Error('transport must not be created without a Slack endpoint');
+      },
+    });
+    cleanups.push(() => manager.dispose());
+
+    manager.sync();
+    expect(manager.snapshot()).toMatchObject({
+      enabled: true, status: 'error', lastError: 'Slack service endpoint is not configured',
+    });
+
+    await manager.deactivateAccount();
+    expect(manager.snapshot()).toMatchObject({ enabled: true, lastError: null });
   });
 
   it('provider lane 的 hello 各带自己那份默认工作目录, 互不串', async () => {
@@ -3489,8 +3685,11 @@ describe('官方飞书 / Lark provider lane', () => {
     expect(opts.url).toBe('ws://127.0.0.1:8794');
     expect(opts.buildHello().features).toEqual([
       ...FEISHU_FEATURES,
+      'attachment-upload-v1',
       HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
       HOOK_FEATURE_FEISHU_MULTI_APP,
+      HOOK_FEATURE_FEISHU_GROUP_SETTINGS,
+      HOOK_FEATURE_FEISHU_GROUP_VALIDATION,
       HOOK_FEATURE_MESSAGE_OPS,
       'feishu-progress-ops-v1',
       'feishu-final-ops-v1',
@@ -3950,6 +4149,20 @@ function discordLaneHarness(
 }
 
 describe('官方 Discord provider lane', () => {
+  it('网络断开与主动停用分开通知 dispatcher', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = discordLaneHarness({ dispatcher }, { enabled: true, discordEnabled: true });
+    manager.sync();
+    expect(transports).toHaveLength(2);
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    for (const opts of transports) opts.onStatus('connecting', null);
+    expect(vi.mocked(dispatcher.onDisconnected).mock.calls.map(([, retired]) => retired)).toEqual([undefined, undefined]);
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    manager.setProviderEnabled('slack', false);
+    manager.setProviderEnabled('discord', false);
+    expect(vi.mocked(dispatcher.onDisconnected).mock.calls.map(([, retired]) => retired)).toEqual([true, true]);
+  });
+
   it.each(['connecting', 'error', 'standby'] as const)('失租后的 %s 只清理连接，不推进绑定', (status) => {
     let admitted = true;
     const dispatcher = stubDispatcher();
@@ -4011,7 +4224,7 @@ describe('官方 Discord provider lane', () => {
     }
   });
 
-  it('hello 只声明三项基础能力; 服务端未宣告 provider:discord 时显示不可用并拒收派发', () => {
+  it('hello 声明 Discord 基础能力、分块上传和主动外发; 服务端未宣告 provider:discord 时显示不可用并拒收派发', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = discordLaneHarness({ dispatcher }, { discordEnabled: true });
     manager.sync();
@@ -4020,6 +4233,8 @@ describe('官方 Discord provider lane', () => {
     expect(opts.url).toBe('wss://telegram-hook.example.test/discord');
     expect(opts.buildHello().features).toEqual([
       ...DISCORD_FEATURES,
+      'attachment-upload-v1',
+      'discord-upload-25m-v1',
       HOOK_FEATURE_IM_OUTBOUND,
       HOOK_FEATURE_IM_OUTBOUND_V2,
     ]);
@@ -4178,6 +4393,901 @@ describe('官方 Discord provider lane', () => {
     opts.onMessage(makeProviderBindState(DISCORD_CONFIRMED), () => true);
     opts.onMessage(dispatch, () => true);
     expect(dispatcher.handleDispatch).toHaveBeenCalledTimes(1);
+  });
+});
+
+const WECOM_FEATURES = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_WECOM];
+const WECOM_BOT_ID = 'aib-bot-1';
+const WECOM_USER_ID = 'member-1';
+
+const WECOM_PENDING: ProviderBindStatusPayload = {
+  provider: 'wecom',
+  replyTo: null,
+  state: 'pending',
+  attemptId: 'attempt-wecom-1',
+  bindingId: null,
+  principalId: null,
+  principalName: null,
+  scopeId: WECOM_BOT_ID,
+  scopeName: 'Org Bot',
+  connectUrl: null,
+  bindCode: 'K7Q4-M2XD',
+  expiresAt: Date.now() + 60_000,
+  reason: null,
+  remediationUrl: null,
+  actions: ['copy_bind_code', 'cancel'],
+};
+
+const WECOM_CONFIRMED: ProviderBindStatusPayload = {
+  ...WECOM_PENDING,
+  state: 'confirmed',
+  attemptId: null,
+  bindingId: 'binding-wecom-1',
+  principalId: WECOM_USER_ID,
+  principalName: null,
+  bindCode: null,
+  expiresAt: null,
+  actions: ['revoke'],
+};
+
+function wecomLaneHarness(
+  overrides: Partial<HookControlManagerDeps> = {},
+  storeInit: Partial<SlackHookConfigState> = {},
+) {
+  const transports: HookTransportOpts[] = [];
+  const sent: HookMessage[] = [];
+  const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false, ...storeInit });
+  const manager = makeManager(store, {
+    getWecomUrl: () => 'wss://feishu-hook.example.test/wecom',
+    createTransport: (opts) => {
+      transports.push(opts);
+      return {
+        send: (message) => {
+          sent.push(message);
+          return true;
+        },
+        dispose: vi.fn(),
+      };
+    },
+    ...overrides,
+  });
+  cleanups.push(() => manager.dispose());
+  return { manager, transports, sent, store };
+}
+
+describe('官方企业微信(组织) provider lane', () => {
+  it('清单地址为空时不建连接, 未开启的用户看不到入口所需的状态', () => {
+    const createTransport = vi.fn();
+    const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false });
+    const manager = makeManager(store, { createTransport });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    expect(manager.snapshot().wecom).toMatchObject({
+      enabled: false, url: '', status: 'disabled', available: false, capabilityPending: false, binding: null,
+    });
+    manager.setProviderEnabled('wecom', true);
+    expect(manager.snapshot().wecom).toMatchObject({
+      enabled: true, url: '', status: 'error', lastError: 'WeCom service endpoint is not configured',
+    });
+    expect(createTransport).not.toHaveBeenCalled();
+  });
+
+  it('hello 声明基础能力和附件分块, 不声明主动外发; 服务端未宣告 provider:wecom 时拒收派发', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = wecomLaneHarness({ dispatcher }, { wecomEnabled: true });
+    manager.sync();
+    const opts = transports[0];
+    if (opts === undefined) throw new Error('WeCom transport was not created');
+    expect(opts.url).toBe('wss://feishu-hook.example.test/wecom');
+    expect(opts.buildHello().features).toEqual([...WECOM_FEATURES, 'attachment-upload-v1']);
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS] });
+    opts.onStatus('connected', null);
+    expect(manager.snapshot().wecom).toMatchObject({ enabled: true, status: 'connected', available: false });
+    const replies: HookMessage[] = [];
+    opts.onMessage(makeTaskDispatch({
+      requestId: 'wecom-task-1',
+      externalKey: `wecom:dm:${WECOM_BOT_ID}:${WECOM_USER_ID}:g0`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'wecom' },
+    }), (message) => {
+      replies.push(message);
+      return true;
+    });
+    expect(replies).toEqual([
+      expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected', reason: 'invalid' }) }),
+    ]);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+  });
+
+  it('开关即关联: 只有关联码的 pending 进入快照, 链接类动作一律剔除', () => {
+    const { manager, transports, sent } = wecomLaneHarness();
+    manager.setProviderEnabled('wecom', true);
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: WECOM_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(
+      makeProviderBindState({ ...WECOM_PENDING, state: 'none', attemptId: null, bindCode: null, expiresAt: null, actions: [] }),
+      () => true,
+    );
+    const start = sent.find((message) => message.type === 'provider.bind.start');
+    if (start?.type !== 'provider.bind.start') throw new Error('bind start was not sent');
+    expect(start.payload.provider).toBe('wecom');
+    opts.onMessage(makeProviderBindUpdate({
+      ...WECOM_PENDING,
+      replyTo: start.payload.requestId,
+      actions: ['copy_bind_code', 'open_connect_url', 'cancel'],
+    }), () => true);
+    expect(manager.snapshot().wecom.binding).toMatchObject({
+      provider: 'wecom', state: 'pending', bindCode: 'K7Q4-M2XD', connectUrl: null, actions: ['copy_bind_code', 'cancel'],
+    });
+    expect(manager.providerActionUrl('wecom', 'connect')).toBeNull();
+  });
+
+  it('个人身份或组织未配置机器人: failed 原样保留 wecom_bot_not_configured 供设置页解释', () => {
+    const { manager, transports, sent } = wecomLaneHarness();
+    manager.setProviderEnabled('wecom', true);
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: WECOM_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(
+      makeProviderBindState({ ...WECOM_PENDING, state: 'none', attemptId: null, scopeId: null, scopeName: null, bindCode: null, expiresAt: null, actions: [] }),
+      () => true,
+    );
+    const start = sent.find((message) => message.type === 'provider.bind.start');
+    if (start?.type !== 'provider.bind.start') throw new Error('bind start was not sent');
+    opts.onMessage(makeProviderBindUpdate({
+      ...WECOM_PENDING,
+      replyTo: start.payload.requestId,
+      state: 'failed',
+      scopeId: null,
+      scopeName: null,
+      bindCode: null,
+      expiresAt: null,
+      reason: 'wecom_bot_not_configured',
+      actions: ['retry'],
+    }), () => true);
+    expect(manager.snapshot().wecom.binding).toMatchObject({
+      state: 'failed', reason: 'wecom_bot_not_configured', bindCode: null,
+    });
+  });
+
+  it('已关联: 缓存不要求显示名, 只接本机绑定的机器人与成员的派发', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports, store } = wecomLaneHarness({ dispatcher }, { wecomEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: WECOM_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({
+      ...WECOM_CONFIRMED,
+      scopeName: null,
+      remediationUrl: 'https://evil.example/',
+      actions: ['revoke', 'open_provider'],
+    }), () => true);
+    expect(manager.snapshot().wecom.binding).toMatchObject({
+      state: 'confirmed', remediationUrl: null, actions: ['revoke'],
+    });
+    expect(store.get().wecomBindingCache).toEqual({
+      bindingId: 'binding-wecom-1',
+      principalId: WECOM_USER_ID,
+      principalName: null,
+      scopeId: WECOM_BOT_ID,
+      scopeName: null,
+    });
+    expect(store.get().discordBindingCache).toBeNull();
+
+    const replies: HookMessage[] = [];
+    const reply = (message: HookMessage) => {
+      replies.push(message);
+      return true;
+    };
+    for (const externalKey of [
+      `wecom:dm:${WECOM_BOT_ID}:member-2:g0`,
+      `wecom:grp:aib-bot-9:wrchat-1:${WECOM_USER_ID}:g0`,
+      `wecom:dm:${WECOM_BOT_ID}:${WECOM_USER_ID}`,
+    ]) {
+      opts.onMessage(makeTaskDispatch({ requestId: `reject-${externalKey}`, externalKey, workspace: 'chat', prompt: 'x', source: { im: 'wecom' } }), reply);
+    }
+    opts.onMessage(makeTaskDispatch({
+      requestId: 'reject-source',
+      externalKey: `wecom:dm:${WECOM_BOT_ID}:${WECOM_USER_ID}:g0`,
+      workspace: 'chat',
+      prompt: 'x',
+      source: { im: 'discord' },
+    }), reply);
+    expect(replies).toHaveLength(4);
+    expect(replies.every((message) => message.type === 'task.ack' && message.payload.result === 'rejected')).toBe(true);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+
+    const accepted = makeTaskDispatch({
+      requestId: 'wecom-group-task',
+      externalKey: `wecom:grp:${WECOM_BOT_ID}:wrchat-1:${WECOM_USER_ID}:g2`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'wecom', channelName: 'Eng' },
+    });
+    opts.onMessage(accepted, reply);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:wecom$/), accepted.payload, expect.any(Function), undefined, undefined);
+  });
+
+  it('Host 显式关联: 连接断开时关联码作废, 不自动重发', () => {
+    const { manager, transports, sent } = wecomLaneHarness({ explicitWecomBinding: true }, { wecomEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: WECOM_FEATURES });
+    opts.onStatus('connected', null);
+    expect(sent.some((message) => message.type === 'provider.bind.start')).toBe(false);
+    opts.onMessage(makeProviderBindState(WECOM_PENDING), () => true);
+    expect(manager.snapshot().wecom.binding?.state).toBe('pending');
+    opts.onStatus('connecting', 'socket closed');
+    expect(manager.snapshot().wecom.binding).toMatchObject({
+      state: 'failed', reason: 'connection-changed', bindCode: null, actions: ['retry'],
+    });
+  });
+});
+
+const DINGTALK_FEATURES = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DINGTALK];
+const DINGTALK_ROBOT_CODE = 'dingrobot1';
+const DINGTALK_STAFF_ID = 'staff-1';
+
+const DINGTALK_PENDING: ProviderBindStatusPayload = {
+  provider: 'dingtalk',
+  replyTo: null,
+  state: 'pending',
+  attemptId: 'attempt-dingtalk-1',
+  bindingId: null,
+  principalId: null,
+  principalName: null,
+  scopeId: DINGTALK_ROBOT_CODE,
+  scopeName: 'Org Robot',
+  connectUrl: null,
+  bindCode: 'H3KD7QXA',
+  expiresAt: Date.now() + 60_000,
+  reason: null,
+  remediationUrl: null,
+  actions: ['copy_bind_code', 'cancel'],
+};
+
+const DINGTALK_CONFIRMED: ProviderBindStatusPayload = {
+  ...DINGTALK_PENDING,
+  state: 'confirmed',
+  attemptId: null,
+  bindingId: 'binding-dingtalk-1',
+  principalId: DINGTALK_STAFF_ID,
+  principalName: null,
+  bindCode: null,
+  expiresAt: null,
+  actions: ['revoke'],
+};
+
+function dingtalkLaneHarness(
+  overrides: Partial<HookControlManagerDeps> = {},
+  storeInit: Partial<SlackHookConfigState> = {},
+) {
+  const transports: HookTransportOpts[] = [];
+  const sent: HookMessage[] = [];
+  const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false, ...storeInit });
+  const manager = makeManager(store, {
+    getWecomUrl: () => 'wss://feishu-hook.example.test/wecom',
+    getDingtalkUrl: () => 'wss://feishu-hook.example.test/dingtalk',
+    createTransport: (opts) => {
+      transports.push(opts);
+      return {
+        send: (message) => {
+          sent.push(message);
+          return true;
+        },
+        dispose: vi.fn(),
+      };
+    },
+    ...overrides,
+  });
+  cleanups.push(() => manager.dispose());
+  return { manager, transports, sent, store };
+}
+
+describe('官方钉钉(组织) provider lane', () => {
+  it('清单地址为空时不建连接, 默认不开启也不显示入口', () => {
+    const createTransport = vi.fn();
+    const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false });
+    const manager = makeManager(store, { createTransport });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    expect(manager.snapshot().dingtalk).toMatchObject({
+      enabled: false, url: '', status: 'disabled', available: false, capabilityPending: false, binding: null,
+    });
+    manager.setProviderEnabled('dingtalk', true);
+    expect(manager.snapshot().dingtalk).toMatchObject({
+      enabled: true, url: '', status: 'error', lastError: 'DingTalk service endpoint is not configured',
+    });
+    expect(createTransport).not.toHaveBeenCalled();
+  });
+
+  it('hello 声明基础能力和附件分块, 与企微车道各用各的连接; 服务端未宣告 provider:dingtalk 时拒收派发', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = dingtalkLaneHarness({ dispatcher }, { dingtalkEnabled: true });
+    manager.sync();
+    expect(transports).toHaveLength(1);
+    const opts = transports[0]!;
+    expect(opts.url).toBe('wss://feishu-hook.example.test/dingtalk');
+    expect(opts.buildHello().features).toEqual([...DINGTALK_FEATURES, 'attachment-upload-v1']);
+    expect(manager.snapshot().wecom).toMatchObject({ enabled: false, status: 'disabled' });
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS] });
+    opts.onStatus('connected', null);
+    expect(manager.snapshot().dingtalk).toMatchObject({ enabled: true, status: 'connected', available: false });
+    const replies: HookMessage[] = [];
+    opts.onMessage(makeTaskDispatch({
+      requestId: 'dingtalk-task-1',
+      externalKey: `dingtalk:dm:${DINGTALK_ROBOT_CODE}:${DINGTALK_STAFF_ID}:g0`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'dingtalk' },
+    }), (message) => {
+      replies.push(message);
+      return true;
+    });
+    expect(replies).toEqual([
+      expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected', reason: 'invalid' }) }),
+    ]);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+  });
+
+  it('开关即关联: 只认关联码, 链接类动作一律剔除', () => {
+    const { manager, transports, sent } = dingtalkLaneHarness();
+    manager.setProviderEnabled('dingtalk', true);
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: DINGTALK_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(
+      makeProviderBindState({ ...DINGTALK_PENDING, state: 'none', attemptId: null, bindCode: null, expiresAt: null, actions: [] }),
+      () => true,
+    );
+    const start = sent.find((message) => message.type === 'provider.bind.start');
+    if (start?.type !== 'provider.bind.start') throw new Error('bind start was not sent');
+    expect(start.payload.provider).toBe('dingtalk');
+    opts.onMessage(makeProviderBindUpdate({
+      ...DINGTALK_PENDING,
+      replyTo: start.payload.requestId,
+      connectUrl: 'https://evil.example/connect',
+      actions: ['copy_bind_code', 'open_connect_url', 'add_to_group', 'cancel'],
+    }), () => true);
+    expect(manager.snapshot().dingtalk.binding).toMatchObject({
+      provider: 'dingtalk', state: 'pending', bindCode: 'H3KD7QXA', connectUrl: null, actions: ['copy_bind_code', 'cancel'],
+    });
+    expect(manager.providerActionUrl('dingtalk', 'connect')).toBeNull();
+  });
+
+  it('组织未配置机器人: failed 原样保留 dingtalk_bot_not_configured 供设置页解释', () => {
+    const { manager, transports, sent } = dingtalkLaneHarness();
+    manager.setProviderEnabled('dingtalk', true);
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: DINGTALK_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(
+      makeProviderBindState({ ...DINGTALK_PENDING, state: 'none', attemptId: null, scopeId: null, scopeName: null, bindCode: null, expiresAt: null, actions: [] }),
+      () => true,
+    );
+    const start = sent.find((message) => message.type === 'provider.bind.start');
+    if (start?.type !== 'provider.bind.start') throw new Error('bind start was not sent');
+    opts.onMessage(makeProviderBindUpdate({
+      ...DINGTALK_PENDING,
+      replyTo: start.payload.requestId,
+      state: 'failed',
+      scopeId: null,
+      scopeName: null,
+      bindCode: null,
+      expiresAt: null,
+      reason: 'dingtalk_bot_not_configured',
+      actions: ['retry'],
+    }), () => true);
+    expect(manager.snapshot().dingtalk.binding).toMatchObject({
+      state: 'failed', reason: 'dingtalk_bot_not_configured', bindCode: null,
+    });
+  });
+
+  it('已关联组织机器人: 缓存不要求显示名, 只接本机绑定的机器人与成员的派发', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports, store } = dingtalkLaneHarness({ dispatcher }, { dingtalkEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: DINGTALK_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({
+      ...DINGTALK_CONFIRMED,
+      scopeName: null,
+      remediationUrl: 'https://evil.example/',
+      actions: ['revoke', 'open_provider'],
+    }), () => true);
+    expect(manager.snapshot().dingtalk.binding).toMatchObject({
+      state: 'confirmed', remediationUrl: null, actions: ['revoke'],
+    });
+    expect(store.get().dingtalkBindingCache).toEqual({
+      bindingId: 'binding-dingtalk-1',
+      principalId: DINGTALK_STAFF_ID,
+      principalName: null,
+      scopeId: DINGTALK_ROBOT_CODE,
+      scopeName: null,
+    });
+    expect(store.get().wecomBindingCache).toBeNull();
+
+    const replies: HookMessage[] = [];
+    const reply = (message: HookMessage) => {
+      replies.push(message);
+      return true;
+    };
+    for (const externalKey of [
+      `dingtalk:dm:${DINGTALK_ROBOT_CODE}:staff-2:g0`,
+      `dingtalk:grp:dingrobot9:cid1:${DINGTALK_STAFF_ID}:g0`,
+      `dingtalk:dm:official:${DINGTALK_ROBOT_CODE}:${DINGTALK_STAFF_ID}:g0`,
+      `dingtalk:dm:${DINGTALK_ROBOT_CODE}:${DINGTALK_STAFF_ID}`,
+    ]) {
+      opts.onMessage(makeTaskDispatch({ requestId: `reject-${externalKey}`, externalKey, workspace: 'chat', prompt: 'x', source: { im: 'dingtalk' } }), reply);
+    }
+    opts.onMessage(makeTaskDispatch({
+      requestId: 'reject-source',
+      externalKey: `dingtalk:dm:${DINGTALK_ROBOT_CODE}:${DINGTALK_STAFF_ID}:g0`,
+      workspace: 'chat',
+      prompt: 'x',
+      source: { im: 'wecom' },
+    }), reply);
+    expect(replies).toHaveLength(5);
+    expect(replies.every((message) => message.type === 'task.ack' && message.payload.result === 'rejected')).toBe(true);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+
+    const accepted = makeTaskDispatch({
+      requestId: 'dingtalk-group-task',
+      externalKey: `dingtalk:grp:${DINGTALK_ROBOT_CODE}:cidAbC+/x==:${DINGTALK_STAFF_ID}:g2`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'dingtalk', channelName: 'Eng' },
+    });
+    opts.onMessage(accepted, reply);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:dingtalk$/), accepted.payload, expect.any(Function), undefined, undefined);
+  });
+
+  it('已关联官方应用: scopeId 带 official: 前缀时按企业 + 成员核对派发', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = dingtalkLaneHarness({ dispatcher }, { dingtalkEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: DINGTALK_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({
+      ...DINGTALK_CONFIRMED,
+      scopeId: 'official:corp-1',
+      scopeName: 'Acme',
+    }), () => true);
+    const replies: HookMessage[] = [];
+    opts.onMessage(makeTaskDispatch({
+      requestId: 'reject-other-corp',
+      externalKey: `dingtalk:dm:official:corp-2:${DINGTALK_STAFF_ID}:g0`,
+      workspace: 'chat',
+      prompt: 'x',
+      source: { im: 'dingtalk' },
+    }), (message) => {
+      replies.push(message);
+      return true;
+    });
+    expect(replies).toEqual([
+      expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected' }) }),
+    ]);
+    const accepted = makeTaskDispatch({
+      requestId: 'dingtalk-official-task',
+      externalKey: `dingtalk:dm:official:corp-1:${DINGTALK_STAFF_ID}:g1`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'dingtalk' },
+    });
+    opts.onMessage(accepted, () => true);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:dingtalk$/), accepted.payload, expect.any(Function), undefined, undefined);
+  });
+
+  it('Host 显式关联: 连接断开时关联码作废, 不自动重发', () => {
+    const { manager, transports, sent } = dingtalkLaneHarness({ explicitDingtalkBinding: true }, { dingtalkEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: DINGTALK_FEATURES });
+    opts.onStatus('connected', null);
+    expect(sent.some((message) => message.type === 'provider.bind.start')).toBe(false);
+    opts.onMessage(makeProviderBindState(DINGTALK_PENDING), () => true);
+    expect(manager.snapshot().dingtalk.binding?.state).toBe('pending');
+    opts.onStatus('connecting', 'socket closed');
+    expect(manager.snapshot().dingtalk.binding).toMatchObject({
+      state: 'failed', reason: 'connection-changed', bindCode: null, actions: ['retry'],
+    });
+  });
+});
+
+const TAPTAP_FEATURES = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TAPTAP];
+const TAPTAP_BOT_ID = '9001';
+const TAPTAP_USER_ID = '10001';
+const TAPTAP_ATTEMPT_ID = 'attempt-taptap-1';
+
+const TAPTAP_NONE: ProviderBindStatusPayload = {
+  provider: 'taptap',
+  replyTo: null,
+  state: 'none',
+  attemptId: null,
+  bindingId: null,
+  principalId: null,
+  principalName: null,
+  scopeId: TAPTAP_BOT_ID,
+  scopeName: null,
+  connectUrl: null,
+  bindCode: null,
+  expiresAt: null,
+  reason: null,
+  remediationUrl: null,
+  actions: [],
+};
+
+const TAPTAP_PENDING: ProviderBindStatusPayload = {
+  ...TAPTAP_NONE,
+  state: 'pending',
+  attemptId: TAPTAP_ATTEMPT_ID,
+  bindCode: 'H3KD-7QXA',
+  expiresAt: Date.now() + 600_000,
+  actions: ['copy_bind_code', 'cancel'],
+};
+
+const TAPTAP_AWAITING: ProviderBindStatusPayload = {
+  ...TAPTAP_NONE,
+  state: 'awaiting_confirmation',
+  attemptId: TAPTAP_ATTEMPT_ID,
+  principalId: TAPTAP_USER_ID,
+  principalName: 'Player One',
+  expiresAt: Date.now() + 600_000,
+  actions: ['confirm', 'cancel'],
+};
+
+const TAPTAP_CONFIRMED: ProviderBindStatusPayload = {
+  ...TAPTAP_NONE,
+  state: 'confirmed',
+  bindingId: 'binding-taptap-1',
+  principalId: TAPTAP_USER_ID,
+  principalName: 'Player One',
+  actions: ['revoke'],
+};
+
+function taptapLaneHarness(
+  overrides: Partial<HookControlManagerDeps> = {},
+  storeInit: Partial<SlackHookConfigState> = { taptapEnabled: true },
+) {
+  const transports: HookTransportOpts[] = [];
+  const sent: HookMessage[] = [];
+  const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false, ...storeInit });
+  const manager = makeManager(store, {
+    getTaptapUrl: () => 'wss://feishu-hook.example.test/taptap',
+    createTransport: (opts) => {
+      transports.push(opts);
+      return {
+        send: (message) => {
+          sent.push(message);
+          return true;
+        },
+        dispose: vi.fn(),
+      };
+    },
+    ...overrides,
+  });
+  cleanups.push(() => manager.dispose());
+  const connect = (snapshot: ProviderBindStatusPayload | null = TAPTAP_NONE) => {
+    if (transports.length === 0) manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: TAPTAP_FEATURES });
+    opts.onStatus('connected', null);
+    if (snapshot !== null) opts.onMessage(makeProviderBindState(snapshot), () => true);
+    return opts;
+  };
+  const update = (payload: ProviderBindStatusPayload) =>
+    transports[0]!.onMessage(makeProviderBindUpdate(payload), () => true);
+  const requestIdOf = (type: 'provider.bind.start' | 'provider.bind.confirm' | 'provider.bind.cancel' | 'provider.bind.revoke') => {
+    const message = sent.filter((frame) => frame.type === type).at(-1);
+    if (message === undefined) throw new Error(`${type} was not sent`);
+    return (message.payload as { requestId: string }).requestId;
+  };
+  const awaitConfirmation = () => {
+    connect();
+    expect(manager.providerBindStart('taptap')).toBe(true);
+    update({ ...TAPTAP_PENDING, replyTo: requestIdOf('provider.bind.start') });
+    update(TAPTAP_AWAITING);
+  };
+  return { manager, transports, sent, store, connect, update, requestIdOf, awaitConfirmation };
+}
+
+describe('官方 TapTap provider lane', () => {
+  it('清单地址为空时不建连接, 打开开关只提示服务地址缺失', () => {
+    const createTransport = vi.fn();
+    const store = memoryStore({ url: 'wss://slack-hook.example.test', enabled: false });
+    const manager = makeManager(store, { createTransport });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    expect(manager.snapshot().taptap).toMatchObject({
+      enabled: false, url: '', status: 'disabled', available: false, capabilityPending: false, binding: null,
+    });
+    manager.setProviderEnabled('taptap', true);
+    expect(manager.snapshot().taptap).toMatchObject({
+      enabled: true, url: '', status: 'error', lastError: 'TapTap service endpoint is not configured',
+    });
+    expect(createTransport).not.toHaveBeenCalled();
+  });
+
+  it('hello 只声明关联、偏好和 TapTap 能力; 服务端未宣告 provider:taptap 时拒收派发', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports } = taptapLaneHarness({ dispatcher });
+    manager.sync();
+    expect(transports).toHaveLength(1);
+    const opts = transports[0]!;
+    expect(opts.url).toBe('wss://feishu-hook.example.test/taptap');
+    expect(opts.buildHello().features).toEqual(TAPTAP_FEATURES);
+    opts.onWelcome?.({ serverName: 'feishu-hook', features: [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS] });
+    opts.onStatus('connected', null);
+    expect(manager.snapshot().taptap).toMatchObject({ enabled: true, status: 'connected', available: false });
+    const replies: HookMessage[] = [];
+    opts.onMessage(makeTaskDispatch({
+      requestId: 'taptap-task-1',
+      externalKey: `taptap:thr:${TAPTAP_BOT_ID}:${TAPTAP_USER_ID}:${TAPTAP_THREAD}:g0`,
+      workspace: 'chat',
+      prompt: 'hello',
+      source: { im: 'taptap' },
+    }), (message) => {
+      replies.push(message);
+      return true;
+    });
+    expect(replies).toEqual([
+      expect.objectContaining({ type: 'task.ack', payload: expect.objectContaining({ result: 'rejected', reason: 'invalid' }) }),
+    ]);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+  });
+
+  it('打开开关不自动关联; 点击关联后只显示关联码, 不接受任何链接', () => {
+    const { manager, sent, connect, update, requestIdOf } = taptapLaneHarness({}, {});
+    manager.setProviderEnabled('taptap', true);
+    connect();
+    expect(sent.some((message) => message.type === 'provider.bind.start')).toBe(false);
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'none' });
+
+    expect(manager.providerBindStart('taptap')).toBe(true);
+    update({
+      ...TAPTAP_PENDING,
+      replyTo: requestIdOf('provider.bind.start'),
+      connectUrl: 'https://evil.example/connect',
+      remediationUrl: 'https://evil.example/help',
+      actions: ['copy_bind_code', 'open_connect_url', 'open_provider', 'cancel'],
+    });
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      provider: 'taptap', state: 'pending', bindCode: 'H3KD-7QXA', connectUrl: null, remediationUrl: null,
+      actions: ['copy_bind_code', 'cancel'],
+    });
+    expect(manager.providerActionUrl('taptap', 'connect')).toBeNull();
+  });
+
+  it('服务端没有给出关联码: 按关联失败处理并允许重试', () => {
+    const { manager, connect, update, requestIdOf } = taptapLaneHarness();
+    connect();
+    manager.providerBindStart('taptap');
+    update({ ...TAPTAP_PENDING, replyTo: requestIdOf('provider.bind.start'), bindCode: null });
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'failed', bindCode: null, actions: ['retry'] });
+    expect(manager.providerBindStart('taptap')).toBe(true);
+  });
+
+  it('论坛里有人发出关联码后, 要在本机确认同一次关联和同一个账号才发送确认', () => {
+    const { manager, sent, store, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'awaiting_confirmation', principalId: TAPTAP_USER_ID, principalName: 'Player One', bindCode: null,
+      actions: ['confirm', 'cancel'],
+    });
+    expect(store.get().taptapBindingCache).toBeNull();
+    expect(manager.providerBindConfirm('taptap', 'attempt-taptap-0', TAPTAP_USER_ID)).toBe(false);
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, '10002')).toBe(false);
+    expect(manager.providerBindConfirm('dingtalk', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(false);
+    expect(sent.some((message) => message.type === 'provider.bind.confirm')).toBe(false);
+
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(true);
+    expect(sent.at(-1)).toMatchObject({
+      type: 'provider.bind.confirm',
+      payload: { provider: 'taptap', attemptId: TAPTAP_ATTEMPT_ID, principalId: TAPTAP_USER_ID },
+    });
+    expect(manager.snapshot().taptap.binding?.state).toBe('awaiting_confirmation');
+
+    update({ ...TAPTAP_CONFIRMED, replyTo: requestIdOf('provider.bind.confirm') });
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'confirmed', bindingId: 'binding-taptap-1', principalId: TAPTAP_USER_ID, actions: ['revoke'],
+    });
+    expect(store.get().taptapBindingCache).toEqual({
+      bindingId: 'binding-taptap-1',
+      principalId: TAPTAP_USER_ID,
+      principalName: 'Player One',
+      scopeId: TAPTAP_BOT_ID,
+      scopeName: null,
+    });
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(false);
+  });
+
+  it('服务端没有开放确认时不发送确认', () => {
+    const { manager, sent, connect } = taptapLaneHarness();
+    connect({ ...TAPTAP_AWAITING, actions: ['cancel'] });
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'awaiting_confirmation', principalId: TAPTAP_USER_ID });
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(false);
+    expect(sent.some((message) => message.type === 'provider.bind.confirm')).toBe(false);
+  });
+
+  it('没有回应时可以再次确认, 只认最后一次确认的回复', () => {
+    const { manager, sent, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(true);
+    const first = requestIdOf('provider.bind.confirm');
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(true);
+    const second = requestIdOf('provider.bind.confirm');
+    expect(second).not.toBe(first);
+    expect(sent.filter((message) => message.type === 'provider.bind.confirm')).toHaveLength(2);
+    update({ ...TAPTAP_CONFIRMED, replyTo: first });
+    expect(manager.snapshot().taptap.binding?.state).toBe('awaiting_confirmation');
+    update({ ...TAPTAP_CONFIRMED, replyTo: second });
+    expect(manager.snapshot().taptap.binding?.state).toBe('confirmed');
+  });
+
+  it('确认时已过期: 显示过期原因并允许重试', () => {
+    const { manager, store, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID);
+    update({
+      ...TAPTAP_NONE,
+      replyTo: requestIdOf('provider.bind.confirm'),
+      state: 'expired',
+      attemptId: TAPTAP_ATTEMPT_ID,
+      reason: 'taptap_bind_expired',
+      actions: ['retry'],
+    });
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'expired', reason: 'taptap_bind_expired', actions: ['retry'],
+    });
+    expect(store.get().taptapBindingCache).toBeNull();
+    expect(manager.providerBindStart('taptap')).toBe(true);
+  });
+
+  it('两个账号使用同一个关联码: 作废原因不会被随后到达的过期回复覆盖', () => {
+    const { manager, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID);
+    update({
+      ...TAPTAP_NONE,
+      state: 'failed',
+      attemptId: TAPTAP_ATTEMPT_ID,
+      reason: 'taptap_bind_code_contested',
+      actions: ['retry'],
+    });
+    update({
+      ...TAPTAP_NONE,
+      replyTo: requestIdOf('provider.bind.confirm'),
+      state: 'expired',
+      attemptId: TAPTAP_ATTEMPT_ID,
+      reason: 'taptap_bind_expired',
+      actions: ['retry'],
+    });
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'failed', reason: 'taptap_bind_code_contested',
+    });
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(false);
+  });
+
+  it('取消时确认已经生效: 按服务端回报显示已关联', () => {
+    const { manager, update, requestIdOf, awaitConfirmation } = taptapLaneHarness();
+    awaitConfirmation();
+    manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID);
+    const confirm = requestIdOf('provider.bind.confirm');
+    expect(manager.providerBindCancel('taptap')).toBe(true);
+    update({ ...TAPTAP_CONFIRMED, replyTo: confirm });
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'failed', reason: 'cancelled' });
+    update({ ...TAPTAP_CONFIRMED, replyTo: requestIdOf('provider.bind.cancel') });
+    expect(manager.snapshot().taptap.binding?.state).toBe('confirmed');
+  });
+
+  it('断线重连后仍能确认断线期间发出的关联码', () => {
+    const { manager, connect, update, requestIdOf } = taptapLaneHarness();
+    const opts = connect();
+    manager.providerBindStart('taptap');
+    update({ ...TAPTAP_PENDING, replyTo: requestIdOf('provider.bind.start') });
+    opts.onStatus('connecting', 'socket closed');
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'failed', reason: 'connection-changed', bindCode: null, actions: ['retry'],
+    });
+    connect();
+    update(TAPTAP_AWAITING);
+    expect(manager.snapshot().taptap.binding?.state).toBe('awaiting_confirmation');
+    expect(manager.providerBindConfirm('taptap', TAPTAP_ATTEMPT_ID, TAPTAP_USER_ID)).toBe(true);
+
+    opts.onStatus('connecting', 'socket closed');
+    connect(TAPTAP_AWAITING);
+    expect(manager.snapshot().taptap.binding).toMatchObject({
+      state: 'awaiting_confirmation', attemptId: TAPTAP_ATTEMPT_ID, principalId: TAPTAP_USER_ID,
+    });
+  });
+
+  it('正在进行另一次关联、已关联或刚取消时, 不接受别的确认请求', () => {
+    const other: ProviderBindStatusPayload = { ...TAPTAP_AWAITING, attemptId: 'attempt-taptap-2', principalId: '10002' };
+    const pending = taptapLaneHarness();
+    pending.connect();
+    pending.manager.providerBindStart('taptap');
+    pending.update({ ...TAPTAP_PENDING, replyTo: pending.requestIdOf('provider.bind.start') });
+    pending.update(other);
+    expect(pending.manager.snapshot().taptap.binding).toMatchObject({ state: 'pending', attemptId: TAPTAP_ATTEMPT_ID });
+    pending.update(TAPTAP_AWAITING);
+    pending.update(other);
+    expect(pending.manager.snapshot().taptap.binding).toMatchObject({
+      state: 'awaiting_confirmation', attemptId: TAPTAP_ATTEMPT_ID, principalId: TAPTAP_USER_ID,
+    });
+    pending.manager.providerBindCancel('taptap');
+    pending.update(TAPTAP_AWAITING);
+    pending.update(other);
+    expect(pending.manager.snapshot().taptap.binding).toMatchObject({ state: 'failed', reason: 'cancelled' });
+
+    const linked = taptapLaneHarness();
+    linked.connect(TAPTAP_CONFIRMED);
+    linked.update(other);
+    expect(linked.manager.snapshot().taptap.binding).toMatchObject({ state: 'confirmed', principalId: TAPTAP_USER_ID });
+  });
+
+  it.each([
+    { state: 'superseded', reason: 'rebound' },
+    { state: 'revoked', reason: 'revoked_by_desktop' },
+  ] as const)('关联在别处失效($state)后开关保持打开, 也不自动重新关联', ({ state, reason }) => {
+    const { manager, sent, store, connect, update } = taptapLaneHarness();
+    connect(TAPTAP_CONFIRMED);
+    expect(store.get().taptapBindingCache).not.toBeNull();
+    update({ ...TAPTAP_CONFIRMED, state, reason, actions: [] });
+    expect(manager.snapshot().taptap).toMatchObject({ enabled: true, status: 'connected' });
+    expect(manager.snapshot().taptap.binding?.state).toBe(state);
+    expect(store.get()).toMatchObject({ taptapEnabled: true, taptapBindingCache: null });
+    expect(sent.some((message) => message.type === 'provider.bind.start')).toBe(false);
+  });
+
+  it('只执行发给本机已关联账号的任务', () => {
+    const dispatcher = stubDispatcher();
+    const { manager, connect, update } = taptapLaneHarness({ dispatcher });
+    const opts = connect();
+    const replies: HookMessage[] = [];
+    const dispatch = (requestId: string, externalKey: string, im: 'taptap' | 'dingtalk' = 'taptap') => {
+      const message = makeTaskDispatch({ requestId, externalKey, workspace: 'chat', prompt: 'hello', source: { im } });
+      opts.onMessage(message, (reply) => {
+        replies.push(reply);
+        return true;
+      });
+      return message;
+    };
+    const own = `taptap:thr:${TAPTAP_BOT_ID}:${TAPTAP_USER_ID}:${TAPTAP_THREAD}:g0`;
+    dispatch('before-link', own);
+    opts.onStatus('connecting', 'socket closed');
+    connect(TAPTAP_CONFIRMED);
+    dispatch('other-player', `taptap:thr:${TAPTAP_BOT_ID}:10002:${TAPTAP_THREAD}:g0`);
+    dispatch('other-bot', `taptap:thr:9002:${TAPTAP_USER_ID}:${TAPTAP_THREAD}:g0`);
+    dispatch('malformed', `taptap:thr:${TAPTAP_BOT_ID}:${TAPTAP_USER_ID}:g0`);
+    dispatch('other-source', own, 'dingtalk');
+    opts.onStatus('connecting', 'socket closed');
+    connect(null);
+    expect(manager.snapshot().taptap.binding).toMatchObject({ state: 'confirmed', principalId: TAPTAP_USER_ID });
+    dispatch('before-state', own);
+    expect(replies.map((reply) => reply.type === 'task.ack' && [reply.payload.requestId, reply.payload.result])).toEqual([
+      ['before-link', 'rejected'],
+      ['other-player', 'rejected'],
+      ['other-bot', 'rejected'],
+      ['malformed', 'rejected'],
+      ['other-source', 'rejected'],
+      ['before-state', 'rejected'],
+    ]);
+    expect(dispatcher.handleDispatch).not.toHaveBeenCalled();
+    opts.onMessage(makeProviderBindState(TAPTAP_CONFIRMED), () => true);
+
+    const accepted = dispatch('own-task', own);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledOnce();
+    expect(dispatcher.handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:taptap$/), accepted.payload, expect.any(Function), undefined, undefined);
+
+    update({ ...TAPTAP_CONFIRMED, state: 'superseded', reason: 'rebound', actions: [] });
+    dispatch('after-move', own);
+    expect(dispatcher.handleDispatch).toHaveBeenCalledOnce();
+    expect(manager.snapshot().taptap.binding?.state).toBe('superseded');
   });
 });
 
@@ -4501,7 +5611,10 @@ describe('内置 chat 伪目录的清单注入', () => {
 });
 
 describe('Slack 本机通讯与 Bot 设备分离', () => {
-  function communicationsHarness(features = ['slack-tools', 'multi-team', 'slack-communications']) {
+  function communicationsHarness(
+    features = ['slack-tools', 'multi-team', 'slack-communications'],
+    overrides: Partial<HookControlManagerDeps> = {},
+  ) {
     const frames: HookMessage[] = [];
     const transports: HookTransportOpts[] = [];
     const store = memoryStore({ url: 'wss://hook.example.test' });
@@ -4511,6 +5624,7 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
         transports.push(opts);
         return { send: (msg) => { frames.push(msg); return true; }, dispose };
       },
+      ...overrides,
     });
     cleanups.push(() => manager.dispose());
     manager.sync();
@@ -4647,6 +5761,33 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     expect(frames.some((f) => f.type === 'bind.start' || f.type === 'bind.revoke')).toBe(false);
     receive(makeBindState({ bindings: [], communications: [] }));
     expect(manager.getSlackToolAvailability().bound).toBe(false);
+  });
+
+  it('授权链接续期后重新计时，到期时撤回并通知授权方', () => {
+    vi.useFakeTimers();
+    try {
+      const updates: BindUpdatePayload[] = [];
+      const { manager, frames, receive } = communicationsHarness(undefined, {
+        bindPendingTimeoutMs: 1_000,
+        onSlackBindUpdate: (payload) => updates.push(payload),
+      });
+      receive(makeBindState({ bindings: [row], communications: [{ ...row, enabled: true }] }));
+      const authorizeUrl = 'https://example.test/oauth';
+      receive(makeBindUpdate({ state: 'pending', purpose: 'communications', teamId: 'T1', authorizeUrl, slackUserId: null, slackUserName: null, message: null }));
+      vi.advanceTimersByTime(900);
+      expect(manager.renewPendingBind('https://example.test/other')).toBe(false);
+      expect(manager.renewPendingBind(authorizeUrl)).toBe(true);
+      vi.advanceTimersByTime(900);
+      expect(manager.snapshot().pendingBind?.authorizeUrl).toBe(authorizeUrl);
+      expect(updates).toHaveLength(1);
+      vi.advanceTimersByTime(100);
+      expect(manager.snapshot().pendingBind).toBeNull();
+      expect(frames.at(-1)).toMatchObject({ type: 'bind.revoke', payload: { pendingOnly: true } });
+      expect(updates.at(-1)).toMatchObject({ state: 'expired', purpose: 'communications', teamId: 'T1' });
+      expect(manager.renewPendingBind(authorizeUrl)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('存量被顶设备需重新 OAuth 时显式只授权通讯，confirmed 不恢复 Bot 绑定', async () => {
@@ -5874,5 +7015,179 @@ describe('coexisting Feishu bot manager', () => {
     opts.onMessage(makeProviderBindUpdate({ ...org, completedAttemptId: 'org-attempt' }), () => true);
     expect(manager.snapshot().feishu.bindings).toHaveLength(2);
     expect(manager.snapshot().feishu.binding?.state).toBe('confirmed');
+  });
+});
+
+describe('official Feishu group settings negotiation', () => {
+  it.each([false, true])('coalesces list validation and keeps legacy lists (negotiated: %s)', async (supported) => {
+    const { manager, transports, sent } = feishuLaneHarness({}, { feishuEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    expect(opts.buildHello().features).toContain(HOOK_FEATURE_FEISHU_GROUP_VALIDATION);
+    opts.onWelcome?.({ serverName: 'feishu', features: [
+      ...FEISHU_FEATURES, HOOK_FEATURE_IM_OUTBOUND,
+      ...(supported ? [HOOK_FEATURE_FEISHU_GROUP_VALIDATION] : []),
+    ] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const validate = () => manager.validateFeishuGroups!(appId, 'ou_user', ['oc_gone', 'oc_kept']);
+    const first = validate();
+    const second = validate();
+    const requests = sent.flatMap(frame =>
+      frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_VALIDATE ? [frame.payload] : []);
+    expect(requests).toHaveLength(supported ? 1 : 0);
+    if (supported) {
+      const request = requests[0]!;
+      expect(request.args).toEqual({ scopeId: appId, principalId: 'ou_user', chatIds: ['oc_gone', 'oc_kept'] });
+      opts.onMessage(makeToolResponse({
+        replyTo: request.requestId, ok: true, result: { removedChatIds: ['oc_gone', 'oc_not_requested'] },
+      }), () => true);
+    }
+    const expected = supported ? ['oc_gone'] : [];
+    await expect(first).resolves.toEqual(expected);
+    await expect(second).resolves.toEqual(expected);
+    await expect(validate()).resolves.toEqual([]);
+    expect(sent.filter(frame => frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_VALIDATE))
+      .toHaveLength(supported ? 1 : 0);
+  });
+
+  it.each([false, true])('keeps default dispatch and tool routing (server supports settings: %s)', async (supported) => {
+    const dispatcher = stubDispatcher();
+    const { manager, transports, sent, store } = feishuLaneHarness({ dispatcher }, { feishuEnabled: true });
+    store.observeFeishuGroup = vi.fn();
+    manager.sync();
+    const opts = transports[0]!;
+    expect(opts.buildHello().features).toContain(HOOK_FEATURE_FEISHU_GROUP_SETTINGS);
+    opts.onWelcome?.({ serverName: 'feishu', features: [
+      ...FEISHU_FEATURES, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2,
+      ...(supported ? [HOOK_FEATURE_FEISHU_GROUP_SETTINGS] : []),
+    ] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    for (const [index, group] of [
+      { mentioned: true, repliedToBot: false, inThread: false },
+      { mentioned: false, repliedToBot: true, inThread: false },
+      { mentioned: false, repliedToBot: true, inThread: true },
+    ].entries()) {
+      const root = group.inThread ? 'om_root' : 'oc_group';
+      const dispatch = makeTaskDispatch({
+        requestId: 'message-' + index, externalKey: ['feishu', 'topic', appId, 'oc_group', root, 'ou_user', 'g1'].join(':'),
+        prompt: 'Run task', workspace: 'chat',
+        source: { im: 'feishu', ...(supported ? { feishuGroup: { ...group, chatId: 'oc_group', chatMode: 'group' } } : {}) },
+      });
+      opts.onMessage(dispatch, () => true);
+      expect(dispatcher.handleDispatch).toHaveBeenLastCalledWith(expect.any(String), dispatch.payload, expect.any(Function), undefined, expect.any(Function));
+    }
+    expect(store.observeFeishuGroup).toHaveBeenCalledTimes(supported ? 3 : 0);
+    expect(manager.snapshot().feishu.feishuGroupSettingsAvailable === true).toBe(supported);
+    await Promise.resolve();
+    const sync = sent.find(frame => frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_SETTINGS_SYNC);
+    if (supported && sync?.type === 'tool.request') {
+      expect(sync.payload.args).toEqual({ scopeId: appId, requireMention: false, allGroups: false, groupIds: [] });
+      opts.onMessage(makeToolResponse({ replyTo: sync.payload.requestId, ok: true, result: {} }), () => true);
+    } else {
+      expect(sync !== undefined).toBe(supported);
+    }
+    const args = { bindingId: FEISHU_CONFIRMED.bindingId, chatId: 'oc_group', kind: 'group', threadId: 'om_other', replyToMessageId: 'om_chosen', text: 'hi' };
+    const tool = manager.callOfficialImTool('feishu', IM_OUTBOUND_TOOL_SEND_MESSAGE, args);
+    const outgoing = sent.findLast(frame => frame.type === 'tool.request')!;
+    if (outgoing.type !== 'tool.request') throw new Error('Missing Feishu tool request');
+    expect(outgoing.payload.args).toEqual(args);
+    opts.onMessage(makeToolResponse({ replyTo: outgoing.payload.requestId, ok: true, result: {} }), () => true);
+    expect(await tool).toMatchObject({ ok: true });
+  });
+
+  it('resends the local scope when this computer becomes the working computer', async () => {
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const { manager, transports, sent } = feishuLaneHarness({}, {
+      feishuEnabled: true,
+      feishuGroupSettings: { [appId]: { requireMention: true, alwaysUseThread: false, overrides: {} } },
+    });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu', features: [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_GROUP_SETTINGS, HOOK_FEATURE_IM_OUTBOUND] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
+    const checkSync = async () => {
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      const frame = sent.shift();
+      if (frame?.type !== 'tool.request') throw new Error('Missing group settings sync');
+      expect(frame.payload).toMatchObject({ tool: FEISHU_GROUP_SETTINGS_SYNC,
+        args: { scopeId: appId, requireMention: true, allGroups: false, groupIds: [] } });
+      opts.onMessage(makeToolResponse({ replyTo: frame.payload.requestId, ok: true, result: {} }), () => true);
+    };
+    await checkSync();
+    opts.onMessage(makeProviderBindSelection({
+      requestId: 'working-computer-changed', provider: 'feishu', bindingId: FEISHU_CONFIRMED.bindingId!,
+      ok: true, workingDevice: { name: 'This computer', isCurrent: true },
+    }), () => true);
+    await checkSync();
+  });
+
+  it('keeps local Feishu group settings on a non-working computer until it becomes the working computer', async () => {
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const { manager, transports, sent } = feishuLaneHarness({}, {
+      feishuEnabled: true,
+      feishuGroupSettings: { [appId]: { requireMention: true, alwaysUseThread: false, overrides: {} } },
+    });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu', features: [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_GROUP_SETTINGS, HOOK_FEATURE_IM_OUTBOUND] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({
+      ...FEISHU_CONFIRMED,
+      workingDevice: { name: 'Office PC', isCurrent: false },
+    }), () => true);
+    const syncFrames = () => sent.filter(frame => frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_SETTINGS_SYNC);
+    await Promise.resolve();
+    expect(syncFrames()).toHaveLength(0);
+    await expect(manager.syncFeishuGroupSettings!(appId)).resolves.toMatchObject({ ok: true });
+    expect(syncFrames()).toHaveLength(0);
+
+    opts.onMessage(makeProviderBindSelection({
+      requestId: 'working-computer-changed', provider: 'feishu', bindingId: FEISHU_CONFIRMED.bindingId!,
+      ok: true, workingDevice: { name: 'This computer', isCurrent: true },
+    }), () => true);
+    await vi.waitFor(() => expect(syncFrames()).toHaveLength(1));
+    const frame = syncFrames()[0]!;
+    if (frame.type !== 'tool.request') throw new Error('Missing group settings sync');
+    expect(frame.payload).toMatchObject({ tool: FEISHU_GROUP_SETTINGS_SYNC,
+      args: { scopeId: appId, requireMention: true, allGroups: false, groupIds: [] } });
+    opts.onMessage(makeToolResponse({ replyTo: frame.payload.requestId, ok: true, result: {} }), () => true);
+  });
+
+  it('answers group decisions only for a confirmed binding and applies explicit settings per app and group', () => {
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const { manager, transports } = feishuLaneHarness({}, {
+      feishuEnabled: true,
+      feishuGroupSettings: { [appId]: {
+        requireMention: true, alwaysUseThread: true, overrides: { oc_group: 'origin' },
+      } },
+    });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu', features: [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_GROUP_SETTINGS, HOOK_FEATURE_IM_OUTBOUND] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(FEISHU_CONFIRMED), () => true);
+    for (const [queryId, recipient, mentioned, inThread, chatId, outcome, chatMode] of [
+      ['skip', 'ou_user', false, true, 'oc_group', 'ignore'],
+      ['main-reply-without-mention', 'ou_user', false, false, 'oc_group', 'ignore'],
+      ['main-reply-with-mention', 'ou_user', true, false, 'oc_group', 'origin'],
+      ['topic-mode-without-thread-id', 'ou_user', false, false, 'oc_group', 'ignore', 'topic'],
+      ['mention', 'ou_user', true, true, 'oc_group', 'origin'],
+      ['other', 'ou_user', true, false, 'oc_other', 'thread'],
+      ['stranger', 'ou_other', true, false, 'oc_other', null],
+    ] as const) {
+      const frames: HookMessage[] = [];
+      opts.onMessage(makeQueryRequest({
+        queryId, kind: 'feishu-group-decision', recipient: { scopeId: appId, principalId: recipient },
+        feishuGroup: { mentioned, inThread, chatId, repliedToBot: !mentioned, chatMode: chatMode ?? 'group' },
+      }), frame => { frames.push(frame); return true; });
+      expect(frames).toEqual([expect.objectContaining({ type: 'query.response', payload: expect.objectContaining({
+        queryId, ok: outcome !== null, ...(outcome === null ? {} : { feishuGroupDecision: outcome }),
+      }) })]);
+    }
   });
 });

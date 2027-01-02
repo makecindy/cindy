@@ -1,6 +1,6 @@
-import type { Element, ElementContent, Properties } from 'hast';
+import type { Element, ElementContent, Properties, Root } from 'hast';
 import rehypeHighlight from 'rehype-highlight';
-import { common } from 'lowlight';
+import { common, createLowlight } from 'lowlight';
 import { visit } from 'unist-util-visit';
 import protobuf from 'highlight.js/lib/languages/protobuf';
 import powershell from 'highlight.js/lib/languages/powershell';
@@ -19,13 +19,61 @@ interface HighlightEntry {
   hitCount: number;
 }
 
+const HIGHLIGHT_LANGUAGES = {
+  ...common,
+  protobuf,
+  powershell,
+  fsharp,
+  http,
+  solidity,
+};
+
+const PLAIN_LANGUAGE_NAMES = new Set(['plaintext', 'text', 'txt', 'plain', 'nohighlight', 'no-highlight']);
 const MAX_CACHE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 128;
 const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+export const DEFER_STREAMING_CODE_LENGTH = 8 * 1024;
+export const VIEWPORT_HIGHLIGHT_MIN_CHARS = 24 * 1024;
+export const VIEWPORT_HIGHLIGHT_PROP = 'dataViewportHighlight';
+export const VIEWPORT_HIGHLIGHT_ATTR = 'data-viewport-highlight';
+
 const cache = new Map<string, HighlightEntry>();
 const latestUnreusedByClasses = new Map<string, string>();
 let cacheBytes = 0;
 let sharedTransformer: HighlightTransformer | undefined;
+let sharedLowlight: ReturnType<typeof createLowlight> | undefined;
+
+function getSharedLowlight(): ReturnType<typeof createLowlight> {
+  if (!sharedLowlight) {
+    sharedLowlight = createLowlight(HIGHLIGHT_LANGUAGES);
+  }
+  return sharedLowlight;
+}
+
+export function resolveViewportHighlightLanguage(classes: readonly unknown[]): string | null {
+  for (const value of classes) {
+    if (typeof value !== 'string') continue;
+    const match = /^(?:lang|language)-(.+)$/i.exec(value);
+    if (!match) continue;
+    const lang = match[1].toLowerCase();
+    if (PLAIN_LANGUAGE_NAMES.has(lang)) return null;
+    if (getSharedLowlight().registered(lang)) return lang;
+    return null;
+  }
+  return null;
+}
+
+export function highlightCodeToHast(language: string, code: string): Root | null {
+  const normalized = language.trim().toLowerCase();
+  if (!normalized || PLAIN_LANGUAGE_NAMES.has(normalized)) return null;
+  const lowlight = getSharedLowlight();
+  if (!lowlight.registered(normalized)) return null;
+  try {
+    return lowlight.highlight(normalized, code);
+  } catch {
+    return null;
+  }
+}
 
 function cloneProperties(properties: Properties | undefined): Properties {
   if (!properties) return {};
@@ -162,14 +210,20 @@ function remember(
   }
 }
 
+function withHljsClass(classes: readonly unknown[]): string[] {
+  const normalized = classes.map(String);
+  return normalized.includes('hljs') ? normalized : ['hljs', ...normalized];
+}
+
 export function rehypeHighlightShared(): HighlightTransformer {
   if (sharedTransformer) return sharedTransformer;
   const highlight = rehypeHighlight({
-    languages: { ...common, protobuf, powershell, fsharp, http, solidity },
+    languages: HIGHLIGHT_LANGUAGES,
   });
   sharedTransformer = (tree, file) => {
     const misses: Array<{ key: string; classesKey: string; codeText: string; node: Element }> = [];
     const hits: Array<{ node: Element; entry: HighlightEntry }> = [];
+    const viewportDeferred: Array<{ node: Element; classes: string[]; language: string | null }> = [];
     const seenKeys = new Set<string>();
     let needsHighlight = false;
 
@@ -184,15 +238,20 @@ export function rehypeHighlightShared(): HighlightTransformer {
         return;
       if (!classes.some((value) => typeof value === 'string' && /^(lang|language)-./.test(value)))
         return;
-      if (
-        node.children.length !== 1 ||
-        node.children[0].type !== 'text' ||
-        node.children[0].value.length > 64 * 1024
-      ) {
+      if (node.children.length !== 1 || node.children[0].type !== 'text') {
         needsHighlight = true;
         return;
       }
       const codeText = node.children[0].value;
+      if (codeText.length >= VIEWPORT_HIGHLIGHT_MIN_CHARS) {
+        const language = resolveViewportHighlightLanguage(classes);
+        viewportDeferred.push({
+          node,
+          classes: withHljsClass(classes),
+          language,
+        });
+        return;
+      }
       const classesKey = classes.join('\0');
       const key = `${classesKey}\0${codeText}`;
       seenKeys.add(key);
@@ -213,16 +272,29 @@ export function rehypeHighlightShared(): HighlightTransformer {
       hits.push({ node, entry });
     });
 
+    const finalizeViewportDeferred = () => {
+      for (const { node, classes, language } of viewportDeferred) {
+        node.properties.className = classes;
+        if (language) {
+          node.properties[VIEWPORT_HIGHLIGHT_PROP] = language;
+        }
+      }
+    };
+
     if (!needsHighlight) {
       for (const { node, entry } of hits) {
         node.children = cloneHastChildren(entry.children);
         node.properties.className = [...entry.classes];
       }
+      finalizeViewportDeferred();
       return;
     }
 
     for (const { node, entry } of hits) {
       node.properties.className = [...entry.classes, 'no-highlight'];
+    }
+    for (const { node, classes } of viewportDeferred) {
+      node.properties.className = [...classes, 'no-highlight'];
     }
     const messagesBefore = file.messages.length;
     try {
@@ -232,6 +304,7 @@ export function rehypeHighlightShared(): HighlightTransformer {
         node.children = cloneHastChildren(entry.children);
         node.properties.className = [...entry.classes];
       }
+      finalizeViewportDeferred();
     }
     if (file.messages.length === messagesBefore) {
       for (const { key, classesKey, codeText, node } of misses) {
@@ -240,4 +313,42 @@ export function rehypeHighlightShared(): HighlightTransformer {
     }
   };
   return sharedTransformer;
+}
+
+function endsInOpenFence(source: string, node: Element, code: string, syntheticCloser: boolean): boolean {
+  const start = node.position?.start.offset;
+  if (start === undefined || node.position?.end.offset !== source.length) return false;
+  const marker = source[start];
+  if (marker !== '`' && marker !== '~') return false;
+  if (syntheticCloser || node.position.end.column === 1 || !source.trimEnd().endsWith(marker)) return true;
+  const bodyLines = code.match(/\r\n|[\r\n]/g)?.length ?? 0;
+  return bodyLines === node.position.end.line - node.position.start.line;
+}
+
+export function rehypeHighlightStreaming({ syntheticCloser = false } = {}): HighlightTransformer {
+  const highlight = rehypeHighlightShared();
+  return (tree, file) => {
+    const source = file.value;
+    if (typeof source !== 'string' || source.length < DEFER_STREAMING_CODE_LENGTH) {
+      return highlight(tree, file);
+    }
+    let deferred: Element | undefined;
+    visit(tree, 'element', (node, _index, parent) => {
+      if (node.tagName !== 'code' || parent?.type !== 'element' || parent.tagName !== 'pre') return;
+      const classes = node.properties.className;
+      if (!Array.isArray(classes) || !classes.some(value => /^language-./.test(String(value))) ||
+        classes.includes('no-highlight') || classes.includes('nohighlight')) return;
+      const [child] = node.children;
+      if (node.children.length !== 1 || child?.type !== 'text' ||
+        child.value.length < DEFER_STREAMING_CODE_LENGTH || !endsInOpenFence(source, node, child.value, syntheticCloser)) return;
+      deferred = node;
+      node.properties.className = ['no-highlight', ...classes];
+      return false;
+    });
+    try {
+      highlight(tree, file);
+    } finally {
+      if (deferred && Array.isArray(deferred.properties.className)) deferred.properties.className[0] = 'hljs';
+    }
+  };
 }

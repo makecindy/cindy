@@ -19,7 +19,7 @@ import {
   sessionRuntimeGenerationMatches,
   type SessionRuntimeProfile,
 } from './sessionRuntimeControl.js';
-import { pendingHarnessRuntimeMutation } from './sessionRuntimeHarnessSelection.js';
+import { pendingHarnessRuntimeMutation, userStagedSelectionProjection } from './sessionRuntimeHarnessSelection.js';
 import { projectAcpRuntimeProfiles } from './localSessionRuntimeReader.js';
 import type { ApplySessionRuntimeSelection, createHandleSetModel } from './sessionRuntimeSelectionApply.js';
 
@@ -39,6 +39,7 @@ export function createSelectSameAgentModel(ports: {
         ? { expected: intent.persistedModelChoice, binding: null } : undefined),
       ...(applyNow && intent.rememberLocalSelection ? { requireStoredLocalModel: true as const } : {}),
       runtimeSource: intent.runtimeSource, configStaged: intent.configStaged === true,
+      reselectBuiltinCodexSource: intent.reselectBuiltinCodexSource,
       ...(intent.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
       ...(intent.modelGroupPickedKey ? { modelGroupPickedKey: intent.modelGroupPickedKey } : {}),
       ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
@@ -111,6 +112,7 @@ export function createReadSessionRuntimeProfiles(ports: {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    const pendingIntent = agentSwitchPending.get(sessionId);
     const control = getSessionRuntimeControlSnapshot(sessionId);
     const live = maker.getSession(sessionId);
     const effective: SessionRuntimeProfile = control.effectiveOverride
@@ -129,7 +131,8 @@ export function createReadSessionRuntimeProfiles(ports: {
             (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? meta.effort ?? null,
           fastMode: live ? getSessionFastMode(sessionId) : (meta.fastMode ?? false),
         };
-    const pendingMutation = pendingHarnessRuntimeMutation(agentSwitchPending.get(sessionId), control.generation, effective.agentDeviceId)
+    const pendingMutation = pendingHarnessRuntimeMutation(pendingIntent, control.generation, effective.agentDeviceId)
+      ?? userStagedSelectionProjection(pendingIntent, control.generation, effective.agentDeviceId)
       ?? control.pending;
     return { baseline, effective, control, pendingMutation };
   };
@@ -146,6 +149,7 @@ export async function readAcpSessionRuntimeProfiles(
   const control = getSessionRuntimeControlSnapshot(sessionId);
   const projected = projectAcpRuntimeProfiles({ ...row, model: row.model }, getLive(sessionId));
   const pendingMutation = pendingHarnessRuntimeMutation(pendingIntent, control.generation, projected.effective.agentDeviceId)
+    ?? userStagedSelectionProjection(pendingIntent, control.generation, projected.effective.agentDeviceId)
     ?? control.pending;
   return { ...projected, control, pendingMutation };
 }

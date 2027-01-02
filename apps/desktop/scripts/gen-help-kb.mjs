@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import process from 'node:process';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const KB_DIR = resolve(here, '../help-knowledge');
@@ -19,6 +19,8 @@ const ALLOWED_TABS = new Set([
   'im-bot',
   'about',
   'ghosts',
+  'builtin-tools',
+  'computer-use',
   'remote-control',
 ]);
 
@@ -34,7 +36,7 @@ export function renderHelpKnowledgeModule() {
   const seen = new Set();
   const docs = [];
   for (const file of files) {
-    const { data, content } = matter(readFileSync(join(KB_DIR, file), 'utf8'));
+    const { data, content } = parseFrontmatterDocument(readFileSync(join(KB_DIR, file), 'utf8'));
     const id = String(data.id ?? '').trim();
     const title = String(data.title ?? '').trim();
     const summary = String(data.summary ?? '').trim();

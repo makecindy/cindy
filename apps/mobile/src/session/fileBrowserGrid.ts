@@ -21,23 +21,36 @@ export {
   type FileBrowserViewMode,
 } from '@cindy/maker-shared/file-browser-grid';
 
-export function formatFileBrowserDate(mtimeMs: number, nowMs: number): string {
-  if (!mtimeMs) return '';
-  const date = new Date(mtimeMs);
+function createDateFormatter(nowMs: number) {
+  const locale = i18n.resolvedLanguage || i18n.language;
   const now = new Date(nowMs);
-  const dayStart = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
-  const diffDays = Math.round((dayStart(now) - dayStart(date)) / 86_400_000);
-  const time = new Intl.DateTimeFormat(i18n.resolvedLanguage || i18n.language, {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
-  if (diffDays === 0) return i18n.t('files.presentation.grid.today', { time });
-  if (diffDays === 1) return i18n.t('files.presentation.grid.yesterday', { time });
-  return new Intl.DateTimeFormat(i18n.resolvedLanguage || i18n.language, {
-    day: 'numeric',
-    month: 'short',
-    ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' as const }),
-  }).format(date);
+  const dayStart = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const today = dayStart(now);
+  let clock: Intl.DateTimeFormat | undefined;
+  let month: Intl.DateTimeFormat | undefined;
+  let year: Intl.DateTimeFormat | undefined;
+  return (mtimeMs: number): string => {
+    if (!mtimeMs) return '';
+    const date = new Date(mtimeMs);
+    const days = Math.round((today - dayStart(date)) / 86_400_000);
+    if (days === 0 || days === 1) {
+      clock ??= new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' });
+      const time = clock.format(date);
+      return days === 0
+        ? i18n.t('files.presentation.grid.today', { time })
+        : i18n.t('files.presentation.grid.yesterday', { time });
+    }
+    if (date.getFullYear() === now.getFullYear()) {
+      month ??= new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' });
+      return month.format(date);
+    }
+    year ??= new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' });
+    return year.format(date);
+  };
+}
+
+export function formatFileBrowserDate(mtimeMs: number, nowMs: number): string {
+  return createDateFormatter(nowMs)(mtimeMs);
 }
 
 export function buildFileBrowserGridItems(
@@ -45,11 +58,12 @@ export function buildFileBrowserGridItems(
   sort: FileBrowserSortMode,
   nowMs: number,
 ) {
+  const formatDate = createDateFormatter(nowMs);
   return buildFileBrowserGridItemsShared(entries, sort, nowMs).map((item) => ({
     ...item,
     metaLabel: item.kind === 'dir'
-      ? formatFileBrowserDate(item.mtimeMs, nowMs)
-      : [formatByteSize(item.sizeBytes), formatFileBrowserDate(item.mtimeMs, nowMs)].filter(Boolean).join(' · '),
+      ? formatDate(item.mtimeMs)
+      : [formatByteSize(item.sizeBytes), formatDate(item.mtimeMs)].filter(Boolean).join(' · '),
   }));
 }
 

@@ -1,14 +1,41 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import {
+  adaptImBotToExecutionSubject,
+  type ImBotAdapterChannel,
+  type ImBotAdapterInput,
+} from '@cindy/maker-shared/execution-policy';
+import { AcpActionRequiredError, AgentStartupStoppedError, AgentStartupCleanupPendingError } from '@cindy/maker-core';
+import {
+  evaluateImBotTurn,
+  resolveImBotExecutionActor,
+  resolveImBotTurnEffectivePermissionMode,
+  resolveImBotTurnPermissionPolicy,
+  shouldBlockImBotGuestMemoryWithoutTurnPolicy,
+  shouldHardDenyChannelDestructive,
+} from '../../policy/executionPolicyBridgeCore.js';
+import { blockSharedGuestMemoryForTurn } from '../../maker-host/sharedGuestMemoryGuard.js';
+import type { ExecutionActor } from '@cindy/maker-shared/execution-policy';
 import { readTopicBindingCreatedAt } from '../feishu/topicBinding.js';
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
 import { getImMaker as getMaker, listImProviders, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
 import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { captureChannelAccount } from './openChannelSession';
-import { beginTemporaryImPermission, withDingTalkPermissionAttempt } from './temporaryTurnPermission';
+import { beginTemporaryImPermission, withImPermissionAttempt } from './temporaryTurnPermission';
 import { imText } from './imText';
+import { imChatIdOfLane, imChatSettingsKeyOfLane } from './chatLanes.js';
+import { imCompanionSettingsKey } from './guestGate.js';
+import { imChatMembersAllowed, readImChatSettings } from './chatSettingsStore.js';
+import { withCompanionImDmRouteOverride } from './chatOverrides.js';
+import { IM_CHAT_DM_KEY, isImChatSettingsChannel } from '../../../shared/imChatSettings.js';
 import { taskMoveImNotice } from './taskMoveNotice.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { getSessionRuntimeStartOverride } from '../../maker-ipc/sessionRuntimeControl';
+import {
+  hashLogSessionId,
+  recordImStartupFailure,
+  recordImStartupSuccess,
+} from '../../maker-ipc/imStartupDiagnostics.js';
 import { BOT_INACTIVE_INPUT_MESSAGE } from '../../maker-ipc/botSessionInputGuard';
 import {
   createLocalImSource,
@@ -27,7 +54,7 @@ import { isImSubagentEvent } from './agentEventScope';
 import { isExpiredPermissionDecision, type SharedPermission } from '../../maker-ipc/sharedPermission';
 import { permissionExpiredText, presentSharedPermissionCard } from './permissionPresentation';
 import { describeInteractionSource } from './interactionSource';
-import { hasSessionPermissionUpdates, SESSION_UNAVAILABLE_CODES, type MakerSessionCloseReason } from '@cindy/maker-core';
+import { SESSION_UNAVAILABLE_CODES, type MakerSessionCloseReason } from '@cindy/maker-core';
 
 function groupApprovalOwnerDmOptions(sourceMessageId?: string) {
   return {
@@ -85,7 +112,7 @@ import type {
   StreamingFinalizeOptions,
   StreamingTextHandle,
 } from '@cindy/im';
-import { decodeFeishuLaneUserId, reactToMessageAutomatically, transformXdtRefs } from '@cindy/im';
+import { decodeFeishuLaneUserId, markdownToBlueBubblesText, reactToMessageAutomatically, transformXdtRefs } from '@cindy/im';
 import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
 
 import { readImPluginEngine } from './pluginEngineCatalog';
@@ -97,6 +124,7 @@ import {
   type AutoReviewHistory,
 } from '../../maker-ipc/autoReviewUserIntent';
 import { bindingStore } from '../binding';
+import { isFeishuDirectRoot, taskBindingIdentity } from '../bindingSnapshot';
 import { buildImUserMessage } from './inboundMessage';
 import { buildImChannelNote, type ImChannelNoteSource } from './channelNote';
 import { clearPendingTurnChangeSets } from '../../turn-change-set/store';
@@ -115,15 +143,17 @@ import {
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
-import { guestImQuestionOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
+import { guestImQuestionOrigin, ownerDirectImOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { ChannelReplyUnavailableError, isRelayedChannelTurnSource, type ChannelReplyRequest, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
 import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
 import {
   cancelPending,
   registerPending,
-  registerPendingExternal,
   rejectAllPending,
 } from './pendingInteractions';
+import { failedInteractionDecision, publishMigratedCard, resolveMigratedFailure } from './migratedInteractionCard';
+import { resolveMigratedTextInteraction } from './textInteractionSettlement';
+import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
 import { checkChannelDestructiveToolCall, withGuestMemoryConfirmation } from './channelToolPolicy';
 import {
   SharedMemoryScrubBlockedError,
@@ -174,10 +204,12 @@ import {
   isRemoteAgentFailure,
   openAiSubscriptionReconnectNotice,
   subscriptionAccountErrorNotice,
+  actionRequiredNotice,
   countsAsInTurnOverloadRetry,
   remoteAgentFailureLogReason,
   terminalErrorNotice,
   terminalErrorText,
+  personalImTerminalErrorText,
   turnRetryNotice,
   type QuotaFailureNoticeOptions,
 } from './turnRetryNotice';
@@ -191,6 +223,8 @@ import {
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
+  isPoisonedAcpRuntimeCatalogError,
+  poisonedAcpCloseWarning,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
   requiresAcpTransientRuntimeRebuild,
@@ -217,6 +251,7 @@ import type { ImCardBuilders } from './cardBuilders';
 import type { ImChannelAdapter } from './types';
 import {
   companionLaneRouteKey,
+  isFeishuPrivateTopic,
   type ImCompanionRouteDeps,
   type ImCompanionSessionTarget,
 } from './imBotBindingRoute';
@@ -228,7 +263,8 @@ import {
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
-import { needsAskMultiCard } from './interactionCardModel';
+import { isAlwaysAllowPermissionDecision, needsAskMultiCard } from './interactionCardModel';
+import { getAgentIslandService } from '../../agent-island/current.js';
 
 function askMultiExtras(req: InteractionRequest) {
   if (req.kind !== 'ask_user_question' || !needsAskMultiCard(req)) return undefined;
@@ -237,6 +273,7 @@ function askMultiExtras(req: InteractionRequest) {
 
 const PRE_DISPATCH_ACK_CLEANUP_TIMEOUT_MS = 1500;
 class DeferredImQueueClaim extends Error {}
+class ImExecutionPaused extends Error {}
 
 const DISPATCH_RETRY_MS = 500;
 
@@ -249,7 +286,17 @@ function resolveTurnFileRoots(
 
 type RecordTopicError = (message: string, category?: { source: string; reason: string }) => void;
 
-interface TurnState {
+interface DeliveredArtifactMarks {
+  markers: Set<string>;
+  absPaths: Set<string>;
+}
+
+interface MediaCollection {
+  mediaAbsPaths: string[];
+  deliveredArtifacts: DeliveredArtifactMarks;
+}
+
+interface TurnState extends MediaCollection {
   recordTopicError?: RecordTopicError;
   turnId: string;
   imInputGeneration?: number;
@@ -269,8 +316,9 @@ interface TurnState {
   streamingOutputInvalidated: boolean;
   sentStructuredPlan: boolean;
   outboundTurnToken: string | null;
+  typingStarted?: boolean;
   presenter: TurnPresenter;
-  mediaAbsPaths: string[];
+  unsentImagesReported: boolean;
   allowedFileRoots: string[];
   done: boolean;
   hadOutput: boolean;
@@ -295,6 +343,7 @@ interface TurnState {
   releaseHeadlessSetupTurn: (() => void) | null;
   interactionRouteLease: InteractionRouteLease | null;
   hostTurnLeaseRelease: (() => void) | null;
+  guestMemoryGuardRelease: (() => void) | null;
   groupHistoryAccessRelease: (() => void) | null;
   channelToolScopeRelease: (() => void) | null;
   terminalKind: 'done' | 'aborted' | 'error';
@@ -303,7 +352,9 @@ interface TurnState {
   commitChunkedFinal?: ChannelToolScope['commitChunkedFinal'];
   queueMode: 'internal' | 'external';
   followAuthRoute: ImDefaultRoute | null;
+  authenticatedRoute?: ImDefaultRoute;
   deferAuthToModelGroup?: boolean;
+  preWireSourceSwitchNotice?: string | null;
   terminalPromise: Promise<ImTurnTerminal>;
   resolveTerminal: ((terminal: ImTurnTerminal) => void) | null;
 }
@@ -315,6 +366,7 @@ interface QueuedSend {
   contextSnapshot?: ImContextSnapshot;
   wecomDirectReply?: ImMessageSource['wecomDirectReply'];
   telegramDirectReply?: ImMessageSource['telegramDirectReply'];
+  imessageDirectReply?: ImMessageSource['imessageDirectReply'];
   messageOrigin?: ImMessageOrigin;
   autoReviewReferences?: AutoReviewUserReferences;
   turn: TurnState;
@@ -324,9 +376,11 @@ interface QueuedSend {
   attachments: IMAttachment[];
   notified: boolean;
   queueMode: 'internal' | 'external';
+  externalAcceptedAt?: number;
   beforeProviderStart?: () => Promise<void>;
   onRouteResolved?: (sessionId: string) => void | Promise<void>;
   turnPermissionPolicy?: TurnPermissionPolicy;
+  onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
   requesterIsOwner?: boolean;
   protectedContent?: boolean;
   groupHistoryAccess?: GroupHistoryAccessScope;
@@ -334,9 +388,18 @@ interface QueuedSend {
   onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
   prePersistedUserMessage?: { sessionId: string; clientId: string };
   guestCapped?: boolean;
+  chatSettingsTarget?: { botId: string; companionId: string | null; chatId: string };
 }
 
 type DetachDrainOutcome = 'rewire' | 'cancelled';
+
+function readAcpStartupActionRequired(error: unknown) {
+  const cause = error instanceof AgentStartupStoppedError || error instanceof AgentStartupCleanupPendingError
+    ? error.cause : error;
+  if (!(cause instanceof AcpActionRequiredError)) return null;
+  const { userMessage, action, userMessages } = cause.actionRequired;
+  return { reason: ACP_ACTION_REQUIRED_REASON, message: userMessage, actionRequired: { action, userMessages } };
+}
 
 function readLocalSignInEngine(route: {
   providerId?: string | null;
@@ -381,6 +444,7 @@ interface SessionState {
   pendingTranspondTokenRate: number | null;
   pendingTranspondFinals: number;
   relayedTurn: boolean;
+  mirrorLocalTurn: boolean;
   suppressChannelOutput?: boolean;
   finalRouteCurrent?: () => Promise<boolean>;
   replyInputBound?: boolean;
@@ -390,7 +454,7 @@ interface SessionState {
   replyMediaRelease?: () => void;
 }
 
-interface ScheduledTranspond {
+interface ScheduledTranspond extends MediaCollection {
   silentStopSettleUnsub: (() => void) | null;
   header: string | null;
   origin: AgentEvent['turnOrigin'];
@@ -401,7 +465,6 @@ interface ScheduledTranspond {
   activityTicker: ReturnType<typeof setInterval> | null;
   sentStructuredPlan: boolean;
   buffer: string;
-  mediaAbsPaths: string[];
   streamingHandle: StreamingTextHandle | null;
   streamingHandlePromise: Promise<StreamingTextHandle> | null;
 }
@@ -459,6 +522,7 @@ export interface ImRunAgentTurnArgs {
   onRouteResolved?: (sessionId: string) => void | Promise<void>;
   trackBackgroundTask?: (operation: () => Promise<void>) => void;
   turnPermissionPolicy?: TurnPermissionPolicy;
+  onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
   inheritCompanionOwnerPermissions?: boolean;
   requesterIsOwner?: boolean;
   questionRespondentId?: string;
@@ -482,6 +546,7 @@ export type ImTurnDispatch =
       kind: 'accepted';
       sessionId: string;
       acceptedAt: number;
+      queued?: true;
       terminal: Promise<ImTurnTerminal>;
     }
   | {
@@ -495,7 +560,7 @@ export interface ImTurnRunner {
   attachSessionOutput(
     session: MakerSession,
     userId: string,
-    route?: { attached: boolean; scopeKey?: string; nativeChannel?: boolean; companionChannel?: boolean; finalRouteCurrent?: () => Promise<boolean>; replyInputBound?: boolean; replyRequest?: ChannelReplyRequest },
+    route?: { attached: boolean; scopeKey?: string; nativeChannel?: boolean; companionChannel?: boolean; mirrorLocal?: boolean; finalRouteCurrent?: () => Promise<boolean>; replyInputBound?: boolean; replyRequest?: ChannelReplyRequest },
     source?: ChannelTurnSource,
   ): void;
   noteChannelTurnSource(session: MakerSession, source: ChannelTurnSource | undefined, request?: ChannelReplyRequest): boolean;
@@ -528,6 +593,7 @@ export interface ImTurnRunner {
   prewireAttachedSession(botContextId: string, userId: string, scopeKey?: string): Promise<void>;
   detachFromSession(sessionId: string): void;
   hasActiveWork(): boolean;
+  hasPendingSessionInput?(sessionId: string): boolean;
   disposeAllSessions(): Promise<void>;
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
@@ -580,6 +646,7 @@ export interface ImTurnRunnerDeps {
   channelDefaultRoute?: Pick<ImChannelDefaultRouteSync, 'previewSwitchTarget' | 'syncBeforeWiring'>;
   companion?: ImCompanionRouteDeps;
   canSwitchAccount?: (sessionId: string) => Promise<boolean>;
+  isChannelBoundSourceDisabled?: (sessionId: string) => Promise<boolean>;
   canUseModelGroupOverloadFallback?: (sessionId: string) => Promise<boolean>;
   canUseBotRuntimeFallback?: (sessionId: string) => Promise<boolean>;
   tryModelGroupOverloadFallback?: (
@@ -591,7 +658,52 @@ export interface ImTurnRunnerDeps {
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
   ) => Promise<boolean | void>;
-  personalGuests?: { queueLimit: number };
+  personalGuests?: {
+    queueLimit: number;
+    isMemberAllowed?: (botContextId: string, chatId: string, companionId: string | null) => boolean;
+  };
+}
+
+const PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set([
+  'DISCORD_OUTBOX_CAPACITY',
+  'DISCORD_OUTBOX_STORAGE_UNAVAILABLE',
+  'DISCORD_OUTBOX_INVALID',
+  'DISCORD_OUTBOX_STOPPED',
+  'DISCORD_OUTBOX_EXPIRED',
+  'DISCORD_OUTBOX_REVOKED',
+  'DISCORD_REPLY_ANCHOR_CHANGED',
+  'DISCORD_ACCOUNT_CHANGED',
+  'DISCORD_CONNECTION_INVALID',
+  'IM_ACCOUNT_SCOPE_CLOSED',
+  'EACCES',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOENT',
+  'ENOSPC',
+  'EPERM',
+  'EPIPE',
+  'EROFS',
+  'ETIMEDOUT',
+]);
+
+function classifyPreDispatchNoticeDeliveryErrorCode(err: unknown): string {
+  const sanitized = sanitizeSendOutcomeError(err);
+  if (sanitized.errorCode) return sanitized.errorCode;
+  if (err instanceof Error) {
+    const rawCode = (err as { code?: unknown }).code;
+    if (typeof rawCode === 'string' && PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES.has(rawCode)) {
+      return rawCode;
+    }
+    if (PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES.has(err.message)) {
+      return err.message;
+    }
+    if (err.name === 'AbortError') return 'ABORTED';
+    if (err.name === 'TimeoutError') return 'TIMEOUT';
+    return 'DELIVERY_ERROR';
+  }
+  return 'NON_ERROR_THROW';
 }
 
 export function createTurnRunner(
@@ -616,23 +728,47 @@ export function createTurnRunner(
   const cardExpirations = new Set<{ done: Promise<void>; cancel(): void }>();
   const richIm = output.kind === 'rich-card' ? output.im : null;
 
-  async function sendWithDirectTurn<T extends { accepted: boolean }>(
+  function checkExecutionActive(sessionId: string): void {
+    if (runtime.isExecutionPaused(sessionId)) throw new ImExecutionPaused();
+  }
+
+  async function sendWithDirectTurn(
     item: QueuedSend,
     session: MakerSession,
-    send: (prepare: () => Promise<void>) => Promise<T>,
+    message: UserMessage,
+    options: NonNullable<Parameters<MakerSession['send']>[1]>,
     failOnWriterLock?: boolean,
-  ): Promise<T> {
+  ) {
     const prepared: { abandon?: (dispatched?: boolean) => Promise<void> } = {};
     let accepted = false;
     try {
-      const dispatch = () => send(async () => {
-        const claim = item.claim;
-        prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
-          claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined, failOnWriterLock)) || undefined;
-      });
-      const result = await (channel === 'dingtalk' ? withDingTalkPermissionAttempt(session, dispatch) : dispatch());
-      accepted = result.accepted;
-      return result;
+      const dispatch = async () => {
+        checkExecutionActive(item.rowId);
+        const sendResult = await session.send(message, {
+          ...options,
+          beforeProviderStart: async () => {
+            await options.beforeProviderStart?.();
+            checkExecutionActive(item.rowId);
+            const claim = item.claim;
+            prepared.abandon = (await runtime.prepareDirectTurn?.(item.rowId, item.checkNew,
+              claim?.phase === 'claimed' ? startedAt => { claim.startedAt = startedAt; } : undefined, failOnWriterLock)) || undefined;
+            checkExecutionActive(item.rowId);
+          },
+          onDispatching: () => {
+            checkExecutionActive(item.rowId);
+            options.onDispatching?.();
+          },
+        });
+        accepted = sendResult.accepted;
+        const outcome = toDesktopSessionDispatchOutcome(sendResult, {
+          source: `${channel}-runner`,
+          context: buildSendContext(item.rowId),
+        });
+        return { sendResult, outcome };
+      };
+      return await (item.chatSettingsTarget || channel === 'dingtalk'
+        ? withImPermissionAttempt(session, dispatch)
+        : dispatch());
     } finally {
       if (!accepted && prepared.abandon) {
         try { await prepared.abandon(item.claim?.phase === 'dispatched'); }
@@ -666,7 +802,10 @@ export function createTurnRunner(
   const rebuildingRuntimeCloses = new WeakSet<MakerSession>();
   const observedCloses = new WeakMap<MakerSession, MakerSessionCloseReason>();
   const runtimeReplacements = new WeakMap<MakerSession, { next: MakerSession; account: number; reason: MakerSessionCloseReason }>();
-  const latestClosedSessions = new Map<string, MakerSession>();
+  const latestClosedSessions = new Map<string, WeakRef<MakerSession>>();
+  const releasedClosedSessions = new FinalizationRegistry<string>(sessionId => {
+    if (!latestClosedSessions.get(sessionId)?.deref()) latestClosedSessions.delete(sessionId);
+  });
   const sessionsWithUnpersistedInput = new Set<string>();
   const liveUnpersistedMakerSessions = new WeakSet<MakerSession>();
   const coldWiringVendorOptions = new Map<string, Record<string, unknown>>();
@@ -685,7 +824,8 @@ export function createTurnRunner(
     unsubscribeMakerEvents = maker.on((event) => {
       if (event.type !== 'session:closed') return;
       const state = sessionStates.get(event.sessionId);
-      latestClosedSessions.set(event.sessionId, event.session);
+      latestClosedSessions.set(event.sessionId, new WeakRef(event.session));
+      releasedClosedSessions.register(event.session, event.sessionId);
       observedCloses.set(event.session, event.reason);
       if (runtime.claimQueuedInput && state?.makerSession === event.session && event.reason === 'requested') {
         forgetClosedSession(event.sessionId, 'maker session retired');
@@ -903,12 +1043,8 @@ export function createTurnRunner(
     scopeKey?: string,
     opts: { createCompanion?: boolean; skipBinding?: boolean } = {},
   ): Promise<RouteTarget | CompanionRouteUnavailable | null> {
-    const targetSessionId = opts.skipBinding ? undefined : bindingStore.get({
-      channel,
-      botContextId,
-      userId,
-      ...(scopeKey ? { scopeKey } : {}),
-    });
+    const identity = taskBindingIdentity(channel, botContextId, userId, scopeKey);
+    const targetSessionId = opts.skipBinding ? undefined : bindingStore.get(identity);
     if (targetSessionId) {
       const db = getDbClient().drizzle;
       const rows = await db
@@ -939,12 +1075,7 @@ export function createTurnRunner(
       log.warn(
         `binding hit but target session=...${targetSessionId.slice(-8)} missing/invalid — auto-detaching`,
       );
-      void bindingStore.detach({
-        channel,
-        botContextId,
-        userId,
-        ...(scopeKey ? { scopeKey } : {}),
-      });
+      void bindingStore.detach(identity);
     }
     const companionTarget = await resolveCompanionRouteTarget(
       botContextId,
@@ -975,9 +1106,38 @@ export function createTurnRunner(
     return dispatchAgentTurnInternal(args);
   }
 
-  function isPersonalGuest(args: Pick<ImRunAgentTurnArgs, 'botContextId' | 'userId' | 'requesterIsOwner' | 'notificationSessionId'>): boolean {
-    return deps.personalGuests !== undefined && args.requesterIsOwner !== true
-      && !args.notificationSessionId && !companionBotIdFor(args.botContextId, args.userId);
+  function resolveTurnRequesterIsOwner(
+    requesterIsOwner: boolean | undefined,
+    channelToolScope: ChannelToolScope | undefined,
+  ): boolean {
+    if (channelToolScope !== undefined) {
+      return channelToolScope.requesterIsOwner === true && requesterIsOwner !== false;
+    }
+    return requesterIsOwner === true;
+  }
+
+  function resolveLiveTurnRequesterIsOwner(
+    item: Pick<QueuedSend, 'requesterIsOwner' | 'channelToolScope'>,
+  ): boolean {
+    if (!resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
+      return false;
+    }
+    if (item.channelToolScope?.assertCurrent) {
+      try {
+        item.channelToolScope.assertCurrent();
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function isPersonalGuest(
+    args: Pick<ImRunAgentTurnArgs, 'botContextId' | 'userId' | 'requesterIsOwner' | 'channelToolScope' | 'notificationSessionId'>,
+  ): boolean {
+    if (!deps.personalGuests || resolveTurnRequesterIsOwner(args.requesterIsOwner, args.channelToolScope) || args.notificationSessionId) return false;
+    return !companionBotIdFor(args.botContextId, args.userId) ||
+      (isImChatSettingsChannel(channel) && imChatIdOfLane(channel, args.userId) !== null);
   }
 
   async function dispatchAgentTurnInternal(
@@ -999,7 +1159,7 @@ export function createTurnRunner(
 
     const routed = args.notificationSessionId
       ? await resolveNotificationTarget(args.notificationSessionId, scopeKey)
-      : await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey, { createCompanion: true, skipBinding: guestCapped });
+      : await resolveExistingRouteOrUnavailable(botContextId, userId, scopeKey, { createCompanion: true, skipBinding: guestCapped && !companionBotIdFor(botContextId, userId) });
     if (routed && 'kind' in routed) {
       const notice = companionUnavailableText(routed);
       if (args.queueMode === 'internal') {
@@ -1077,6 +1237,7 @@ export function createTurnRunner(
       if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
       return rejectBeforeWiring(args, target, err, source, isCurrent);
     };
+    let preWireSourceSwitchNotice: string | null = null;
     if (coldCompanion && deps.companion?.prepareSend) {
       if (!isCurrent()) return rejectCancelled();
       preWireTurns.add(preWireTurn);
@@ -1087,29 +1248,35 @@ export function createTurnRunner(
         if (target.botOwned?.lane === 'channel') {
           coldWiringVendorOptions.set(target.row.id, adapter.buildVendorOptions(userId, target.scopeKey));
         }
+        const targetRowId = target.row.id;
+        const dmModelSettings = target.botOwned?.lane === 'canonical' && isImChatSettingsChannel(channel)
+          ? readImChatSettings(channel, imCompanionSettingsKey(botContextId, target.botOwned.botId), IM_CHAT_DM_KEY)
+          : null;
         try {
-          blocked = await deps.companion.prepareSend(target.row.id);
+          blocked = await withCompanionImDmRouteOverride(dmModelSettings, () => deps.companion!.prepareSend!(targetRowId));
         } catch (err) {
           if (isImAccountScopeClosedError(err)) throw err;
-          const recovery = await tryColdPreDispatchRecovery(target.row.id, err, {
+          const recovery = await tryColdPreDispatchRecovery(targetRowId, err, {
             hasImages: turnHasImages,
             allowAccountSwitch: true,
             isCurrent,
           });
           if (!isCurrent()) return rejectCancelled();
-          if (recovery === 'switched') {
+          if (recovery.kind === 'switched') {
+            preWireSourceSwitchNotice = recovery.notice;
             blocked = null;
-          } else if (recovery === 'account-switched') {
+          } else if (recovery.kind === 'account-switched') {
             try {
-              blocked = await deps.companion.prepareSend(target.row.id);
+              blocked = await withCompanionImDmRouteOverride(dmModelSettings, () => deps.companion!.prepareSend!(targetRowId));
             } catch (retryErr) {
               if (isImAccountScopeClosedError(retryErr)) throw retryErr;
-              const botFallbackRecovery = await tryColdPreDispatchRecovery(target.row.id, retryErr, {
+              const botFallbackRecovery = await tryColdPreDispatchRecovery(targetRowId, retryErr, {
                 hasImages: turnHasImages,
                 allowAccountSwitch: false,
                 isCurrent,
               });
-              if (botFallbackRecovery === 'switched') {
+              if (botFallbackRecovery.kind === 'switched') {
+                preWireSourceSwitchNotice = botFallbackRecovery.notice;
                 blocked = null;
               } else {
                 prepError = retryErr;
@@ -1181,19 +1348,21 @@ export function createTurnRunner(
               allowAccountSwitch: true,
             });
             if (!isCurrent()) return rejectCancelled();
-            if (recovery === 'none') throw err;
+            if (recovery.kind === 'none') throw err;
+            if (recovery.kind === 'switched') preWireSourceSwitchNotice = recovery.notice;
             try {
               await acquirePreWireLock(!target.attached && !target.notificationReply && !target.botOwned);
             } catch (retryErr) {
               if (isImAccountScopeClosedError(retryErr)) throw retryErr;
-              if (recovery === 'account-switched') {
+              if (recovery.kind === 'account-switched') {
                 const botFallbackRecovery = await tryColdPreDispatchRecovery(id, retryErr, {
                   hasImages: turnHasImages,
                   isCurrent,
                   allowAccountSwitch: false,
                 });
                 if (!isCurrent()) return rejectCancelled();
-                if (botFallbackRecovery === 'switched') {
+                if (botFallbackRecovery.kind === 'switched') {
+                  preWireSourceSwitchNotice = botFallbackRecovery.notice;
                   await acquirePreWireLock(!target.attached && !target.notificationReply && !target.botOwned);
                 } else {
                   throw retryErr;
@@ -1213,7 +1382,13 @@ export function createTurnRunner(
         }
       }
       return await dispatchPreparedAgentTurn(args, cold ? { ...target, authChecked: false } : target, {
-        checkNew, row: refreshed, release: releaseOnce, reacquire: () => acquirePreWireLock(false), isCurrent, finish: finishPreWire,
+        checkNew,
+        row: refreshed,
+        sourceSwitchNotice: preWireSourceSwitchNotice,
+        release: releaseOnce,
+        reacquire: () => acquirePreWireLock(false),
+        isCurrent,
+        finish: finishPreWire,
       });
     } finally {
       finishPreWire();
@@ -1224,21 +1399,33 @@ export function createTurnRunner(
   async function dispatchPreparedAgentTurn(
     args: Parameters<typeof dispatchAgentTurnInternal>[0],
     target: RouteTarget,
-    preWire: { checkNew?: () => void; row?: ImSessionRow; release(): void; reacquire(): Promise<void>; isCurrent(): boolean; finish(): void },
+    preWire: {
+      checkNew?: () => void;
+      row?: ImSessionRow;
+      sourceSwitchNotice?: string | null;
+      release(): void;
+      reacquire(): Promise<void>;
+      isCurrent(): boolean;
+      finish(): void;
+    },
   ): Promise<ImTurnDispatch> {
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
-    const guestCapped = deps.personalGuests !== undefined && args.requesterIsOwner !== true
-      && !args.notificationSessionId && !target.botOwned;
+    const guestCapped = isPersonalGuest(args);
+    const chatSettingsKey = isImChatSettingsChannel(channel)
+      ? imChatSettingsKeyOfLane(channel, userId)
+      : null;
     const row = target.row;
     const cold = Boolean(preWire.row);
     let activeRow = preWire.row ?? row;
     let routeRow = effectiveRuntimeAuthRow(activeRow);
+    let authenticatedRoute = target.authChecked ? routeOfRow(routeRow) : undefined;
     const coldCompanion = target.botOwned && (!!cold || (!sessionStates.has(row.id)
       && !wiringInFlight.has(row.id) && !getMaker().getSession(row.id)));
     const allowedFileRoots = resolveTurnFileRoots(row.workingDir, row.remoteHostId);
     let followTarget: ImDefaultRoute | null | undefined = null;
     let deferAuthToModelGroup = false;
     let preWireFallbackAttempts = 0;
+    let preWireSourceSwitchNotice: string | null = preWire.sourceSwitchNotice ?? null;
     const abortBeforeWiring = async (turn?: TurnState): Promise<ImTurnDispatch> => {
       preWire.release();
       if (turn) await completeTurnCallbackAfterAck(turn);
@@ -1294,6 +1481,7 @@ export function createTurnRunner(
       if (!preWire.isCurrent()) return null;
       if (!refreshed) throw createSessionUnavailableError('SESSION_CLOSED', 'Session closed during startup recovery');
       preWireFallbackAttempts += 1;
+      preWireSourceSwitchNotice = formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause);
       return refreshed;
     };
     if (!preWire.isCurrent()) return abortBeforeWiring();
@@ -1317,7 +1505,10 @@ export function createTurnRunner(
           : routeRow;
         const auth = await checkImRouteAuthDetailed(authRow, undefined, authCheckDeps());
         if (!preWire.isCurrent()) return abortBeforeWiring();
-        if (auth.ok) break;
+        if (auth.ok) {
+          authenticatedRoute = routeOfRow(authRow);
+          break;
+        }
         if (auth.remoteError && !followTarget) {
           const refreshed = await recoverPreWire(auth.remoteError, 'remote-auth');
           if (!preWire.isCurrent()) return abortBeforeWiring();
@@ -1331,7 +1522,8 @@ export function createTurnRunner(
           !cold &&
           !followTarget &&
           Boolean(deps.acquirePendingAgentSwitch) &&
-          (await deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false)) === true;
+          ((await deps.canUseModelGroupOverloadFallback?.(row.id).catch(() => false)) === true
+            || (await deps.isChannelBoundSourceDisabled?.(row.id).catch(() => false)) === true);
         if (canDeferToModelGroup) {
           deferAuthToModelGroup = true;
           break;
@@ -1400,7 +1592,7 @@ export function createTurnRunner(
     const ackReactionIdPromise: Promise<string | null> | null =
       args.ackReactionIdPromise !== undefined
         ? args.ackReactionIdPromise
-        : userMessageId
+        : userMessageId && !runtime.isExecutionPaused(row.id)
           ? ackProcessing(userMessageId)
           : null;
 
@@ -1428,6 +1620,8 @@ export function createTurnRunner(
       streamingOutputInvalidated: false,
       presenter: createTurnPresenter({ mode: 'buffer-replace', channel }),
       mediaAbsPaths: [],
+      deliveredArtifacts: { markers: new Set(), absPaths: new Set() },
+      unsentImagesReported: false,
       allowedFileRoots,
       done: false,
       hadOutput: false,
@@ -1453,6 +1647,7 @@ export function createTurnRunner(
       releaseHeadlessSetupTurn: null,
       interactionRouteLease: null,
       hostTurnLeaseRelease: null,
+      guestMemoryGuardRelease: null,
       groupHistoryAccessRelease: null,
       channelToolScopeRelease: null,
       terminalKind: 'done',
@@ -1463,6 +1658,7 @@ export function createTurnRunner(
         : undefined,
       queueMode: args.queueMode,
       followAuthRoute: followTarget ?? null,
+      ...(authenticatedRoute ? { authenticatedRoute } : {}),
       ...(deferAuthToModelGroup ? { deferAuthToModelGroup: true } : {}),
       terminalPromise,
       resolveTerminal,
@@ -1509,6 +1705,7 @@ export function createTurnRunner(
             await completeTurnCallbackAfterAck(turn);
             return { kind: 'rejected', reason: 'missing_auth' };
           }
+          turn.authenticatedRoute = routeOfRow(effectiveRuntimeAuthRow(refreshed));
           if (deferAuthToModelGroup) turn.deferAuthToModelGroup = false;
         }
         wireTarget = {
@@ -1563,6 +1760,7 @@ export function createTurnRunner(
 
     preWire.release();
     if (!preWire.isCurrent()) return abortBeforeWiring(turn);
+    turn.preWireSourceSwitchNotice = preWireSourceSwitchNotice;
     await repoTouchUserSent(row.id);
 
     const startBackgroundTask =
@@ -1570,7 +1768,7 @@ export function createTurnRunner(
       ((operation: () => Promise<void>): void => {
         void operation();
       });
-    const titleFromText = args.protectedContent !== true;
+    const titleFromText = args.protectedContent !== true && !runtime.isExecutionPaused(row.id);
     if (target.botOwned?.lane === 'channel' && (target.created || row.sdkSessionId == null) && titleFromText) {
       const initial = adapter.sessions.defaultTitle(userId);
       const label = imChannelDisplayName(adapter.messageSourceIm?.() ?? channel) ?? channel;
@@ -1625,10 +1823,14 @@ export function createTurnRunner(
       contextAttachments: args.contextAttachments,
       replyContext: args.replyContext,
     });
+    const effectiveRequesterIsOwner = resolveTurnRequesterIsOwner(
+      args.requesterIsOwner,
+      args.channelToolScope,
+    );
     const item: QueuedSend = {
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
-      ...directReplySourceFor(target, botContextId, userId, args.requesterIsOwner),
+      ...directReplySourceFor(target, botContextId, userId, effectiveRequesterIsOwner),
       ...(args.messageOrigin ? { messageOrigin: args.messageOrigin } : {}),
       ...(autoReviewReferences ? { autoReviewReferences } : {}),
       turn,
@@ -1647,14 +1849,30 @@ export function createTurnRunner(
       queueMode: args.queueMode,
       ...(args.beforeProviderStart ? { beforeProviderStart: args.beforeProviderStart } : {}),
       ...(args.onRouteResolved ? { onRouteResolved: args.onRouteResolved } : {}),
-      ...(args.turnPermissionPolicy && !(args.inheritCompanionOwnerPermissions === true
-        && args.requesterIsOwner === true && target.botOwned)
+      ...(args.onInteractionStateChange ?? args.turnPermissionPolicy?.onInteractionStateChange
+        ? {
+            onInteractionStateChange:
+              args.onInteractionStateChange ?? args.turnPermissionPolicy?.onInteractionStateChange,
+          }
+        : {}),
+      ...(args.turnPermissionPolicy && !effectiveRequesterIsOwner
         ? {
             turnPermissionPolicy: withGuestMemoryConfirmation(args.turnPermissionPolicy),
           }
         : {}),
-      ...(args.requesterIsOwner === true ? { requesterIsOwner: true } : {}),
+      ...(effectiveRequesterIsOwner
+        ? { requesterIsOwner: true }
+        : args.requesterIsOwner === false || args.channelToolScope?.requesterIsOwner === false
+          ? { requesterIsOwner: false }
+          : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
+      ...(chatSettingsKey ? {
+        chatSettingsTarget: {
+          botId: botContextId,
+          companionId: target.botOwned?.botId ?? null,
+          chatId: chatSettingsKey,
+        },
+      } : {}),
       ...(args.onEarlyReject ? { onEarlyReject: args.onEarlyReject } : {}),
       ...(args.protectedContent === true ? { protectedContent: true } : {}),
       ...(args.groupHistoryAccess ? { groupHistoryAccess: args.groupHistoryAccess } : {}),
@@ -1674,7 +1892,8 @@ export function createTurnRunner(
       state.sendQueue.length > 0 ||
       state.scheduledTranspond !== null ||
       state.pendingTranspondFinals > 0 ||
-      state.makerSession.isTurnRunning()
+      state.makerSession.isTurnRunning() ||
+      runtime.isExecutionPaused(row.id)
     ) {
       if (args.queueMode === 'external') {
         try {
@@ -1702,6 +1921,9 @@ export function createTurnRunner(
     }
 
     const dispatch = await dispatchQueuedSend(state, userId, item, preWire.finish);
+    if (dispatch.kind === 'busy' && dispatch.reason === 'queued_internally' && item.externalAcceptedAt !== undefined) {
+      return { kind: 'accepted', sessionId: row.id, acceptedAt: item.externalAcceptedAt, queued: true, terminal: turn.terminalPromise };
+    }
     if (dispatch.kind !== 'accepted') return dispatch;
     return {
       kind: 'accepted',
@@ -1723,7 +1945,8 @@ export function createTurnRunner(
       || scope?.channel !== 'imessage' || scope.im !== incoming.im || scope.chatId !== incoming.chatId
       || scope.botId !== incoming.botId || scope.requesterIsOwner !== incoming.requesterIsOwner
       || !session.capabilities.sameTurnSteer.supported) return null;
-    const current = () => isInputCurrent() && sessionStates.get(item.rowId) === state && state.makerSession === session
+    const current = () => isInputCurrent() && !runtime.isExecutionPaused(item.rowId)
+      && sessionStates.get(item.rowId) === state && state.makerSession === session
       && !state.disposalIntent && state.queue[0] === active && !active.done && !active.stopRequested
       && !active.notificationReply && active.scopeKey === item.turn.scopeKey && active.userId === item.turn.userId
       && active.imInputGeneration === session.getTurnGeneration() && session.isTurnRunning()
@@ -1732,6 +1955,7 @@ export function createTurnRunner(
     try {
       item.checkNew?.();
       await session.steer(item.userMessage, {
+        executionActor: resolveImTurnExecutionActor(item),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
           rawChannelText: item.text,
@@ -1741,6 +1965,9 @@ export function createTurnRunner(
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
           await item.beforeProviderStart?.();
           item.checkNew?.();
+          if (!current()) throw new Error('[NO_ACTIVE_TURN]');
+        },
+        onProviderDispatch: () => {
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
         },
       });
@@ -1769,13 +1996,26 @@ export function createTurnRunner(
     botContextId: string,
     userId: string,
     requesterIsOwner: boolean | undefined,
-  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply'> {
+  ): Pick<ImMessageSource, 'wecomDirectReply' | 'telegramDirectReply' | 'imessageDirectReply'> {
     if (target.botOwned?.lane !== 'canonical' || requesterIsOwner !== true) return {};
     if (channel === 'wecom') {
       return { wecomDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
     }
     if (channel === 'telegram') {
       return { telegramDirectReply: { botContextId, companionId: target.botOwned.botId, userId } };
+    }
+    if (channel === 'imessage') {
+      const origin = 'connectedOrigin' in im && typeof im.connectedOrigin === 'string' && im.connectedOrigin
+        ? im.connectedOrigin
+        : undefined;
+      return {
+        imessageDirectReply: {
+          botContextId,
+          companionId: target.botOwned.botId,
+          userId,
+          ...(origin ? { origin } : {}),
+        },
+      };
     }
     return {};
   }
@@ -1784,6 +2024,7 @@ export function createTurnRunner(
     const rowId = item.rowId;
     const prePersisted =
       item.prePersistedUserMessage?.sessionId === rowId ? item.prePersistedUserMessage : null;
+    if (item.externalAcceptedAt !== undefined && prePersisted) return prePersisted;
     const persisted = item.protectedContent
       ? null
       : await persistUserMessage({
@@ -1797,8 +2038,9 @@ export function createTurnRunner(
             item.messageOrigin,
           ), ...(item.wecomDirectReply ? { wecomDirectReply: item.wecomDirectReply } : {}),
           ...(item.telegramDirectReply ? { telegramDirectReply: item.telegramDirectReply } : {}),
+          ...(item.imessageDirectReply ? { imessageDirectReply: item.imessageDirectReply } : {}),
           ...(item.channelToolScope?.channel === 'feishu' && item.channelToolScope.requesterIsOwner
-            && item.turn.scopeKey?.startsWith('feishu-topic:') && item.channelToolScope.im.getOwnerOpenId()
+            && isFeishuPrivateTopic(item.turn.scopeKey) && item.channelToolScope.im.getOwnerOpenId()
             ? { feishuReply: { botContextId: item.channelToolScope.botId,
               ownerId: item.channelToolScope.im.getOwnerOpenId()!, scopeKey: item.turn.scopeKey,
               ...(item.channelToolScope.parentMessageId ? { parentMessageId: item.channelToolScope.parentMessageId } : {}) } } : {}) },
@@ -1814,7 +2056,7 @@ export function createTurnRunner(
     return persisted;
   }
 
-  function buildImAutoReviewSendOptions(
+  function buildImAutoReviewSendOptionsImpl(
     rowId: string,
     makerSession: MakerSession,
     item: QueuedSend,
@@ -1827,7 +2069,7 @@ export function createTurnRunner(
     };
     markSeededIfAccepted?: () => void;
   } {
-    if (item.requesterIsOwner !== true) return { sendOptions: {} };
+    if (!resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) return { sendOptions: {} };
     const hadOutput = options?.hadOutput === true;
     const sameLiveSession = liveUnpersistedMakerSessions.has(makerSession);
     const restoreIncomplete = () => {
@@ -1891,28 +2133,151 @@ export function createTurnRunner(
     };
   }
 
+  function readLiveChatSettings(item: Pick<QueuedSend, 'chatSettingsTarget'>) {
+    if (!item.chatSettingsTarget || !isImChatSettingsChannel(channel)) return null;
+    const { botId, companionId, chatId } = item.chatSettingsTarget;
+    return readImChatSettings(channel, imCompanionSettingsKey(botId, companionId), chatId);
+  }
+
+  function liveMemberPermission(item: Pick<QueuedSend, 'chatSettingsTarget'>): 'default' | 'all' | undefined {
+    if (!item.chatSettingsTarget || item.chatSettingsTarget.chatId === IM_CHAT_DM_KEY) return undefined;
+    return readLiveChatSettings(item)?.memberPermission === 'all' ? 'all' : 'default';
+  }
+
+  function imBotPolicyInput(
+    item: Pick<QueuedSend, 'channelToolScope' | 'guestCapped' | 'chatSettingsTarget'>,
+    isOwner: boolean | undefined,
+  ): ImBotAdapterInput {
+    const stored = readLiveChatSettings(item);
+    const configuredPermissionMode = stored?.permissionMode ?? undefined;
+    const memberPermission = item.chatSettingsTarget && item.chatSettingsTarget.chatId !== IM_CHAT_DM_KEY
+      ? (stored?.memberPermission === 'all' ? 'all' as const : 'default' as const)
+      : undefined;
+    return {
+      channel: channel as ImBotAdapterChannel,
+      isOwner,
+      chatKind: item.channelToolScope?.chatKind ?? (item.chatSettingsTarget?.chatId === IM_CHAT_DM_KEY ? 'direct' : 'group'),
+      companion: adapter.isCompanionBot?.() === true || Boolean(item.chatSettingsTarget?.companionId),
+      guestCapped: item.guestCapped === true,
+      ...(configuredPermissionMode ? { configuredPermissionMode } : {}),
+      ...(memberPermission ? { memberPermission } : {}),
+    };
+  }
+
+  function resolveImTurnExecutionActor(
+    item: Pick<QueuedSend, 'rowId' | 'requesterIsOwner' | 'channelToolScope' | 'guestCapped' | 'turnPermissionPolicy' | 'chatSettingsTarget'>,
+    effectiveTurnPolicy?: TurnPermissionPolicy,
+  ): ExecutionActor {
+    const isOwner = resolveLiveTurnRequesterIsOwner(item)
+      ? true
+      : item.requesterIsOwner === false || item.channelToolScope?.requesterIsOwner === false
+        ? false
+        : undefined;
+    return resolveImBotExecutionActor({
+      ...imBotPolicyInput(item, isOwner),
+      sessionId: item.rowId,
+      turnPolicy: effectiveTurnPolicy ?? item.turnPermissionPolicy,
+    });
+  }
+
+  function chatTurnPermissionLimit(
+    userId: string,
+    item: QueuedSend,
+    policy: TurnPermissionPolicy | undefined,
+    session: MakerSession,
+  ): Parameters<typeof beginTemporaryImPermission>[3] {
+    if (!item.chatSettingsTarget || !isImChatSettingsChannel(channel)) return;
+    const { botId, companionId, chatId } = item.chatSettingsTarget;
+    const groupChannel = channel;
+    const settingsBotId = imCompanionSettingsKey(botId, companionId);
+    const isOwner = resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope);
+    const readTarget = () => {
+      const stored = readImChatSettings(groupChannel, settingsBotId, chatId);
+      const configuredPermissionMode = stored?.permissionMode ?? undefined;
+      const memberPermission = chatId !== IM_CHAT_DM_KEY
+        ? (stored?.memberPermission === 'all' ? 'all' as const : 'default' as const)
+        : undefined;
+      const mode = resolveImBotTurnEffectivePermissionMode({
+        ...imBotPolicyInput(item, isOwner),
+        configuredPermissionMode,
+        ...(memberPermission ? { memberPermission } : {}),
+        basePermissionMode: session.stablePermissionModeState?.mode,
+      }) ?? undefined;
+      return { configuredPermissionMode, memberPermission, mode };
+    };
+    const snapshot = readTarget();
+    if (!snapshot.configuredPermissionMode && !companionId && !item.guestCapped) return;
+    return {
+      mode: snapshot.mode,
+      allowWiden: Boolean(snapshot.configuredPermissionMode),
+      enforceTurnPolicy: Boolean(policy),
+      isCurrent: () => {
+        const current = im.getStatus();
+        if (current.kind !== 'connected' || (adapter.getBotContextId?.() ?? current.appId) !== botId ||
+            (companionBotIdFor(botId, userId) ?? null) !== companionId) return false;
+        const live = readTarget();
+        if (live.mode !== snapshot.mode || live.memberPermission !== snapshot.memberPermission) return false;
+        if (!item.guestCapped || chatId === IM_CHAT_DM_KEY) return true;
+        return deps.personalGuests?.isMemberAllowed
+          ? deps.personalGuests.isMemberAllowed(botId, chatId, companionId)
+          : imChatMembersAllowed(groupChannel, settingsBotId, chatId);
+      },
+    };
+  }
+
   async function resolveEffectiveTurnPolicy(
     item: QueuedSend,
-  ): Promise<TurnPermissionPolicy | undefined> {
-    if (!item.turnPermissionPolicy || !adapter.turnPolicyOptionalForMode || item.guestCapped === true) {
-      return item.turnPermissionPolicy;
+  ): Promise<{ policy: TurnPermissionPolicy | undefined; blockGuestMemory: boolean }> {
+    if (!item.turnPermissionPolicy) {
+      return { policy: undefined, blockGuestMemory: false };
     }
-    try {
-      const row = await repo.peekSessionById(item.rowId);
-      if (
-        row &&
-        adapter.turnPolicyOptionalForMode(row.permissionMode, item.turnPermissionPolicy)
-      ) {
-        log.info(
-          `turn policy skipped by channel (mode=${row.permissionMode}) session=${item.rowId.slice(-8)}`,
-        );
-        return undefined;
+    const baseInput = imBotPolicyInput(item, false);
+    const memberPermission = liveMemberPermission(item);
+    const keepsPolicyIn = (taskPermissionMode: string) =>
+      evaluateImBotTurn({ ...baseInput, taskPermissionMode }).attachTurnPolicy;
+    const needsRowPeek = memberPermission === 'all'
+      || baseInput.configuredPermissionMode !== undefined
+      || !keepsPolicyIn('bypassPermissions');
+    let baseMode: string | undefined;
+    if (needsRowPeek) {
+      try {
+        baseMode = (await repo.peekSessionById(item.rowId))?.permissionMode;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        log.warn(`resolveEffectiveTurnPolicy peek failed (keep policy): ${msg}`);
+        return { policy: item.turnPermissionPolicy, blockGuestMemory: false };
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.warn(`resolveEffectiveTurnPolicy peek failed (keep policy): ${msg}`);
     }
-    return item.turnPermissionPolicy;
+    const effectiveTaskMode = resolveImBotTurnEffectivePermissionMode({
+      ...baseInput,
+      basePermissionMode: baseMode,
+    }) ?? baseMode;
+    if (memberPermission === 'all') {
+      const policy = resolveImBotTurnPermissionPolicy({
+        ...baseInput,
+        taskPermissionMode: effectiveTaskMode,
+        origin: item.turnPermissionPolicy.origin,
+        onInteractionStateChange: item.onInteractionStateChange ?? item.turnPermissionPolicy.onInteractionStateChange,
+      });
+      const blockGuestMemory = !policy && shouldBlockImBotGuestMemoryWithoutTurnPolicy({
+        ...baseInput,
+        taskPermissionMode: effectiveTaskMode,
+      });
+      return { policy, blockGuestMemory };
+    }
+    if (effectiveTaskMode && !keepsPolicyIn(effectiveTaskMode)) {
+      log.info(
+        `turn policy skipped by channel (mode=${effectiveTaskMode}) session=${item.rowId.slice(-8)}`,
+      );
+      return {
+        policy: undefined,
+        blockGuestMemory: shouldBlockImBotGuestMemoryWithoutTurnPolicy({
+          ...baseInput,
+          taskPermissionMode: effectiveTaskMode,
+        }),
+      };
+    }
+    return { policy: item.turnPermissionPolicy, blockGuestMemory: false };
   }
 
   async function dispatchQueuedSend(
@@ -1948,9 +2313,13 @@ export function createTurnRunner(
       providerGroupExhausted?: boolean;
       allowBotFallback: boolean;
       turnPolicyUnsupported?: true;
-    }): Promise<boolean> => {
+    }): Promise<
+      | { status: 'switched' }
+      | { status: 'not-switched' }
+      | { status: 'rebuild-failed'; error: unknown }
+    > => {
       if (!deps.tryModelGroupOverloadFallback || item.turn.stopRequested || state.disposalIntent
-        || sessionStates.get(rowId) !== state) return false;
+        || sessionStates.get(rowId) !== state) return { status: 'not-switched' };
       releaseAgentSwitchLock();
       releaseAgentSwitchLock = (): void => {};
       const hasImages =
@@ -1976,10 +2345,13 @@ export function createTurnRunner(
             sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
         });
       } catch (fallbackErr) {
+        if (isImAccountScopeClosedError(fallbackErr)) {
+          return { status: 'rebuild-failed', error: fallbackErr };
+        }
         log.warn(
           `[${channel}/turn] startup Smart Routing fallback failed`, { reason: normalizeSendError(fallbackErr).reason },
         );
-        return false;
+        return { status: 'not-switched' };
       } finally {
         expectedSessionCloses.delete(rowId);
       }
@@ -1989,20 +2361,27 @@ export function createTurnRunner(
         item.turn.stopRequested ||
         state.disposalIntent
       ) {
-        return false;
+        return { status: 'not-switched' };
       }
       item.turn.overloadRetryCount += 1;
       item.turn.sameSourceOverloadRetryCount = 0;
       releaseTurnInteractionRoute(item.turn, 'overload_retry');
       item.turn.releaseHeadlessSetupTurn?.();
       item.turn.releaseHeadlessSetupTurn = null;
-      showRecoveryNotice(item.turn, formatChannelSourceSwitchNotice(
+      updateStartupSourceSwitchNotice(item.turn, formatChannelSourceSwitchNotice(
         decision.turnPolicyUnsupported ? undefined : fallbackResult.sourceSwitch, decision.cause,
       ));
       const idx = state.queue.indexOf(item.turn);
       if (idx >= 0) state.queue.splice(idx, 1);
-      await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
-      return true;
+      try {
+        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+      } catch (rebuildErr) {
+        if (describeUnusableRuntime(getMaker().getSession(rowId)) !== null) {
+          state.runtimeClosedDuringRetry = true;
+        }
+        return { status: 'rebuild-failed', error: rebuildErr };
+      }
+      return { status: 'switched' };
     };
     const permissionWait = new AbortController();
     item.turn.permissionWait = permissionWait;
@@ -2012,11 +2391,19 @@ export function createTurnRunner(
         await resolveNotificationTarget(rowId, item.turn.scopeKey);
       }
       if (state.botLane && deps.companion?.prepareSend) {
+        const dmModelSettings = item.chatSettingsTarget?.companionId
+          && item.chatSettingsTarget.chatId === IM_CHAT_DM_KEY
+          && isImChatSettingsChannel(channel)
+          ? readLiveChatSettings(item) ?? null
+          : null;
         let blocked: string | null;
         if (deps.acquirePendingAgentSwitch) {
           expectedSessionCloses.set(rowId, { expectedSession: state.makerSession });
           try {
-            blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
+            blocked = await withCompanionImDmRouteOverride(
+              dmModelSettings,
+              () => deps.companion!.prepareSend!(rowId, permissionWait.signal),
+            );
           } finally {
             expectedSessionCloses.delete(rowId);
           }
@@ -2026,7 +2413,10 @@ export function createTurnRunner(
             );
           }
         } else {
-          blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
+          blocked = await withCompanionImDmRouteOverride(
+            dmModelSettings,
+            () => deps.companion!.prepareSend!(rowId, permissionWait.signal),
+          );
         }
         if (blocked) {
           const text = ui.agent.companionUnavailable?.(blocked) ?? ui.agent.runtimeError(blocked);
@@ -2099,18 +2489,23 @@ export function createTurnRunner(
         );
       }
       const followAuthRoute = item.turn.followAuthRoute;
-      if (followAuthRoute || state.botLane || item.turn.deferAuthToModelGroup) {
+      const authenticated = deps.acquirePendingAgentSwitch && deps.isChannelBoundSourceDisabled
+        ? item.turn.authenticatedRoute : undefined;
+      if (followAuthRoute || state.botLane || item.turn.deferAuthToModelGroup || authenticated) {
         const landed = await repo.peekSessionById(rowId);
         if (state.botLane && !landed) {
           throw new Error(`companion session ${rowId} missing before route authentication`);
         }
+        const landedAuthRow = landed ? effectiveRuntimeAuthRow(landed) : undefined;
+        const changedAuthRoute = authenticated && landedAuthRow
+          && !sameImDefaultRoute({ ...routeOfRow(landedAuthRow), effort: null }, { ...authenticated, effort: null });
         if (
-          landed &&
+          landed && landedAuthRow &&
           (state.botLane ||
-            item.turn.deferAuthToModelGroup ||
+            item.turn.deferAuthToModelGroup || changedAuthRoute ||
             (followAuthRoute && !sameImDefaultRoute(routeOfRow(landed), followAuthRoute)))
         ) {
-          const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(landed), undefined, authCheckDeps());
+          const auth = await checkImRouteAuthDetailed(landedAuthRow, undefined, authCheckDeps());
           if (!auth.ok) {
             const attached = state.attached || !!state.botLane;
             const authStatus = { ...auth, agentKind: landed.agentKind as AgentKind, model: landed.model };
@@ -2174,7 +2569,8 @@ export function createTurnRunner(
           )
         : withPlanReconcile;
 
-      const effectiveTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const resolvedTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const effectiveTurnPolicy = resolvedTurnPolicy.policy;
 
 
       if (item.turn.terminalKind === 'aborted') {
@@ -2261,10 +2657,12 @@ export function createTurnRunner(
         item,
         runtime.readAutoReviewHistory,
       );
+      startTypingFor(item.turn);
       failureSource = 'session.send';
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+      const { sendResult, outcome } = await sendWithDirectTurn(item, state.makerSession, outgoingMessage as UserMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
+        executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
           rawChannelText: item.text,
@@ -2273,12 +2671,13 @@ export function createTurnRunner(
         ...autoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
-          if (!effectiveTurnPolicy) return;
+          const limit = chatTurnPermissionLimit(userId, item, effectiveTurnPolicy, state.makerSession);
+          if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(state.makerSession, cleanup => {
             item.turn.hostTurnLeaseRelease = cleanup;
           }, err => {
             log.warn(`temporary IM permission cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
-          });
+          }, limit);
         },
         beforeProviderStart: async () => {
           const noticeSession = state.makerSession;
@@ -2293,6 +2692,9 @@ export function createTurnRunner(
           });
           if (effectiveTurnPolicy) {
             item.turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
+          }
+          if (resolvedTurnPolicy.blockGuestMemory) {
+            item.turn.guestMemoryGuardRelease = blockSharedGuestMemoryForTurn(state.makerSession);
           }
           if (item.groupHistoryAccess) {
             item.turn.groupHistoryAccessRelease = beginGroupHistoryAccess({
@@ -2325,6 +2727,13 @@ export function createTurnRunner(
               });
             },
           } : {};
+          const liveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
+          const shouldHardDenyDestructive = () =>
+            shouldHardDenyChannelDestructive(
+              adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
+            );
+          const interactionStateChange =
+            item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
           item.turn.interactionRouteLease =
             effectiveTurnPolicy?.confirmationSurface === 'desktop'
               ? beginInteractionRoute(state.makerSession, {
@@ -2334,15 +2743,15 @@ export function createTurnRunner(
                     ...questionPresentation,
                     origin: effectiveTurnPolicy.origin,
                     interactionSurface: 'desktop',
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: liveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy.confirmationTimeoutMs
                       ? {
                           timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs,
                         }
                       : {}),
-                    ...(effectiveTurnPolicy.onInteractionStateChange
+                    ...(interactionStateChange
                       ? {
-                          onStateChange: effectiveTurnPolicy.onInteractionStateChange,
+                          onStateChange: interactionStateChange,
                         }
                       : {}),
                   },
@@ -2355,12 +2764,12 @@ export function createTurnRunner(
                     origin: effectiveTurnPolicy?.origin ?? { kind: 'im', channel },
                     interactionSurface: 'channel-card',
                     sourceDescription: item.turn.sourceDescription,
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: liveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy?.confirmationTimeoutMs
                       ? { timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs }
                       : {}),
-                    ...(effectiveTurnPolicy?.onInteractionStateChange
-                      ? { onStateChange: effectiveTurnPolicy.onInteractionStateChange }
+                    ...(interactionStateChange
+                      ? { onStateChange: interactionStateChange }
                       : {}),
                   },
                   handle: handleInteractionFor(
@@ -2368,11 +2777,21 @@ export function createTurnRunner(
                     userId,
                     item.turn.scopeKey,
                     effectiveTurnPolicy?.confirmationTimeoutMs,
+                    shouldHardDenyDestructive,
                   ),
                   permissionGuard: (request) => {
-                    const guard = checkChannelDestructiveToolCall(request.toolName, request.input, request.metadata);
+                    if (!shouldHardDenyDestructive()) return null;
+                    const guard = checkChannelDestructiveToolCall(
+                      request.toolName,
+                      request.input,
+                      request.metadata,
+                    );
                     return guard.destructive
-                      ? { kind: 'permission', behavior: 'deny', reason: `[destructiveGuard] ${guard.reason}` }
+                      ? {
+                          kind: 'permission',
+                          behavior: 'deny',
+                          reason: `[destructiveGuard] ${guard.reason}`,
+                        }
                       : null;
                   },
                   onCancel: (requestId, decision) =>
@@ -2384,8 +2803,9 @@ export function createTurnRunner(
                         : 'interaction_route_released',
                     ),
                 });
+          checkExecutionActive(rowId);
           await item.beforeProviderStart?.();
-          await prepare();
+          if (item.queueMode === 'external' && channel === 'wechat') item.externalAcceptedAt ??= Date.now();
         },
         onDispatching: () => {
           if (item.claim) item.checkNew?.();
@@ -2401,6 +2821,7 @@ export function createTurnRunner(
           if (persisted) {
             getModelGroupStartBridge()?.dispatched(rowId, persisted.clientId);
             item.prePersistedUserMessage = { sessionId: rowId, clientId: persisted.clientId };
+            if (item.queueMode === 'external') item.externalAcceptedAt ??= Date.now();
             if (item.channelToolScope) item.channelToolScope.inputClientId = persisted.clientId;
             await beginTurnChangeSetAtDispatch(state.makerSession, persisted.clientId);
             turnChangeSetStarted = true;
@@ -2409,28 +2830,32 @@ export function createTurnRunner(
             liveUnpersistedMakerSessions.add(state.makerSession);
           }
         },
-      }));
+      });
       if (sendResult.accepted) {
+        flushPreWireSourceSwitchNotice(state, item);
         autoReviewSend.markSeededIfAccepted?.();
+        if ((item.channelToolScope?.chatKind ?? 'group') === 'direct' && resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
+          try { getAgentIslandService()?.noteAcceptedUserInput(rowId); } catch (err) { log.warn(`restored question reminder update failed: ${err instanceof Error ? err.message : String(err)}`); }
+        }
       }
       if (pendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
-      const outcome = toDesktopSessionDispatchOutcome(sendResult, {
-        source: `${channel}-runner`,
-        context: buildSendContext(rowId),
-      });
       const tryStartupFallback = async (
         startupErrData: unknown,
         startupReason?: string | null,
-      ): Promise<boolean> => {
+      ): Promise<
+        | { status: 'switched' }
+        | { status: 'not-switched' }
+        | { status: 'rebuild-failed'; error: unknown }
+      > => {
         if (
           !deps.tryModelGroupOverloadFallback ||
           item.turn.stopRequested ||
           state.disposalIntent ||
           !isChannelFallbackCandidateError(startupErrData, startupReason)
         ) {
-          return false;
+          return { status: 'not-switched' };
         }
         const [modelGroupAutoSwitch, botFallback] = await Promise.all([
           deps.canUseModelGroupOverloadFallback
@@ -2452,8 +2877,10 @@ export function createTurnRunner(
           botFallback,
           fromStartupFailure: true,
         });
-        if (decision.action !== 'switch-model-group') return false;
-        showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
+        if (decision.action !== 'switch-model-group') return { status: 'not-switched' };
+        if (!item.turn.preWireSourceSwitchNotice) {
+          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, startupErrData));
+        }
         return switchBeforeDispatch(decision);
       };
       if (!outcome.dispatched) {
@@ -2464,12 +2891,20 @@ export function createTurnRunner(
           message: typeof rejected?.diagnostic === 'string' ? rejected.diagnostic : outcome.reason,
           ...(rejected?.upstreamStatus !== undefined ? { errorStatus: rejected.upstreamStatus } : {}),
         };
-        if (await tryStartupFallback(startupErrorData, outcome.reason)) {
+        const startupSwitch = await tryStartupFallback(startupErrorData, outcome.reason);
+        if (startupSwitch.status === 'switched') {
           return await dispatchQueuedSend(state, userId, item);
+        }
+        if (startupSwitch.status === 'rebuild-failed') {
+          failureSource = 'session.prepare';
+          throw startupSwitch.error;
         }
         if (item.claim && !acceptedAt) item.checkNew?.();
         item.queuedFor = undefined;
-        const localizedStartupError = subscriptionAccountErrorNotice(startupErrorData, readLocalSignInEngineForSession(state));
+        const startupEngine = state.providerId === undefined && state.makerSession.agentKind === 'acp'
+          ? await readLocalSignInEngineAsync(state)
+          : readLocalSignInEngineForSession(state);
+        const localizedStartupError = subscriptionAccountErrorNotice(startupErrorData, startupEngine);
         const rejectedBeforeDispatch = outcome.reason === 'provider-rejected-before-dispatch';
         const category = rejectedBeforeDispatch
           ? remoteAgentFailureLogReason(startupErrorData)
@@ -2492,193 +2927,242 @@ export function createTurnRunner(
       }
       await commitAcceptedRoute(item);
       return { kind: 'accepted', acceptedAt: acceptedAt || Date.now() };
-    } catch (err) {
+    } catch (initialErr) {
       if (turnChangeSetStarted) clearPendingTurnChangeSets(rowId);
-      if (item.claim?.phase === 'settled') {
-        const index = state.queue.indexOf(item.turn);
-        if (index >= 0) state.queue.splice(index, 1);
-        return { kind: 'rejected', reason: 'SESSION_CLOSED' };
-      }
-      if (isImAccountScopeClosedError(err)) {
-        const index = state.queue.indexOf(item.turn);
-        if (index >= 0) state.queue.splice(index, 1);
-        endOutboundTurnFor(item.turn);
-        throw err;
-      }
-      if ((state.disposalIntent || item.turn.stopRequested) && item.turn.terminalKind === 'aborted') {
-        if (err instanceof SessionCreationCleanupPendingError) {
-          log.warn('session cleanup pending after cancelled dispatch', {
-            source: 'session-cleanup',
-            sessionId: hashLogSessionId(rowId),
-            reason: 'SESSION_CLEANUP_PENDING',
-            error: sanitizeSendOutcomeError(err),
-          });
+      let catchErr: unknown = initialErr;
+      let catchSource = failureSource;
+      while (true) {
+        if (item.claim?.phase === 'settled') {
+          const index = state.queue.indexOf(item.turn);
+          if (index >= 0) state.queue.splice(index, 1);
+          item.turn.done = true;
+          clearActivityTicker(item.turn);
+          return { kind: 'rejected', reason: 'SESSION_CLOSED' };
         }
-        const index = state.queue.indexOf(item.turn);
-        if (index >= 0) state.queue.splice(index, 1);
-        await completeTurnCallbackAfterAck(item.turn);
-        settleTurnTerminal(item.turn);
-        if (!finishDeferredDetachIfIdle(state)) armDispatchRetry(state, userId);
-        return { kind: 'rejected', reason: 'aborted' };
-      }
-      const turnPolicyFailureReason = classifyTurnPermissionPolicySendFailure(err, item, state);
-      if (turnPolicyFailureReason) {
-        const unsupportedEngine = turnPolicyFailureReason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:');
-        if (unsupportedEngine && !item.turn.hadOutput && !item.turn.stopRequested && !state.disposalIntent
-          && item.turn.overloadRetryCount < CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS
-          && await deps.canUseModelGroupOverloadFallback?.(rowId).catch(() => false)
-          && await switchBeforeDispatch({
-            cause: 'unavailable', accountUnavailable: false, allowBotFallback: false, turnPolicyUnsupported: true,
-          })) {
-          return await dispatchQueuedSend(state, userId, item);
+        if (isImAccountScopeClosedError(catchErr)) {
+          const index = state.queue.indexOf(item.turn);
+          if (index >= 0) state.queue.splice(index, 1);
+          item.turn.done = true;
+          clearActivityTicker(item.turn);
+          endOutboundTurnFor(item.turn);
+          throw catchErr;
         }
-        await handleSendPreDispatchFailure(state, userId, {
-          turn: item.turn,
-          source: `${channel}-runner`,
-          reason: turnPolicyFailureReason,
-          recordFailure: unsupportedEngine && item.turn.queueMode === 'internal'
-            && !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent,
-          context: buildSendContext(rowId),
-          onEarlyReject: item.onEarlyReject,
-        });
-        return { kind: 'rejected', reason: turnPolicyFailureReason };
-      }
-      const normalized = normalizeSendError(err, failureSource);
-      if (err instanceof DeferredImQueueClaim || normalized.reason === 'SESSION_RUNNING') {
-        const deferredByMaintenance = err instanceof DeferredImQueueClaim;
-        releaseTurnInteractionRoute(item.turn, deferredByMaintenance ? 'maintenance_claim_expired' : 'session_running_race');
-        const i = state.queue.indexOf(item.turn);
-        if (i >= 0) state.queue.splice(i, 1);
-        if (state.detachDrainPromise) {
-          settleClaim(item, 'session_detaching', ui.agent.sendInternalError('session_detaching'));
+        if ((state.disposalIntent || item.turn.stopRequested) && item.turn.terminalKind === 'aborted') {
+          if (catchErr instanceof SessionCreationCleanupPendingError) {
+            log.warn('session cleanup pending after cancelled dispatch', {
+              source: 'session-cleanup',
+              sessionId: hashLogSessionId(rowId),
+              reason: 'SESSION_CLEANUP_PENDING',
+              error: sanitizeSendOutcomeError(catchErr),
+            });
+          }
+          const index = state.queue.indexOf(item.turn);
+          if (index >= 0) state.queue.splice(index, 1);
+          item.turn.done = true;
+          clearActivityTicker(item.turn);
           await completeTurnCallbackAfterAck(item.turn);
-          if (
-            item.turn.queueMode === 'internal' &&
-            output.kind === 'chunked-text' &&
-            item.turn.chunkedReplyBegun
-          ) {
-            try {
-              await output.commitFinal({
-                userId,
-                text: ui.agent.sendInternalError('session_detaching'),
-                terminal: 'error',
-                threadTs: item.turn.scopeKey,
-                errorCode: 'session_detaching',
-              });
-            } catch {
+          settleTurnTerminal(item.turn);
+          if (!finishDeferredDetachIfIdle(state)) armDispatchRetry(state, userId);
+          return { kind: 'rejected', reason: 'aborted' };
+        }
+        const turnPolicyFailureReason = classifyTurnPermissionPolicySendFailure(catchErr, item, state);
+        if (turnPolicyFailureReason) {
+          const unsupportedEngine = turnPolicyFailureReason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:');
+          if (unsupportedEngine && !item.turn.hadOutput && !item.turn.stopRequested && !state.disposalIntent
+            && item.turn.overloadRetryCount < CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS
+            && await deps.canUseModelGroupOverloadFallback?.(rowId).catch(() => false)) {
+            const policySwitch = await switchBeforeDispatch({
+              cause: 'unavailable', accountUnavailable: false, allowBotFallback: false, turnPolicyUnsupported: true,
+            });
+            if (policySwitch.status === 'switched') {
+              return await dispatchQueuedSend(state, userId, item);
+            }
+            if (policySwitch.status === 'rebuild-failed') {
+              catchErr = policySwitch.error;
+              catchSource = 'session.prepare';
+              continue;
             }
           }
-          finishDeferredDetachIfIdle(state);
-          return { kind: 'busy', reason: 'session_detaching' };
+          await handleSendPreDispatchFailure(state, userId, {
+            turn: item.turn,
+            source: `${channel}-runner`,
+            reason: turnPolicyFailureReason,
+            recordFailure: unsupportedEngine && item.turn.queueMode === 'internal'
+              && !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent,
+            context: buildSendContext(rowId),
+            onEarlyReject: item.onEarlyReject,
+          });
+          return { kind: 'rejected', reason: turnPolicyFailureReason };
         }
-        if (item.queueMode === 'external') {
-          await completeTurnCallbackAfterAck(item.turn);
-          return { kind: 'busy', reason: 'session_running' };
-        }
-        if (runtime.claimQueuedInput) {
-          item.queuedFor ??= { session: state.makerSession, account: captureImAccountGeneration() };
-        }
-        claimedInputs.delete(item);
-        state.sendQueue.unshift(item);
-        log.info(
-          `${deferredByMaintenance ? 'maintenance claim expired' : 'SESSION_RUNNING race'} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
-        );
-        await notifyQueuedPosition(userId, item, 1);
-        armDispatchRetry(state, userId);
-        return { kind: 'busy', reason: 'queued_internally' };
-      }
-      const canRecoverSendException =
-        !item.turn.stopRequested &&
-        !state.disposalIntent &&
-        (
-          (failureSource === 'session.send' && isChannelFallbackCandidateError(err)) ||
-          (failureSource === 'session.prepare' && isPreDispatchFallbackCandidateError(err))
-        );
-      if (canRecoverSendException) {
-        const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
-          deps.canUseModelGroupOverloadFallback
-            ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
-            : Promise.resolve(false),
-          deps.canUseBotRuntimeFallback
-            ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
-            : Promise.resolve(false),
-          failureSource === 'session.prepare' &&
-            item.turn.overloadRetryCount === 0 &&
-            deps.canSwitchAccount &&
-            deps.prepareUnhealthySession &&
-            isPreDispatchAccountSwitchError(err)
-            ? deps.canSwitchAccount(rowId).catch(() => false)
-            : Promise.resolve(false),
-        ]);
-        if (
-          failureSource === 'session.prepare' &&
-          !modelGroupAutoSwitch &&
-          canSwitchAccount &&
-          deps.prepareUnhealthySession &&
-          item.turn.overloadRetryCount === 0
-        ) {
-          releaseAgentSwitchLock();
-          releaseAgentSwitchLock = (): void => {};
-          let accountSwitched = false;
-          try {
-            accountSwitched = Boolean(await deps.prepareUnhealthySession(rowId));
-          } catch (accountErr) {
-            if (isImAccountScopeClosedError(accountErr)) throw accountErr;
-            log.warn(
-              `[${channel}/turn] warm preparation subscription account failover failed`, { reason: normalizeSendError(accountErr).reason },
-            );
-          }
-          if (
-            accountSwitched &&
-            sessionStates.get(rowId) === state &&
-            !item.turn.stopRequested &&
-            !state.disposalIntent
-          ) {
-            item.turn.overloadRetryCount += 1;
-            item.turn.sameSourceOverloadRetryCount = 0;
-            releaseTurnInteractionRoute(item.turn, 'overload_retry');
+        const normalized = normalizeSendError(catchErr, catchSource);
+        if (catchErr instanceof ImExecutionPaused || catchErr instanceof DeferredImQueueClaim || normalized.reason === 'SESSION_RUNNING') {
+          const reason = catchErr instanceof ImExecutionPaused ? 'execution_paused'
+            : catchErr instanceof DeferredImQueueClaim ? 'maintenance_claim_expired' : 'session_running_race';
+          releaseTurnInteractionRoute(item.turn, reason);
+          if (catchErr instanceof ImExecutionPaused) {
+            clearActivityTicker(item.turn);
             item.turn.releaseHeadlessSetupTurn?.();
             item.turn.releaseHeadlessSetupTurn = null;
-            const idx = state.queue.indexOf(item.turn);
-            if (idx >= 0) state.queue.splice(idx, 1);
-            await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
-            return await dispatchQueuedSend(state, userId, item);
+            endOutboundTurnFor(item.turn);
+          }
+          const i = state.queue.indexOf(item.turn);
+          if (i >= 0) state.queue.splice(i, 1);
+          if (state.detachDrainPromise) {
+            settleClaim(item, 'session_detaching', ui.agent.sendInternalError('session_detaching'));
+            await completeTurnCallbackAfterAck(item.turn);
+            if (
+              item.turn.queueMode === 'internal' &&
+              output.kind === 'chunked-text' &&
+              item.turn.chunkedReplyBegun
+            ) {
+              try {
+                await output.commitFinal({
+                  userId,
+                  text: ui.agent.sendInternalError('session_detaching'),
+                  terminal: 'error',
+                  threadTs: item.turn.scopeKey,
+                  errorCode: 'session_detaching',
+                });
+              } catch {
+              }
+            }
+            finishDeferredDetachIfIdle(state);
+            if (item.externalAcceptedAt !== undefined) return { kind: 'rejected', reason: 'aborted' };
+            return { kind: 'busy', reason: 'session_detaching' };
+          }
+          if (item.queueMode === 'external' && item.externalAcceptedAt === undefined) {
+            await completeTurnCallbackAfterAck(item.turn);
+            return { kind: 'busy', reason: 'session_running' };
+          }
+          if (runtime.claimQueuedInput) {
+            item.queuedFor ??= { session: state.makerSession, account: captureImAccountGeneration() };
+          }
+          claimedInputs.delete(item);
+          state.sendQueue.unshift(item);
+          log.info(
+            `${reason} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
+          );
+          if (item.queueMode === 'internal') await notifyQueuedPosition(userId, item, 1);
+          armDispatchRetry(state, userId);
+          return { kind: 'busy', reason: 'queued_internally' };
+        }
+        const canRecoverSendException =
+          !item.turn.stopRequested &&
+          !state.disposalIntent &&
+          (
+            (catchSource === 'session.send' && isChannelFallbackCandidateError(catchErr)) ||
+            (catchSource === 'session.prepare' && isPreDispatchFallbackCandidateError(catchErr))
+          );
+        if (canRecoverSendException) {
+          const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
+            deps.canUseModelGroupOverloadFallback
+              ? deps.canUseModelGroupOverloadFallback(rowId).catch(() => false)
+              : Promise.resolve(false),
+            deps.canUseBotRuntimeFallback
+              ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
+              : Promise.resolve(false),
+            catchSource === 'session.prepare' &&
+              item.turn.overloadRetryCount === 0 &&
+              deps.canSwitchAccount &&
+              deps.prepareUnhealthySession &&
+              isPreDispatchAccountSwitchError(catchErr)
+              ? deps.canSwitchAccount(rowId).catch(() => false)
+              : Promise.resolve(false),
+          ]);
+          if (
+            catchSource === 'session.prepare' &&
+            !modelGroupAutoSwitch &&
+            canSwitchAccount &&
+            deps.prepareUnhealthySession &&
+            item.turn.overloadRetryCount === 0
+          ) {
+            releaseAgentSwitchLock();
+            releaseAgentSwitchLock = (): void => {};
+            let accountSwitched = false;
+            try {
+              accountSwitched = Boolean(await deps.prepareUnhealthySession(rowId));
+            } catch (accountErr) {
+              if (isImAccountScopeClosedError(accountErr)) {
+                catchErr = accountErr;
+                catchSource = 'session.prepare';
+                continue;
+              }
+              log.warn(
+                `[${channel}/turn] warm preparation subscription account failover failed`, { reason: normalizeSendError(accountErr).reason },
+              );
+            }
+            if (
+              accountSwitched &&
+              sessionStates.get(rowId) === state &&
+              !item.turn.stopRequested &&
+              !state.disposalIntent
+            ) {
+              item.turn.overloadRetryCount += 1;
+              item.turn.sameSourceOverloadRetryCount = 0;
+              releaseTurnInteractionRoute(item.turn, 'overload_retry');
+              item.turn.releaseHeadlessSetupTurn?.();
+              item.turn.releaseHeadlessSetupTurn = null;
+              const idx = state.queue.indexOf(item.turn);
+              if (idx >= 0) state.queue.splice(idx, 1);
+              try {
+                await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+              } catch (rebuildErr) {
+                if (describeUnusableRuntime(getMaker().getSession(rowId)) !== null) {
+                  state.runtimeClosedDuringRetry = true;
+                }
+                catchErr = rebuildErr;
+                catchSource = 'session.prepare';
+                continue;
+              }
+              return await dispatchQueuedSend(state, userId, item);
+            }
+          }
+          const decision = deps.tryModelGroupOverloadFallback
+            ? decideChannelFallbackRecovery({
+                errorData: catchErr,
+                sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
+                totalAttempt: item.turn.overloadRetryCount,
+                hasOutput: false,
+                hadInTurnOverloadRetry: false,
+                canSwitchAccount: false,
+                modelGroupAutoSwitch,
+                botFallback,
+                fromStartupFailure: true,
+              })
+            : { action: 'stop' as const };
+          if (decision.action === 'switch-model-group' && deps.tryModelGroupOverloadFallback) {
+            if (!item.turn.preWireSourceSwitchNotice) {
+              showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, catchErr));
+            }
+            const fallbackSwitch = await switchBeforeDispatch(decision);
+            if (fallbackSwitch.status === 'switched') {
+              return await dispatchQueuedSend(state, userId, item);
+            }
+            if (fallbackSwitch.status === 'rebuild-failed') {
+              catchErr = fallbackSwitch.error;
+              catchSource = 'session.prepare';
+              continue;
+            }
           }
         }
-        const decision = deps.tryModelGroupOverloadFallback
-          ? decideChannelFallbackRecovery({
-              errorData: err,
-              sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
-              totalAttempt: item.turn.overloadRetryCount,
-              hasOutput: false,
-              hadInTurnOverloadRetry: false,
-              canSwitchAccount: false,
-              modelGroupAutoSwitch,
-              botFallback,
-              fromStartupFailure: true,
-            })
-          : { action: 'stop' as const };
-        if (decision.action === 'switch-model-group' && deps.tryModelGroupOverloadFallback) {
-          showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
-          if (await switchBeforeDispatch(decision)) {
-            return await dispatchQueuedSend(state, userId, item);
-          }
-        }
+        const rejectionEngine = state.providerId === undefined && state.makerSession.agentKind === 'acp'
+          ? await readLocalSignInEngineAsync(state)
+          : readLocalSignInEngineForSession(state);
+        const rejection = formatPreDispatchRejection(catchErr, normalized, rejectionEngine);
+        await handleSendPreDispatchFailure(state, userId, {
+          turn: item.turn,
+          source: normalized.source,
+          reason: rejection.reason,
+          context: buildSendContext(rowId),
+          error: normalized.error,
+          rawError: catchErr,
+          recordFailure: !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent
+            && rejection.reason !== 'TURN_DISPATCH_UNCONFIRMED' && !sessionUnavailable(rejection.reason),
+          ...(rejection.localizedError ? { localizedError: rejection.localizedError } : {}),
+          onEarlyReject: item.onEarlyReject,
+        });
+        return { kind: 'rejected', reason: rejection.reason };
       }
-      const rejection = formatPreDispatchRejection(err, normalized, readLocalSignInEngineForSession(state));
-      await handleSendPreDispatchFailure(state, userId, {
-        turn: item.turn,
-        source: normalized.source,
-        reason: rejection.reason,
-        context: buildSendContext(rowId),
-        error: normalized.error,
-        rawError: err,
-        recordFailure: !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent
-          && rejection.reason !== 'TURN_DISPATCH_UNCONFIRMED' && !sessionUnavailable(rejection.reason),
-        ...(rejection.localizedError ? { localizedError: rejection.localizedError } : {}),
-        onEarlyReject: item.onEarlyReject,
-      });
-      return { kind: 'rejected', reason: rejection.reason };
     } finally {
       if (item.turn.permissionWait === permissionWait) item.turn.permissionWait = undefined;
       releaseAgentSwitchLock();
@@ -2818,7 +3302,7 @@ export function createTurnRunner(
         model: row.model,
         ...(row.effort ? { effort: row.effort } : {}),
         permissionMode: row.permissionMode,
-        ...(agentKind === 'acp' ? {} : { fastMode: row.fastMode }),
+        fastMode: row.fastMode,
         providerId: row.providerId,
         agentDeviceId: row.agentDeviceId ?? undefined,
         remoteHostId: row.remoteHostId ?? undefined,
@@ -2851,7 +3335,7 @@ export function createTurnRunner(
 
     const account = captureImAccountGeneration();
     const reason = observedCloses.get(previous);
-    if (runtime.claimQueuedInput && latestClosedSessions.get(sessionId) === previous && account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current &&
+    if (runtime.claimQueuedInput && latestClosedSessions.get(sessionId)?.deref() === previous && account !== null && subscribedMaker === maker && maker.getSession(sessionId) === current &&
         (reason === 'agent-switch' || reason === 'runtime-refresh') && maker.getSessionCloseReason(previous) === reason) {
       runtimeReplacements.set(previous, { next: current, account, reason });
     }
@@ -2876,19 +3360,21 @@ export function createTurnRunner(
     notificationReply: boolean | undefined,
     policy?: TurnPermissionPolicy,
   ): { kind: 'user'; surface: 'im' } {
-    const turnRequesterIsOwner = item.channelToolScope
-      ? item.channelToolScope.requesterIsOwner
-      : item.requesterIsOwner === true;
+    const turnRequesterIsOwner = resolveTurnRequesterIsOwner(
+      item.requesterIsOwner,
+      item.channelToolScope,
+    );
     if (channel === 'telegram' && ownsChannelOutput(state) && !notificationReply) {
-      return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy) as { kind: 'user'; surface: 'im' };
+      return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy, (item.channelToolScope?.chatKind ?? 'group') !== 'direct') as { kind: 'user'; surface: 'im' };
     }
     if (!turnRequesterIsOwner) {
       return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined) as { kind: 'user'; surface: 'im' };
     }
-    return { kind: 'user', surface: 'im' };
+    const origin = { kind: 'user', surface: 'im' } as const;
+    return (item.channelToolScope?.chatKind ?? 'group') === 'direct' ? ownerDirectImOrigin(origin) : origin;
   }
 
-  function telegramOriginForTurn(state: SessionState, userId: string, scopeKey: string | undefined, requesterIsOwner: boolean, policy?: TurnPermissionPolicy) {
+  function telegramOriginForTurn(state: SessionState, userId: string, scopeKey: string | undefined, requesterIsOwner: boolean, policy?: TurnPermissionPolicy, group = false) {
     const session = state.makerSession;
     const account = captureImAccountGeneration();
     const connected = im.getStatus?.();
@@ -2901,7 +3387,7 @@ export function createTurnRunner(
       state.replyRequesterIsOwner = requesterIsOwner;
       state.relayedTurn = true;
       updateReplyMediaScope(state);
-    }, policy ? { session, policy } : undefined, { guest: !requesterIsOwner });
+    }, policy ? { session, policy } : undefined, { guest: !requesterIsOwner, group });
   }
 
   function ownsChannelOutput(state: SessionState): boolean {
@@ -2919,7 +3405,7 @@ export function createTurnRunner(
       const botId = transport.getBotAppId();
       const owner = transport.getOwnerOpenId();
       const generation = captureImAccountGeneration();
-      const lane = state.scopeKey?.startsWith('feishu-topic:') ? state.scopeKey : state.userId;
+      const lane = isFeishuPrivateTopic(state.scopeKey) ? state.scopeKey : state.userId;
       const outputUserId = state.userId;
       const outputScopeKey = state.scopeKey;
       const root = state.workingDir;
@@ -2986,7 +3472,7 @@ export function createTurnRunner(
     if (state.waitingForAuthRetry || state.sendQueue.length === 0) return;
     if (state.queue.length > 0) return;
     if (state.scheduledTranspond || state.pendingTranspondFinals > 0) return;
-    if (state.makerSession.isTurnRunning()) {
+    if (state.makerSession.isTurnRunning() || runtime.isExecutionPaused(state.makerSession.id)) {
       armDispatchRetry(state, userId);
       return;
     }
@@ -3021,10 +3507,29 @@ export function createTurnRunner(
       };
     }
     state.sendQueue.shift();
-    void dispatchQueuedSend(state, userId, next).catch((err) => {
+    const rejectExternal = (reason: string) => {
+      if (next.queueMode !== 'external' || !next.turn.resolveTerminal) return;
+      next.turn.terminalKind = 'error';
+      next.turn.terminalErrorCode = reason;
+      settleTurnTerminal(next.turn);
+    };
+    void dispatchQueuedSend(state, userId, next).then(result => {
+      if (result.kind !== 'accepted' && result.reason !== 'queued_internally') rejectExternal(result.reason);
+    }).catch(async (err) => {
       const msg = err instanceof Error ? err.message : String(err);
-      if (claimedInputs.has(next)) settleClaim(next, normalizeSendError(err, 'session.send').reason);
+      const reason = normalizeSendError(err, 'session.send').reason;
+      if (claimedInputs.has(next)) settleClaim(next, reason);
+      rejectExternal(reason);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
+      if (isImAccountScopeClosedError(err)) return;
+      const index = state.queue.indexOf(next.turn);
+      if (index >= 0) state.queue.splice(index, 1);
+      next.turn.done = true;
+      clearActivityTicker(next.turn);
+      await completeTurnCallbackAfterAck(next.turn);
+      if (!finishDeferredDetachIfIdle(state) && sessionStates.get(next.rowId) === state && !state.disposalIntent) {
+        maybeDispatchNextQueued(state, userId);
+      }
     });
   }
 
@@ -3067,7 +3572,10 @@ export function createTurnRunner(
     return session.hasStartedClosing() ? 'closing' : null;
   }
 
-  async function ensureSessionWired(target: RouteTarget, userId: string): Promise<SessionState> {
+  async function ensureSessionWired(route: RouteTarget, userId: string): Promise<SessionState> {
+    const target = route.attached && isFeishuDirectRoot(channel, userId, route.scopeKey)
+      ? { ...route, scopeKey: undefined }
+      : route;
     const existing = sessionStates.get(target.row.id);
     if (existing) {
       if (existing.detachDrainPromise) {
@@ -3149,12 +3657,15 @@ export function createTurnRunner(
     turn: TurnState,
     finalView: string,
     options?: StreamingFinalizeOptions,
+    behavior?: { rethrow?: boolean },
   ): Promise<void> {
     const handle = turn.streamingHandle;
     if (!handle) return;
     try {
       if (output.kind === 'rich-card') {
-        for (const absPath of turn.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
+        for (const absPath of turn.mediaAbsPaths) {
+          if (!isDeliveredArtifact(turn, absPath)) handle.addExtraImageAbsPath?.(absPath);
+        }
       }
       if (options && (options.process || options.plan)) await handle.finalize(finalView, options);
       else await handle.finalize(finalView);
@@ -3163,6 +3674,7 @@ export function createTurnRunner(
         turn.terminalKind = 'error';
         turn.terminalErrorCode = 'terminal_output_commit_failed';
       }
+      if (behavior?.rethrow) throw err;
       log.warn(
         `streamingHandle.finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -3217,22 +3729,31 @@ export function createTurnRunner(
       setSessionEffort(row.id, startOverride.model ? startOverride.effort : (row.effort || undefined));
       setSessionFastMode(row.id, startOverride.fastMode ?? row.fastMode ?? false);
     }
-    const makerSession = await runtime.createSession({
-      id: row.id,
-      agentKind: row.agentKind,
-      workingDir: row.workingDir,
-      model: row.model,
-      ...(row.effort ? { effort: row.effort } : {}),
-      permissionMode: row.permissionMode,
-      fastMode: row.fastMode,
-      providerId: row.providerId,
-      agentDeviceId: row.agentDeviceId ?? undefined,
-      remoteHostId: row.remoteHostId ?? undefined,
-      ...startOverride,
-      title: preserveSessionConfig ? undefined : adapter.sessions.defaultTitle(userId),
-      vendorOptions,
-      resumeSessionId: row.sdkSessionId ?? undefined,
-    });
+    recordImStartupSuccess(row.id, 'im.wire.before-create-session');
+    let makerSession: MakerSession;
+    try {
+      makerSession = await runtime.createSession({
+        id: row.id,
+        agentKind: row.agentKind,
+        workingDir: row.workingDir,
+        model: row.model,
+        ...(row.effort ? { effort: row.effort } : {}),
+        permissionMode: row.permissionMode,
+        fastMode: row.fastMode,
+        providerId: row.providerId,
+        agentDeviceId: row.agentDeviceId ?? undefined,
+        remoteHostId: row.remoteHostId ?? undefined,
+        ...startOverride,
+        title: preserveSessionConfig ? undefined : adapter.sessions.defaultTitle(userId),
+        vendorOptions,
+        resumeSessionId: row.sdkSessionId ?? undefined,
+      });
+      recordImStartupSuccess(row.id, 'im.wire.create-session');
+    } catch (error) {
+      recordImStartupFailure(row.id, 'im.wire.create-session', error);
+      throw error;
+    }
+    recordImStartupSuccess(row.id, 'im.wire.after-create-session');
 
     wireSessionToIpcExternal(makerSession);
 
@@ -3256,6 +3777,7 @@ export function createTurnRunner(
       pendingTranspondTokenRate: null,
       pendingTranspondFinals: 0,
       relayedTurn: false,
+      mirrorLocalTurn: false,
     };
     sessionStates.set(row.id, state);
 
@@ -3284,7 +3806,7 @@ export function createTurnRunner(
       sharedPermission?: SharedPermission;
       requestId: string;
       request: InteractionRequest;
-      resolve: (decision: InteractionDecision) => void;
+      resolve: MigratedDecisionResolver;
     },
     userId: string,
     localSessionId: string,
@@ -3303,23 +3825,15 @@ export function createTurnRunner(
     if (!richIm) {
       try {
         if (adapter.handleTextInteraction) {
-          resolve(await adapter.handleTextInteraction(userId, req));
+          await resolveMigratedTextInteraction(adapter.handleTextInteraction, userId, req, resolve);
         } else {
           const kind = req.kind as InteractionDecision['kind'];
-          resolve(
-            kind === 'ask_user_question'
-              ? { kind, answers: {} }
-              : { kind, behavior: 'deny', reason: 'rich_output_not_supported' },
-          );
+          resolveMigratedFailure(kind, 'rich_output_not_supported', resolve);
         }
       } catch (err) {
         const kind = req.kind as InteractionDecision['kind'];
         const msg = err instanceof Error ? err.message : String(err);
-        resolve(
-          kind === 'ask_user_question'
-            ? { kind, answers: {} }
-            : { kind, behavior: 'deny', reason: `text interaction failed: ${msg}` },
-        );
+        resolveMigratedFailure(kind, `text interaction failed: ${msg}`, resolve);
       }
       return;
     }
@@ -3343,84 +3857,35 @@ export function createTurnRunner(
     }
     if (!spec) {
       const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: 'no_card' },
-      );
+      resolveMigratedFailure(kind, 'no_card', resolve);
       return;
     }
 
     const migratedSourceMessageId =
       sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
-    let messageId: string;
-    try {
-      const result = await richIm.sendInteractiveCard(userId, spec, {
-        threadTs: scopeKey,
-        ...(req.kind === 'permission'
-          ? groupApprovalOwnerDmOptions(migratedSourceMessageId)
-          : {}),
-      });
-      messageId = result.messageId;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.error(`publishMigrated sendInteractiveCard failed: ${msg}`);
-      const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: `card send failed: ${msg}` },
-      );
-      return;
-    }
-
-    try {
-      if (
-        req.kind === 'permission' &&
-        userId.startsWith('g/') &&
-        adapter.ui.cards.permission.dmRoutedNotice
-      ) {
-        try {
-          const notice = adapter.ui.cards.permission.dmRoutedNotice;
-          const text = typeof notice === 'function' ? notice(req.toolName) : notice;
-          await im.sendText(userId, text, {
-            threadTs: scopeKey,
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
+    await publishMigratedCard(req.requestId, req.kind, resolve,
+      () => richIm.sendInteractiveCard(userId, spec, { threadTs: scopeKey,
+        ...(req.kind === 'permission' ? groupApprovalOwnerDmOptions(migratedSourceMessageId) : {}) }),
+      { owner: pendingOwner, ...(req.kind === 'permission'
+        ? { permissionRequest: req, permissionCard: spec } : askMultiExtras(req)) },
+      message => log.error(message), async () => {
+        if (
+          req.kind === 'permission' &&
+          userId.startsWith('g/') &&
+          adapter.ui.cards.permission.dmRoutedNotice
+        ) {
+          try {
+            const notice = adapter.ui.cards.permission.dmRoutedNotice;
+            const text = typeof notice === 'function' ? notice(req.toolName) : notice;
+            await im.sendText(userId, text, {
+              threadTs: scopeKey,
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            log.warn(`dm routed notice send failed (non-fatal): ${msg}`);
+          }
         }
-      }
-      registerPendingExternal(
-        req.requestId,
-        req.kind as InteractionDecision['kind'],
-        messageId,
-        resolve,
-        (err) => {
-          const kind = req.kind as InteractionDecision['kind'];
-          resolve(
-            kind === 'ask_user_question'
-              ? { kind, answers: {} }
-              : { kind, behavior: 'deny', reason: err.message },
-          );
-        },
-        {
-          owner: pendingOwner,
-          ...(req.kind === 'permission'
-            ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } }
-            : askMultiExtras(req)),
-        },
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      log.error(`publishMigrated registerPendingExternal failed: ${msg}`);
-      const kind = req.kind as InteractionDecision['kind'];
-      resolve(
-        kind === 'ask_user_question'
-          ? { kind, answers: {} }
-          : { kind, behavior: 'deny', reason: `register failed: ${msg}` },
-      );
-    }
+      });
   }
 
   async function composeOrGenerateTitle(
@@ -3614,6 +4079,8 @@ export function createTurnRunner(
           transpondScheduledEvent(state, event);
         }
         if (isProductTurnDoneEvent(event) || isTerminalAgentErrorEvent(event)) {
+          if (state.mirrorLocalTurn) state.finalRouteCurrent = undefined;
+          state.mirrorLocalTurn = false;
           state.relayedTurn = false;
           updateReplyMediaScope(state);
           maybeDispatchNextQueued(state, userId);
@@ -3743,29 +4210,78 @@ export function createTurnRunner(
     return Array.from(new Set(urls));
   }
 
-  function handleToolResultFullEvent(state: SessionState, turn: TurnState, event: AgentEvent): void {
-    turn.hadOutput = true;
-    state.hasObservedProgress = true;
-    if (turn.presenter.applyToolResultFull(event)) {
-      ensureActivityTicker(turn);
-      void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
-    }
-    if (turn.allowedFileRoots.length === 0) return;
-    const extraAbsPaths = collectToolResultImages(turn.mediaAbsPaths, event);
-    if (extraAbsPaths.length === 0) return;
-    void ensureStreamingHandle(turn);
+  function canonicalArtifactPath(value: string): string {
+    return path.isAbsolute(value) ? path.resolve(value) : value;
   }
 
-  function collectToolResultImages(mediaAbsPaths: string[], event: AgentEvent): string[] {
+  function parseDeliveredArtifactMarkers(toolResultText: string): string[] {
+    if (!toolResultText.includes('deliveredArtifacts')) return [];
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(toolResultText);
+    } catch {
+      return [];
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    const record = parsed as { ok?: unknown; deliveredArtifacts?: unknown };
+    if (record.ok !== true) return [];
+    const raw = typeof record.deliveredArtifacts === 'string'
+      ? [record.deliveredArtifacts]
+      : record.deliveredArtifacts;
+    if (!Array.isArray(raw)) return [];
+    return Array.from(new Set(
+      raw
+        .filter((item): item is string => typeof item === 'string')
+        .map(item => item.trim())
+        .filter(item => item.length > 0),
+    ));
+  }
+
+  function resolveDeliveredArtifactPath(marker: string): string | null {
+    if (marker.startsWith('xdt-image://') || marker.startsWith('cindy-media://')) {
+      try {
+        return resolveImageUrl(marker);
+      } catch {
+        return null;
+      }
+    }
+    return path.isAbsolute(marker) ? marker : null;
+  }
+
+  function isDeliveredArtifact(target: MediaCollection, absPath: string, sourceUrl?: string): boolean {
+    const marks = target.deliveredArtifacts;
+    if (sourceUrl && marks.markers.has(sourceUrl)) return true;
+    if (marks.markers.has(absPath)) return true;
+    return marks.absPaths.has(canonicalArtifactPath(absPath));
+  }
+
+  function markDeliveredArtifacts(target: MediaCollection, markers: readonly string[]): void {
+    if (markers.length === 0) return;
+    for (const marker of markers) {
+      target.deliveredArtifacts.markers.add(marker);
+      target.deliveredArtifacts.markers.add(canonicalArtifactPath(marker));
+      const resolved = resolveDeliveredArtifactPath(marker);
+      if (resolved) target.deliveredArtifacts.absPaths.add(canonicalArtifactPath(resolved));
+    }
+    for (let index = target.mediaAbsPaths.length - 1; index >= 0; index -= 1) {
+      if (isDeliveredArtifact(target, target.mediaAbsPaths[index]!)) target.mediaAbsPaths.splice(index, 1);
+    }
+  }
+
+  function collectToolResultImages(target: MediaCollection, event: AgentEvent): string[] {
     const data = event.data as { fullText?: unknown } | null;
     if (!data || typeof data.fullText !== 'string') return [];
+    const markers = parseDeliveredArtifactMarkers(data.fullText);
+    if (markers.length > 0) markDeliveredArtifacts(target, markers);
     const urls = extractRenderableXdtImageUrls(data.fullText);
     const extraAbsPaths: string[] = [];
     for (const url of urls) {
       try {
         const absPath = resolveImageUrl(url);
-        if (!mediaAbsPaths.includes(absPath)) {
-          mediaAbsPaths.push(absPath);
+        if (isDeliveredArtifact(target, absPath, url)) continue;
+        const canonical = canonicalArtifactPath(absPath);
+        if (!target.mediaAbsPaths.some(existing => canonicalArtifactPath(existing) === canonical)) {
+          target.mediaAbsPaths.push(absPath);
           extraAbsPaths.push(absPath);
         }
       } catch (err) {
@@ -3774,6 +4290,19 @@ export function createTurnRunner(
       }
     }
     return extraAbsPaths;
+  }
+
+  function handleToolResultFullEvent(state: SessionState, turn: TurnState, event: AgentEvent): void {
+    turn.hadOutput = true;
+    state.hasObservedProgress = true;
+    if (turn.presenter.applyToolResultFull(event)) {
+      ensureActivityTicker(turn);
+      void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
+    }
+    if (turn.allowedFileRoots.length === 0) return;
+    const extraAbsPaths = collectToolResultImages(turn, event);
+    if (extraAbsPaths.length === 0) return;
+    void ensureStreamingHandle(turn);
   }
 
   function usesStructuredPlanPanel(turn: TurnState): boolean {
@@ -3843,10 +4372,31 @@ export function createTurnRunner(
     void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
   }
 
-  function showRecoveryNotice(turn: TurnState, notice: string): void {
-    if (!setActivityNotice(turn.presenter.activity, notice)) return;
+  function showRecoveryNotice(turn: TurnState, notice: string, isCurrent?: () => boolean): void {
+    if (isCurrent?.() === false || !setActivityNotice(turn.presenter.activity, notice)) return;
     ensureActivityTicker(turn);
-    void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
+    void ensureStreamingHandle(turn).then((h) => {
+      if (!turn.done && isCurrent?.() !== false) replaceTurnStream(h, turn);
+    });
+  }
+
+  function updateStartupSourceSwitchNotice(turn: TurnState, notice: string): void {
+    if (turn.preWireSourceSwitchNotice) {
+      turn.preWireSourceSwitchNotice = notice;
+    } else {
+      showRecoveryNotice(turn, notice);
+    }
+  }
+
+  function flushPreWireSourceSwitchNotice(state: SessionState, { rowId, turn }: QueuedSend): void {
+    const notice = turn.preWireSourceSwitchNotice;
+    if (!notice) return;
+    turn.preWireSourceSwitchNotice = null;
+    const recoveryGeneration = turn.overloadRetryGeneration;
+    const isCurrent = () => sessionStates.get(rowId) === state && !state.disposalIntent
+      && state.queue[0] === turn && !turn.done && !turn.stopRequested
+      && turn.overloadRetryGeneration === recoveryGeneration;
+    showRecoveryNotice(turn, notice, isCurrent);
   }
 
   function handleRetryNoticeEvent(turn: TurnState, event: AgentEvent): void {
@@ -4028,6 +4578,7 @@ export function createTurnRunner(
   }
 
   function transpondScheduledEvent(state: SessionState, event: AgentEvent): void {
+    if (state.mirrorLocalTurn && event.type !== 'text' && event.type !== 'done' && event.type !== 'error') return;
     if (event.type === 'status') {
       if (state.scheduledTranspond) {
         applyStatusTokenRate(state.scheduledTranspond.activity, event.data);
@@ -4057,6 +4608,7 @@ export function createTurnRunner(
         sentStructuredPlan: false,
         buffer: '',
         mediaAbsPaths: [],
+        deliveredArtifacts: { markers: new Set(), absPaths: new Set() },
         streamingHandle: null,
         streamingHandlePromise: null,
       };
@@ -4079,12 +4631,9 @@ export function createTurnRunner(
           refreshTranspondToolActivity(state, t);
         }
         if (state.makerSession.remoteHostId) return;
-        const paths = collectToolResultImages(t.mediaAbsPaths, event);
+        const paths = collectToolResultImages(t, event);
         if (paths.length && richIm && !t.held) {
-          void ensureTranspondHandle(state, t).then((handle) => {
-            if (sessionStates.get(state.makerSession.id) !== state) return;
-            for (const absPath of paths) handle.addExtraImageAbsPath?.(absPath);
-          }).catch((err) => log.warn('transpond media failed (non-fatal)', err));
+          void ensureTranspondHandle(state, t).catch((err) => log.warn('transpond media failed (non-fatal)', err));
         }
         return;
       }
@@ -4118,6 +4667,14 @@ export function createTurnRunner(
       }
       case 'done':
         if ((event.data as { silentStop?: boolean } | null)?.silentStop === true) {
+          if (state.mirrorLocalTurn) {
+            state.scheduledTranspond = null;
+            clearSilentStopSettleWait(t);
+            clearTranspondTicker(t);
+            clearRunningIndicators(t.activity);
+            t.streamingHandle?.close();
+            return;
+          }
           waitForSilentStopSettled(state, t, (reason) => {
             if (state.scheduledTranspond !== t) return;
             void finalizeTranspond(
@@ -4130,7 +4687,7 @@ export function createTurnRunner(
         return void finalizeTranspond(state, null, event);
       case 'error':
         if (isTerminalAgentErrorEvent(event)) {
-          return void finalizeTranspond(state, terminalErrorText(event.data));
+          return void finalizeTranspond(state, event);
         }
         {
           const notice = turnRetryNotice(event.data, { channel });
@@ -4144,12 +4701,13 @@ export function createTurnRunner(
     }
   }
 
-  async function finalizeTranspond(state: SessionState, errMsg: string | null, completion?: AgentEvent): Promise<void> {
+  async function finalizeTranspond(state: SessionState, failure: string | AgentEvent | null, completion?: AgentEvent): Promise<void> {
     const deliveryGeneration = captureImAccountGeneration();
     const t = state.scheduledTranspond;
     if (!t) return;
+    const mirrorLocal = state.mirrorLocalTurn;
     state.scheduledTranspond = null;
-    const silenced = !errMsg && state.botLane !== 'channel' &&
+    const silenced = !failure && state.botLane !== 'channel' &&
       isSilencedTurnEvent(state.makerSession.id, completion ?? { turnOrigin: t.origin });
     state.pendingTranspondFinals += 1;
     clearSilentStopSettleWait(t);
@@ -4165,6 +4723,38 @@ export function createTurnRunner(
     const completionPlan = completionData?.plan;
     if (Array.isArray(completionPlan)) applyPlanTerminalSnapshot(t.activity, completionPlan);
     try {
+      if (mirrorLocal) {
+        if (failure || aborted) return;
+        const body = composeOutboundBody(t.buffer, true).trim();
+        if (!body) return;
+        const peerId = state.userId;
+        const threadTs = state.scopeKey;
+        if (sessionStates.get(state.makerSession.id) !== state) return;
+        if (t.finalRouteCurrent && !(await t.finalRouteCurrent())) return;
+        if (sessionStates.get(state.makerSession.id) !== state) return;
+        try {
+          const sent = await im.sendMarkdownText(peerId, body, { threadTs });
+          if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;
+        } catch (error) {
+          const code = error && typeof error === 'object' && 'code' in error
+            && typeof (error as { code?: unknown }).code === 'string'
+            && /^[A-Za-z0-9_.:-]{1,64}$/.test((error as { code: string }).code)
+            ? (error as { code: string }).code : 'SEND_FAILED';
+          log.warn(`mirrored local reply send failed (non-fatal): ${code}`);
+        }
+        return;
+      }
+      let errMsg: string | null = null;
+      if (failure && typeof failure !== 'string') {
+        const engine = state.providerId === undefined && state.makerSession.agentKind === 'acp'
+          ? await readLocalSignInEngineAsync(state)
+          : readLocalSignInEngineForSession(state);
+        errMsg = actionRequiredNotice(failure.data, engine)
+          ?? (engine ? subscriptionAccountErrorNotice(failure.data, engine) : null)
+          ?? terminalErrorText(failure.data);
+      } else {
+        errMsg = failure;
+      }
       if (silenced && !t.streamingHandlePromise) return;
       if (t.planHistoryReady) await t.planHistoryReady;
       if (sessionStates.get(state.makerSession.id) !== state) return;
@@ -4187,14 +4777,23 @@ export function createTurnRunner(
         }
       }
       const projectedBody = composeOutboundBody(t.buffer, true);
+      let unsentTextImages = 0;
+      const unsentTextPaths = new Set<string>();
       if (output.kind === 'chunked-text' && !state.makerSession.remoteHostId && projectedBody.includes('![')) {
         const materialized = await materializeLocalMarkdownImages({
           text: projectedBody, workingDir: state.workingDir, sessionId: state.makerSession.id,
-          maxImages: 4, existingAbsPaths: t.mediaAbsPaths,
+          maxImages: 4, existingAbsPaths: t.mediaAbsPaths, separateUnsentCount: true,
         });
         t.buffer = materialized.text;
         for (const absPath of materialized.absPaths) {
+          if (isDeliveredArtifact(t, absPath)) continue;
           if (!t.mediaAbsPaths.includes(absPath)) t.mediaAbsPaths.push(absPath);
+        }
+        unsentTextImages = materialized.unsentImages ?? 0;
+        for (const absPath of materialized.unsentAbsPaths ?? []) unsentTextPaths.add(absPath);
+        if (unsentTextImages > 0 && t.mediaAbsPaths.length === 0) {
+          t.buffer = withUnsentImagesNotice(t.buffer, unsentTextImages);
+          unsentTextImages = 0;
         }
       } else if (output.kind === 'rich-card' && !state.makerSession.remoteHostId && projectedBody.includes('![')) {
         t.buffer = await materializeLocalMarkdownImageRefs({ text: projectedBody, sessionId: state.makerSession.id })
@@ -4202,7 +4801,7 @@ export function createTurnRunner(
       }
       if (sessionStates.get(state.makerSession.id) !== state) return;
       const fallbackPlan =
-        errMsg || aborted || !t.buffer.trim() ? buildPlanSnapshot(t.activity) : null;
+        errMsg || aborted || (!t.buffer.trim() && unsentTextImages === 0) ? buildPlanSnapshot(t.activity) : null;
       const structuredTranspondPlan =
         fallbackPlan && channel === 'feishu' ? fallbackPlan : null;
       const planMarkdown =
@@ -4214,20 +4813,45 @@ export function createTurnRunner(
         planMarkdown ? { planMarkdown } : undefined,
       );
       const body = errMsg ? [base, ui.agent.runtimeError(errMsg)].filter(Boolean).join('\n\n') : base;
+      const routeStillCurrent = async (): Promise<boolean> => {
+        if (sessionStates.get(state.makerSession.id) !== state) return false;
+        if (!t.finalRouteCurrent) return true;
+        return await t.finalRouteCurrent() && sessionStates.get(state.makerSession.id) === state;
+      };
+      if (!await routeStillCurrent()) return;
       if (output.kind === 'chunked-text') {
-        if (body) {
-          await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
+        const trimmedBody = (channel === 'imessage' ? markdownToBlueBubblesText(body) : body).trim();
+        if (trimmedBody && !(channel === 'imessage' && trimmedBody === 'NO_REPLY')) {
+          const sent = await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
+          if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;
         }
-        for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
-          if (sessionStates.get(state.makerSession.id) !== state) return;
-          await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
+        let unsentImages = unsentTextImages + t.mediaAbsPaths.slice(4).filter((absPath) => !unsentTextPaths.has(absPath)).length;
+        const reportUnsentImages = async () => {
+          if (unsentImages > 0 && await routeStillCurrent()) {
+            await im.sendMarkdownText(state.userId, imText('imBot.text.shared.images.notSent', { count: unsentImages }), {
+              threadTs: state.scopeKey,
+            });
+          }
+        };
+        try {
+          for (const absPath of t.mediaAbsPaths.slice(0, 4)) {
+            if (!await routeStillCurrent()) return;
+            const sent = await im.sendFile(state.userId, absPath, undefined, { threadTs: state.scopeKey });
+            if (!sent.ok && channel === 'imessage' && t.finalRouteCurrent) return;
+            if (!sent.ok && sent.reason !== 'SEND_FAIL' && !unsentTextPaths.has(absPath)) unsentImages += 1;
+          }
+        } catch (error) {
+          await reportUnsentImages().catch(() => log.warn('unsent image notice failed'));
+          throw error;
         }
+        await reportUnsentImages();
         return;
       }
-      if (t.finalRouteCurrent && (!await t.finalRouteCurrent() || sessionStates.get(state.makerSession.id) !== state)) return;
       const handle = await ensureTranspondHandle(state, t);
       if (sessionStates.get(state.makerSession.id) !== state) return;
-      if (t.held) for (const absPath of t.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
+      for (const absPath of t.mediaAbsPaths) {
+        if (!isDeliveredArtifact(t, absPath)) handle.addExtraImageAbsPath?.(absPath);
+      }
       const transpondProcess =
         !errMsg && !aborted && channel === 'feishu' && t.activity.plan.length > 0
           ? buildActivityRecord(t.activity, Date.now())
@@ -4236,12 +4860,13 @@ export function createTurnRunner(
       else if (structuredTranspondPlan) await handle.finalize(body, { plan: structuredTranspondPlan });
       else await handle.finalize(body);
     } catch (err) {
-      if (deliveryGeneration !== null && isImAccountGenerationCurrent(deliveryGeneration) &&
+      if (!mirrorLocal && deliveryGeneration !== null && isImAccountGenerationCurrent(deliveryGeneration) &&
           sessionStates.get(state.makerSession.id) === state) {
         try { await adapter.reportDeliveryFailure?.(state.makerSession.id); }
         catch { log.warn('channel delivery failure notice could not be persisted'); }
       }
-      log.warn(
+      if (mirrorLocal) log.warn('mirrored local reply finalize failed (non-fatal)');
+      else log.warn(
         `transpond finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
@@ -4285,6 +4910,9 @@ export function createTurnRunner(
     const releaseHostLease = turn.hostTurnLeaseRelease;
     turn.hostTurnLeaseRelease = null;
     releaseHostLease?.();
+    const releaseGuestMemoryGuard = turn.guestMemoryGuardRelease;
+    turn.guestMemoryGuardRelease = null;
+    releaseGuestMemoryGuard?.();
   }
 
   function dropInteractionCard(requestId: string, reason: string): boolean {
@@ -4351,7 +4979,7 @@ export function createTurnRunner(
   function beginOutboundTurnFor(turn: TurnState): void {
     if (turn.outboundTurnToken !== null || !richIm?.beginOutboundTurn) return;
     try {
-      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId);
+      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId, turn.userMessageId ?? undefined);
     } catch (err) {
       log.warn(
         `beginOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
@@ -4360,6 +4988,7 @@ export function createTurnRunner(
   }
 
   function endOutboundTurnFor(turn: TurnState): void {
+    stopTypingFor(turn);
     const token = turn.outboundTurnToken;
     if (token === null) return;
     turn.outboundTurnToken = null;
@@ -4370,6 +4999,24 @@ export function createTurnRunner(
         `endOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  function buildImAutoReviewSendOptions(...args: Parameters<typeof buildImAutoReviewSendOptionsImpl>) {
+    const result = buildImAutoReviewSendOptionsImpl(...args);
+    if (args[4]) startTypingFor(args[2].turn);
+    return result;
+  }
+
+  function startTypingFor(turn: TurnState): void {
+    if (turn.typingStarted || !im.setTyping) return;
+    turn.typingStarted = true;
+    void im.setTyping(turn.userId, true).catch(() => {});
+  }
+
+  function stopTypingFor(turn: TurnState): void {
+    if (!turn.typingStarted) return;
+    turn.typingStarted = false;
+    void im.setTyping?.(turn.userId, false).catch(() => {});
   }
 
   function completeTurnCallback(turn: TurnState): void {
@@ -4412,6 +5059,33 @@ export function createTurnRunner(
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
     }
+  }
+
+  async function readLocalSignInEngineAsync(state: SessionState, session = state.makerSession) {
+    if (session.agentDeviceId || session.remoteHostId) return undefined;
+    if (state.providerId === undefined && session.agentKind === 'acp') {
+      const rowId = session.id;
+      const persisted = await repo.peekSessionById(rowId).catch(() => null);
+      const dbRow = persisted
+        ? null
+        : await getDbClient()
+            .drizzle.select({ providerId: sessionsTable.providerId })
+            .from(sessionsTable)
+            .where(eq(sessionsTable.id, rowId))
+            .limit(1)
+            .then((rows) => rows[0] ?? null)
+            .catch(() => null);
+      const providerId = persisted?.providerId ?? dbRow?.providerId ?? null;
+      if (sessionStates.get(rowId) === state && state.providerId === undefined) {
+        state.providerId = providerId;
+      }
+      return readLocalSignInEngine({
+        providerId,
+        remoteHostId: session.remoteHostId,
+        agentDeviceId: session.agentDeviceId,
+      });
+    }
+    return readLocalSignInEngineForSession(state, session);
   }
 
   async function formatPersonalImFailureMessage(
@@ -4484,11 +5158,37 @@ export function createTurnRunner(
     if (index >= 0) {
       state.queue.splice(index, 1);
     }
-    if (failure.recordFailure && !claimed) {
-      await recordDispatchError(state.makerSession.id, failure.source, failure.category ?? failure.reason, failure.rawError, failure.turn.recordTopicError);
+    failure.turn.done = true;
+    clearActivityTicker(failure.turn);
+    if (!failure.turn.streamingHandle && failure.turn.streamingHandlePromise) {
+      try {
+        await failure.turn.streamingHandlePromise;
+      } catch {
+      }
     }
-    if (!claimed) await completeTurnCallbackAfterAck(failure.turn);
+    const engine = state.providerId === undefined && state.makerSession.agentKind === 'acp'
+      ? await readLocalSignInEngineAsync(state)
+      : readLocalSignInEngineForSession(state);
+    if (failure.recordFailure && !claimed) {
+      await recordDispatchError(
+        state.makerSession.id, failure.source, failure.category ?? failure.reason,
+        failure.rawError, failure.turn.recordTopicError, engine,
+      );
+    }
+    if (claimed && failure.turn.queueMode === 'external') {
+      if (!settleClaim(item, failure.reason)) return;
+      await completeTurnCallbackAfterAck(failure.turn);
+    } else if (!claimed) {
+      await completeTurnCallbackAfterAck(failure.turn);
+    }
     if (failure.turn.queueMode === 'internal') {
+      let deliveryStage:
+        | 'prepare_notice'
+        | 'early_reject'
+        | 'chunked_commit_final'
+        | 'rich_card_commit_final'
+        | 'stream_finalize'
+        | 'send_text' = 'prepare_notice';
       try {
         const policyUnsupported = failure.reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED');
         const [, unsupportedKind = '', rejectedMode = ''] = failure.reason.split(':');
@@ -4500,8 +5200,7 @@ export function createTurnRunner(
         const friendlyError =
           !movedNotice && !policyUnsupported && failure.rawError !== undefined
             ? await formatPersonalImFailureMessage(
-              failure.rawError, state.makerSession.id, undefined,
-              readLocalSignInEngineForSession(state),
+              failure.rawError, state.makerSession.id, undefined, engine,
             ).catch(() => null)
             : null;
         const message = movedNotice
@@ -4518,6 +5217,7 @@ export function createTurnRunner(
           if (!settleClaim(item, failure.reason, message, Boolean(failure.recordFailure && failure.turn.recordTopicError))) return;
           await completeTurnCallbackAfterAck(failure.turn);
         }
+        deliveryStage = 'early_reject';
         const consumed =
           (await failure.onEarlyReject?.(failure.reason, message)) ?? false;
         if (!consumed) {
@@ -4525,6 +5225,7 @@ export function createTurnRunner(
             output.kind === 'chunked-text' &&
             failure.turn.chunkedReplyBegun
           ) {
+            deliveryStage = 'chunked_commit_final';
             await output.commitFinal({
               userId,
               text: message,
@@ -4532,45 +5233,130 @@ export function createTurnRunner(
               threadTs: failure.turn.scopeKey,
               errorCode: failure.reason,
             });
+          } else if (output.kind === 'rich-card' && output.commitFinal && failure.turn.streamingHandle && failure.turn.userMessageId) {
+            deliveryStage = 'rich_card_commit_final';
+            failure.turn.streamingHandle.close();
+            await output.commitFinal({
+              userId,
+              text: message,
+              terminal: 'error',
+              errorCode: failure.reason,
+              inputMessageId: failure.turn.userMessageId,
+              progressMessageId: failure.turn.streamingHandle.messageId,
+              mediaAbsPaths: failure.turn.mediaAbsPaths,
+              allowedFileRoots: failure.turn.allowedFileRoots,
+              threadTs: failure.turn.scopeKey,
+            });
+          } else if (failure.turn.streamingHandle) {
+            deliveryStage = 'stream_finalize';
+            await finalizeTurnStream(failure.turn, message, undefined, { rethrow: true });
           } else {
+            deliveryStage = 'send_text';
             await sendTextClaimingOpener(userId, message, failure.turn.scopeKey);
           }
         }
-        const fixAgentKind = state.makerSession.agentKind;
-        if (
-          policyUnsupported &&
-          unsupportedKind === 'mode' &&
-          fixAgentKind !== 'acp' &&
-          adapter.ui.cards.permissionModeFix &&
-          output.kind === 'rich-card' &&
-          userId.startsWith('g/')
-        ) {
-          try {
-            const [{ readSessionTitle }] = await Promise.all([import('./controlProjects')]);
-            let sessionTitle = '';
-            try {
-              sessionTitle = (await readSessionTitle(state.makerSession.id)) ?? '';
-            } catch {
-            }
-            const fixSpec = cards.buildPermissionModeFixCard({
-              sessionId: state.makerSession.id,
-              agentKind: fixAgentKind,
-              sessionTitle: sessionTitle || state.makerSession.id.slice(-8),
-            });
-            await output.im.sendInteractiveCard(userId, fixSpec, { deliverToOwnerDm: true });
-            log.info(
-              `permissionModeFix card sent to owner DM for session=...${state.makerSession.id.slice(-8)}`,
-            );
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            log.warn(`permissionModeFix card send failed (non-fatal): ${msg}`);
-          }
-        }
-      } catch {
+        await sendPermissionModeFixCardIfApplicable(
+          state.makerSession.id,
+          state.makerSession.agentKind,
+          userId,
+          policyUnsupported,
+          unsupportedKind,
+        );
+      } catch (deliveryErr) {
+        log.warn('pre-dispatch failure notice delivery failed', {
+          operation: 'im.pre_dispatch_failure_notice',
+          stage: deliveryStage,
+          diagnosticCode: classifyPreDispatchNoticeDeliveryErrorCode(deliveryErr),
+          channel,
+          sessionId: hashLogSessionId(state.makerSession.id),
+          failureReason: failure.reason,
+        });
       }
     }
     if (finishDeferredDetachIfIdle(state)) return;
     maybeDispatchNextQueued(state, userId);
+  }
+
+  async function sendPermissionModeFixCardIfApplicable(
+    sessionId: string,
+    fixAgentKind: MakerSession['agentKind'],
+    userId: string,
+    policyUnsupported: boolean,
+    unsupportedKind: string,
+  ): Promise<void> {
+    if (
+      !policyUnsupported ||
+      unsupportedKind !== 'mode' ||
+      fixAgentKind === 'acp' ||
+      !adapter.ui.cards.permissionModeFix ||
+      output.kind !== 'rich-card' ||
+      !userId.startsWith('g/')
+    ) {
+      return;
+    }
+    try {
+      const [{ readSessionTitle }] = await Promise.all([import('./controlProjects')]);
+      let sessionTitle = '';
+      try {
+        sessionTitle = (await readSessionTitle(sessionId)) ?? '';
+      } catch {
+      }
+      const fixSpec = cards.buildPermissionModeFixCard({
+        sessionId,
+        agentKind: fixAgentKind,
+        sessionTitle: sessionTitle || sessionId.slice(-8),
+      });
+      await output.im.sendInteractiveCard(userId, fixSpec, { deliverToOwnerDm: true });
+      log.info(
+        `permissionModeFix card sent to owner DM for session=...${sessionId.slice(-8)}`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      log.warn(`permissionModeFix card send failed (non-fatal): ${msg}`);
+    }
+  }
+
+  async function finishOverloadTurnPolicyFailure(
+    state: SessionState,
+    userId: string,
+    turn: TurnState,
+    item: QueuedSend,
+    reason: string,
+    isStillCurrent: () => boolean,
+  ): Promise<void> {
+    const [, unsupportedKind = '', rejectedMode = ''] = reason.split(':');
+    const unsupportedEngine = unsupportedKind === 'agent';
+    const sessionId = state.makerSession.id;
+    const fixAgentKind = state.makerSession.agentKind;
+    const fixUserId = turn.userId;
+    const movedNotice = taskMoveImNotice(sessionId);
+    const unsupportedCopy = unsupportedEngine
+      ? adapter.ui.error?.agentUnsupported
+      : adapter.ui.error?.permissionModeUnsupported;
+    const message = movedNotice ?? (unsupportedCopy
+      ? (typeof unsupportedCopy === 'function' ? unsupportedCopy(rejectedMode) : unsupportedCopy)
+      : dispatchFailureNotice(reason));
+    turn.overloadRetryPending = true;
+    if (
+      turn.queueMode === 'internal'
+      && !item.protectedContent
+      && !turn.stopRequested
+      && !state.disposalIntent
+    ) {
+      if (unsupportedEngine) {
+        await recordDispatchError(sessionId, `${channel}-runner`, reason, undefined, turn.recordTopicError);
+      } else if (turn.recordTopicError) {
+        turn.recordTopicError(message);
+      }
+    }
+    if (!isStillCurrent() || state.disposalIntent) return;
+    await handleTurnErrorAsync(state, userId, { message: reason }, {
+      displayMessage: message,
+      terminalErrorCode: reason,
+    });
+    if (!state.disposalIntent) {
+      await sendPermissionModeFixCardIfApplicable(sessionId, fixAgentKind, fixUserId, true, unsupportedKind);
+    }
   }
 
   function buildSendContext(sessionId: string): string {
@@ -4595,6 +5381,7 @@ export function createTurnRunner(
   ): Promise<ImTurnDispatch> {
     const { row, scopeKey } = target;
     const normalized = normalizeSendError(err, source);
+    recordImStartupFailure(row.id, 'im.wire.reject', err, { reason: normalized.reason });
     const engine = readLocalSignInEngine(row);
     const friendly = await formatPersonalImFailureMessage(err, row.id, {
       modelLabel: row.model, agentDeviceId: row.agentDeviceId,
@@ -4610,7 +5397,7 @@ export function createTurnRunner(
     log.error(`${channel} ${stage} failed before dispatch`, {
       kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason, error: normalized.error,
     });
-    if (!args.protectedContent && !unavailable) await recordDispatchError(row.id, source, reason, err, args.recordTopicError);
+    if (!args.protectedContent && !unavailable) await recordDispatchError(row.id, source, reason, err, args.recordTopicError, engine);
     if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
     if (args.queueMode === 'internal') {
       try {
@@ -4627,14 +5414,21 @@ export function createTurnRunner(
     });
   }
 
-  async function recordDispatchError(sessionId: string, source: string, reason: string, error: unknown, recordTopicError?: RecordTopicError): Promise<void> {
+  async function recordDispatchError(
+    sessionId: string,
+    source: string,
+    reason: string,
+    error: unknown,
+    recordTopicError?: RecordTopicError,
+    engine?: ReturnType<typeof readLocalSignInEngine>,
+  ): Promise<void> {
     try {
       const remoteCode = extractRemoteAgentErrorCode(error);
       const policyNotice = reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:')
         ? adapter.ui.error?.agentUnsupported : undefined;
-      const message = policyNotice ?? terminalErrorNotice(remoteCode ? `[${remoteCode}]` : error, {
+      const message = policyNotice ?? terminalErrorNotice(readAcpStartupActionRequired(error) ?? (remoteCode ? `[${remoteCode}]` : error), {
         surface: 'personal', supportsModelCommand: richIm !== null,
-      }) ?? dispatchFailureNotice(reason);
+      }, engine) ?? dispatchFailureNotice(reason);
       if (recordTopicError) return recordTopicError(message, { source, reason });
       await runtime.persistDispatchError(sessionId, { source, reason, message });
     } catch {
@@ -4647,6 +5441,15 @@ export function createTurnRunner(
     normalized: { source: string; reason: string; error: SanitizedSendOutcomeError },
     engine?: ReturnType<typeof readLocalSignInEngine>,
   ): { reason: string; text: string; localizedError?: string } {
+    const actionRequired = readAcpStartupActionRequired(err);
+    if (actionRequired) {
+      const localizedError = actionRequiredNotice(actionRequired, engine) ?? actionRequired.message;
+      return {
+        reason: ACP_ACTION_REQUIRED_REASON,
+        text: imText('imBot.text.shared.turn.error', { message: localizedError }),
+        localizedError,
+      };
+    }
     const localizedError = subscriptionAccountErrorNotice(err, engine);
     if (localizedError) {
       const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
@@ -4669,8 +5472,8 @@ export function createTurnRunner(
     sessionId: string,
     err: unknown,
     opts: { hasImages: boolean; allowAccountSwitch: boolean; isCurrent?: () => boolean },
-  ): Promise<'switched' | 'account-switched' | 'none'> {
-    if (opts.isCurrent?.() === false || !isPreDispatchFallbackCandidateError(err)) return 'none';
+  ): Promise<{ kind: 'switched'; notice: string } | { kind: 'account-switched' } | { kind: 'none' }> {
+    if (opts.isCurrent?.() === false || readAcpStartupActionRequired(err) || !isPreDispatchFallbackCandidateError(err)) return { kind: 'none' };
     const allowPoolSwitch = opts.allowAccountSwitch && isPreDispatchAccountSwitchError(err);
     const [modelGroupAutoSwitch, botFallback, canSwitchAccount] = await Promise.all([
       deps.canUseModelGroupOverloadFallback
@@ -4683,7 +5486,7 @@ export function createTurnRunner(
         ? deps.canSwitchAccount(sessionId).catch(() => false)
         : Promise.resolve(false),
     ]);
-    if (opts.isCurrent?.() === false) return 'none';
+    if (opts.isCurrent?.() === false) return { kind: 'none' };
     if (modelGroupAutoSwitch && deps.tryModelGroupOverloadFallback) {
       const decision = decideChannelFallbackRecovery({
         errorData: err,
@@ -4707,7 +5510,12 @@ export function createTurnRunner(
             allowBotFallback: decision.allowBotFallback,
             isCurrent: opts.isCurrent,
           });
-          if (fallbackResult.outcome === 'switched') return 'switched';
+          if (fallbackResult.outcome === 'switched') {
+            return {
+              kind: 'switched',
+              notice: formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause),
+            };
+          }
         } catch (fallbackErr) {
           if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
           log.warn(
@@ -4715,12 +5523,12 @@ export function createTurnRunner(
           );
         }
       }
-      return 'none';
+      return { kind: 'none' };
     }
     if (canSwitchAccount && deps.prepareUnhealthySession) {
       try {
         const switched = await deps.prepareUnhealthySession(sessionId);
-        if (switched) return 'account-switched';
+        if (switched) return { kind: 'account-switched' };
       } catch (accountErr) {
         if (isImAccountScopeClosedError(accountErr)) throw accountErr;
         log.warn(
@@ -4728,7 +5536,7 @@ export function createTurnRunner(
         );
       }
     }
-    if (opts.isCurrent?.() === false) return 'none';
+    if (opts.isCurrent?.() === false) return { kind: 'none' };
     if (botFallback && deps.tryModelGroupOverloadFallback) {
       const decision = decideChannelFallbackRecovery({
         errorData: err,
@@ -4752,7 +5560,12 @@ export function createTurnRunner(
             allowBotFallback: true,
             isCurrent: opts.isCurrent,
           });
-          if (fallbackResult.outcome === 'switched') return 'switched';
+          if (fallbackResult.outcome === 'switched') {
+            return {
+              kind: 'switched',
+              notice: formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause),
+            };
+          }
         } catch (fallbackErr) {
           if (isImAccountScopeClosedError(fallbackErr)) throw fallbackErr;
           log.warn(
@@ -4761,11 +5574,7 @@ export function createTurnRunner(
         }
       }
     }
-    return 'none';
-  }
-
-  function hashLogSessionId(sessionId: string): string {
-    return `session:${createHash('sha256').update(sessionId).digest('hex').slice(0, 12)}`;
+    return { kind: 'none' };
   }
 
   function normalizeSendError(err: unknown, source = 'session.prepare'): {
@@ -4905,13 +5714,14 @@ export function createTurnRunner(
             terminal: turn.terminalKind,
             threadTs: turn.scopeKey,
             ...(turn.mediaAbsPaths.length > 0 ? { mediaAbsPaths: turn.mediaAbsPaths } : {}),
+            ...(turn.unsentImagesReported ? { unsentImagesReported: true } : {}),
             allowedFileRoots: turn.allowedFileRoots,
             ...(turn.terminalErrorCode ? { errorCode: turn.terminalErrorCode } : {}),
           });
         }
       },
       addExtraImageAbsPath(absPath: string) {
-        if (!turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
+        if (!isDeliveredArtifact(turn, absPath) && !turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
       },
       close() {
         closed = true;
@@ -4957,6 +5767,7 @@ export function createTurnRunner(
     fromStartupFailure = false,
   ): Promise<void> {
     const rowId = state.makerSession.id;
+    turn.preWireSourceSwitchNotice = null;
     turn.overloadRetryPending = true;
     turn.overloadRetryGeneration += 1;
     const generation = turn.overloadRetryGeneration;
@@ -5034,8 +5845,9 @@ export function createTurnRunner(
     releaseTurnInteractionRoute(turn, 'overload_retry');
     turn.releaseHeadlessSetupTurn?.();
     turn.releaseHeadlessSetupTurn = null;
+    stopTypingFor(turn);
     turn.overloadRetryCount += 1;
-    showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
+    if (!runtime.isExecutionPaused(rowId)) showRecoveryNotice(turn, formatChannelRecoveryNotice(decision, errData));
     if (decision.action === 'switch-model-group') {
       log.warn(
         `[${channel}/turn] switching Smart Routing/companion source (session=...${rowId.slice(-8)}, cause=${decision.cause}, totalAttempt=${turn.overloadRetryCount}/${decision.maxTotalAttempts}, hasOutput=${turn.hadOutput})`,
@@ -5090,9 +5902,15 @@ export function createTurnRunner(
       fallbackReason?: string;
       allowBotFallback?: boolean;
       turnPolicyUnsupported?: true;
+      turnPolicyFailureReason?: string;
       requireAccountSwitch?: boolean;
       acpTransientRebuild?: boolean;
       failingSession?: MakerSession;
+      resumed?: {
+        handoff?: string;
+        sourceSwitch?: { from: string; to: string };
+        continuationClientId?: string;
+      };
     },
   ): Promise<void> {
     const rowId = state.makerSession.id;
@@ -5109,11 +5927,21 @@ export function createTurnRunner(
       await handleTurnErrorAsync(state, userId, errData);
       return;
     }
+    const defer = (next: typeof plan) => {
+      turn.overloadRetryPending = true;
+      turn.overloadRetryTimer = setTimeout(() => {
+        turn.overloadRetryTimer = null;
+        void executeOverloadRetryAsync(state, userId, turn, errData, generation, next);
+      }, DISPATCH_RETRY_MS);
+      turn.overloadRetryTimer.unref?.();
+    };
+    if (runtime.isExecutionPaused(rowId)) return defer(plan);
     let releaseAgentSwitchLock = (): void => {};
     let retryTurnChangeSetStarted = false;
+    let retryHandoff = plan.resumed?.handoff;
+    let sourceSwitch = plan.resumed?.sourceSwitch;
+    let continuationClientId = plan.resumed?.continuationClientId;
     try {
-      let retryHandoff: string | undefined;
-      let sourceSwitch: { from: string; to: string } | undefined;
       const useContinuationPrompt = !plan.excludeCurrentModel && (turn.hadOutput || turn.forceContinuationOnRetry);
       if (plan.mode === 'switch-model-group') {
         const hasImages =
@@ -5152,13 +5980,19 @@ export function createTurnRunner(
           log.warn(
             `[${channel}/turn] Smart Routing overload switch did not switch (session=...${rowId.slice(-8)}, outcome=${fallbackResult.outcome})`,
           );
+          if (plan.turnPolicyFailureReason) {
+            await finishOverloadTurnPolicyFailure(
+              state, userId, turn, item, plan.turnPolicyFailureReason, isStillCurrent,
+            );
+            return;
+          }
           turn.overloadRetryPending = false;
           await handleTurnErrorAsync(state, userId, errData);
           return;
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
-        showRecoveryNotice(turn, formatChannelSourceSwitchNotice(
+        if (!runtime.isExecutionPaused(rowId)) showRecoveryNotice(turn, formatChannelSourceSwitchNotice(
           plan.turnPolicyUnsupported ? undefined : sourceSwitch, plan.cause,
         ));
         if (deps.acquirePendingAgentSwitch) {
@@ -5240,7 +6074,8 @@ export function createTurnRunner(
             effectiveHandoff,
           )
         : baseMsg;
-      const effectiveTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const retryResolvedTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const effectiveTurnPolicy = retryResolvedTurnPolicy.policy;
       if (!isStillCurrent()) return;
       turn.overloadRetryPending = false;
       turn.hadInTurnOverloadRetry = false;
@@ -5251,9 +6086,10 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
-      const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+      const { sendResult, outcome } = await sendWithDirectTurn(item, state.makerSession, retryOutgoing as UserMessage, {
         planMode: false,
         origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
+        executionActor: resolveImTurnExecutionActor(item, effectiveTurnPolicy),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
           rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
@@ -5262,7 +6098,8 @@ export function createTurnRunner(
         ...retryAutoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
-          if (!effectiveTurnPolicy) return;
+          const limit = chatTurnPermissionLimit(userId, item, effectiveTurnPolicy, state.makerSession);
+          if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(
             state.makerSession,
             (cleanup) => {
@@ -5271,6 +6108,7 @@ export function createTurnRunner(
             (err) => {
               log.warn(`temporary IM permission cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
             },
+            limit,
           );
         },
         beforeProviderStart: async () => {
@@ -5286,6 +6124,9 @@ export function createTurnRunner(
           });
           if (effectiveTurnPolicy) {
             turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
+          }
+          if (retryResolvedTurnPolicy.blockGuestMemory) {
+            turn.guestMemoryGuardRelease = blockSharedGuestMemoryForTurn(state.makerSession);
           }
           if (item.groupHistoryAccess) {
             turn.groupHistoryAccessRelease = beginGroupHistoryAccess({
@@ -5305,6 +6146,13 @@ export function createTurnRunner(
               scope: item.channelToolScope,
             });
           }
+          const retryLiveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
+          const shouldRetryHardDenyDestructive = () =>
+            shouldHardDenyChannelDestructive(
+              adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
+            );
+          const retryInteractionStateChange =
+            item.onInteractionStateChange ?? effectiveTurnPolicy?.onInteractionStateChange;
           turn.interactionRouteLease =
             effectiveTurnPolicy?.confirmationSurface === 'desktop'
               ? beginInteractionRoute(state.makerSession, {
@@ -5313,12 +6161,12 @@ export function createTurnRunner(
                     turnId: turn.turnId,
                     origin: effectiveTurnPolicy.origin,
                     interactionSurface: 'desktop',
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: retryLiveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy.confirmationTimeoutMs
                       ? { timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs }
                       : {}),
-                    ...(effectiveTurnPolicy.onInteractionStateChange
-                      ? { onStateChange: effectiveTurnPolicy.onInteractionStateChange }
+                    ...(retryInteractionStateChange
+                      ? { onStateChange: retryInteractionStateChange }
                       : {}),
                   },
                 })
@@ -5329,12 +6177,12 @@ export function createTurnRunner(
                     origin: effectiveTurnPolicy?.origin ?? { kind: 'im', channel },
                     interactionSurface: 'channel-card',
                     sourceDescription: turn.sourceDescription,
-                    requesterAuthority: item.requesterIsOwner === true ? 'owner' : 'unknown',
+                    requesterAuthority: retryLiveRequesterIsOwner ? 'owner' : 'unknown',
                     ...(effectiveTurnPolicy?.confirmationTimeoutMs
                       ? { timeoutMs: effectiveTurnPolicy.confirmationTimeoutMs }
                       : {}),
-                    ...(effectiveTurnPolicy?.onInteractionStateChange
-                      ? { onStateChange: effectiveTurnPolicy.onInteractionStateChange }
+                    ...(retryInteractionStateChange
+                      ? { onStateChange: retryInteractionStateChange }
                       : {}),
                   },
                   handle: handleInteractionFor(
@@ -5342,11 +6190,21 @@ export function createTurnRunner(
                     userId,
                     turn.scopeKey,
                     effectiveTurnPolicy?.confirmationTimeoutMs,
+                    shouldRetryHardDenyDestructive,
                   ),
                   permissionGuard: (request) => {
-                    const guard = checkChannelDestructiveToolCall(request.toolName, request.input, request.metadata);
+                    if (!shouldRetryHardDenyDestructive()) return null;
+                    const guard = checkChannelDestructiveToolCall(
+                      request.toolName,
+                      request.input,
+                      request.metadata,
+                    );
                     return guard.destructive
-                      ? { kind: 'permission', behavior: 'deny', reason: `[destructiveGuard] ${guard.reason}` }
+                      ? {
+                          kind: 'permission',
+                          behavior: 'deny',
+                          reason: `[destructiveGuard] ${guard.reason}`,
+                        }
                       : null;
                   },
                   onCancel: (requestId, decision) =>
@@ -5358,13 +6216,12 @@ export function createTurnRunner(
                         : 'interaction_route_released',
                     ),
                 });
-          await prepare();
         },
         onAccepted: async () => {
           if (!markAttachedImTurnHeadlessDispatched(turn, rowId, turn.reusesExistingSession === true)) return;
           const replyTargetClientId = item.prePersistedUserMessage?.clientId;
           if (useContinuationPrompt) {
-            const persisted = await persistUserMessage({
+            const persisted = continuationClientId ? { clientId: continuationClientId } : await persistUserMessage({
               sessionId: rowId,
               text: CONTINUE_AFTER_ERROR_PROMPT,
               autoResume: true,
@@ -5384,7 +6241,8 @@ export function createTurnRunner(
                   }
                 : {}),
             });
-            const inputClientId = replyTargetClientId ?? persisted?.clientId;
+            continuationClientId = persisted?.clientId;
+            const inputClientId = replyTargetClientId ?? continuationClientId;
             if (item.channelToolScope && inputClientId) {
               item.channelToolScope.inputClientId = inputClientId;
             }
@@ -5399,17 +6257,13 @@ export function createTurnRunner(
             retryTurnChangeSetStarted = true;
           }
         },
-      }), plan.mode === 'retry-same-source' || undefined);
+      }, plan.mode === 'retry-same-source' || undefined);
       if (sendResult.accepted) {
         retryAutoReviewSend.markSeededIfAccepted?.();
       }
       if (retryPendingHandoff && sendResult.accepted) {
         agentHandoffPending.consume(rowId);
       }
-      const outcome = toDesktopSessionDispatchOutcome(sendResult, {
-        source: `${channel}-runner`,
-        context: buildSendContext(rowId),
-      });
       if (!outcome.dispatched) {
         if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(rowId);
         const rejected = !sendResult.accepted ? sendResult : null;
@@ -5430,6 +6284,16 @@ export function createTurnRunner(
       }
     } catch (err) {
       if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(rowId);
+      if (err instanceof ImExecutionPaused && isStillCurrent() && !state.disposalIntent) {
+        releaseTurnInteractionRoute(turn, 'execution_paused');
+        turn.releaseHeadlessSetupTurn?.();
+        turn.releaseHeadlessSetupTurn = null;
+        return defer({
+          mode: 'retry-same-source', maxAttempts: plan.maxAttempts, cause: plan.cause,
+          excludeCurrentModel: plan.excludeCurrentModel,
+          resumed: { handoff: retryHandoff, sourceSwitch, continuationClientId },
+        });
+      }
       log.warn(
         `[${channel}/turn] overload retry dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -5468,6 +6332,7 @@ export function createTurnRunner(
               cause: 'unavailable',
               allowBotFallback: false,
               turnPolicyUnsupported: true,
+              turnPolicyFailureReason,
             });
             return;
           }
@@ -5477,8 +6342,9 @@ export function createTurnRunner(
           if (!isStillCurrent() || state.disposalIntent) return;
         }
         if (isStillCurrent() && !state.disposalIntent) {
-          turn.overloadRetryPending = false;
-          await handleTurnErrorAsync(state, userId, errData);
+          await finishOverloadTurnPolicyFailure(
+            state, userId, turn, item, turnPolicyFailureReason, isStillCurrent,
+          );
         }
         return;
       }
@@ -5606,6 +6472,7 @@ export function createTurnRunner(
             terminal: turn.terminalKind,
             threadTs: turn.scopeKey,
             ...(turn.mediaAbsPaths.length > 0 ? { mediaAbsPaths: turn.mediaAbsPaths } : {}),
+            ...(turn.unsentImagesReported ? { unsentImagesReported: true } : {}),
           });
         } else {
           if (fallbackText.trim()) {
@@ -5634,12 +6501,14 @@ export function createTurnRunner(
     state: SessionState,
     userId: string,
     errData: unknown,
+    options?: { displayMessage?: string; terminalErrorCode?: string },
   ): Promise<void> {
     const turn = state.queue.shift();
     if (!turn) return;
     userId = turn.userId;
     const failedSession = state.makerSession;
-    const reconnect = !failedSession.remoteHostId && !failedSession.agentDeviceId
+    const isActionRequired = actionRequiredNotice(errData) !== null;
+    const reconnect = !isActionRequired && !failedSession.remoteHostId && !failedSession.agentDeviceId
       ? openAiSubscriptionReconnectNotice(errData, getSessionProvider(failedSession.id)) : null;
     if (reconnect && deps.acquirePendingAgentSwitch) {
       state.waitingForAuthRetry = true;
@@ -5650,14 +6519,14 @@ export function createTurnRunner(
       errData && typeof errData === 'object' && 'message' in errData
         ? String((errData as { message: unknown }).message)
         : String(errData);
-    log.error(`turn error: ${rawMsg}`);
+    if (!isActionRequired) log.error(`turn error: ${rawMsg}`);
     if (turn) clearOverloadRetryTimer(turn);
     if (turn) clearSilentStopSettleWait(turn);
     if (turn) clearPendingInteractionNotices(turn);
     if (turn) clearActivityTicker(turn);
     if (turn) {
       turn.terminalKind = 'error';
-      turn.terminalErrorCode = 'agent_turn_error';
+      turn.terminalErrorCode = options?.terminalErrorCode ?? 'agent_turn_error';
     }
     if (turn) completeTurnCallback(turn);
     if (turn) clearRunningIndicators(turn.presenter.activity);
@@ -5668,8 +6537,11 @@ export function createTurnRunner(
       } catch {
       }
     }
-    const engine = readLocalSignInEngineForSession(state, failedSession);
-    const msg = reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? terminalErrorText(
+    const engine = state.providerId === undefined && failedSession.agentKind === 'acp'
+      ? await readLocalSignInEngineAsync(state, failedSession)
+      : readLocalSignInEngineForSession(state, failedSession);
+    const actionRequired = isActionRequired ? actionRequiredNotice(errData, engine) : null;
+    const msg = options?.displayMessage ?? actionRequired ?? reconnect ?? subscriptionAccountErrorNotice(errData, engine) ?? personalImTerminalErrorText(
       errData,
       isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData) ? {
         ...(await resolveSessionErrorContext(state.makerSession.id)),
@@ -5728,9 +6600,25 @@ export function createTurnRunner(
       }
     }
     if (turn) settleTurnTerminal(turn);
+    if (
+      deps.acquirePendingAgentSwitch &&
+      !failedSession.remoteHostId &&
+      !failedSession.agentDeviceId &&
+      isPoisonedAcpRuntimeCatalogError(errData, undefined, state.providerId)
+    ) {
+      const maker = getMaker();
+      if (typeof maker.closeSessionIfCurrent === 'function') {
+        await maker.closeSessionIfCurrent(failedSession, 'runtime-refresh', { afterCurrentTurn: true })
+          .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSessionIfCurrent', error)));
+      }
+    }
     if (finishDeferredDetachIfIdle(state)) return;
     if (forgetIfClosedAndIdle(state, 'maker session closed after terminal turn error')) return;
     maybeDispatchNextQueued(state, userId);
+  }
+
+  function withUnsentImagesNotice(text: string, count: number): string {
+    return `${text.trimEnd()}\n\n${imText('imBot.text.shared.images.notSent', { count })}`;
   }
 
   async function materializeTurnLocalImages(state: SessionState, turn: TurnState): Promise<void> {
@@ -5750,11 +6638,19 @@ export function createTurnRunner(
         sessionId: state.makerSession.id,
         maxImages: 4,
         existingAbsPaths: [...turn.mediaAbsPaths],
+        ...(output.maxReplyImages !== undefined ? { separateUnsentCount: true } : {}),
       });
-      turn.presenter.replaceBody(materialized.text);
       for (const absPath of materialized.absPaths) {
+        if (isDeliveredArtifact(turn, absPath)) continue;
         if (!turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
       }
+      const unsentTextImages = materialized.unsentImages ?? 0;
+      const unsentAttachments = turn.mediaAbsPaths.slice(output.maxReplyImages ?? Infinity)
+        .filter((absPath) => !materialized.unsentAbsPaths?.includes(absPath)).length;
+      turn.unsentImagesReported = unsentTextImages > 0;
+      turn.presenter.replaceBody(unsentTextImages > 0
+        ? withUnsentImagesNotice(materialized.text, unsentTextImages + unsentAttachments)
+        : materialized.text);
     } catch (err) {
       log.warn(
         `local markdown image materialization failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
@@ -5767,8 +6663,13 @@ export function createTurnRunner(
     userId: string,
     scopeKey?: string,
     confirmationTimeoutMs?: number,
+    shouldHardDenyDestructive: boolean | (() => boolean) = true,
   ) {
     return async (rawReq: InteractionRequest, sharedPermission?: SharedPermission): Promise<InteractionDecision> => {
+      const hardDenyDestructive =
+        typeof shouldHardDenyDestructive === 'function'
+          ? shouldHardDenyDestructive()
+          : shouldHardDenyDestructive;
       const req: InteractionRequest =
         rawReq.kind === 'permission'
           ? {
@@ -5785,7 +6686,7 @@ export function createTurnRunner(
 
       if (output.kind === 'chunked-text') {
         if (adapter.handleTextInteraction) {
-          if (req.kind === 'permission') {
+          if (hardDenyDestructive && req.kind === 'permission') {
             const guard = checkChannelDestructiveToolCall(req.toolName, req.input, req.metadata);
             if (guard.destructive) {
               log.warn(`destructive tool blocked: ${req.toolName} (${guard.reason})`);
@@ -5801,25 +6702,13 @@ export function createTurnRunner(
             ...(confirmationTimeoutMs ? { timeoutMs: confirmationTimeoutMs } : {}),
           });
         }
-        if (req.kind === 'ask_user_question') {
-          return { kind: 'ask_user_question', answers: {} };
-        }
-        if (req.kind === 'plan_review') {
-          return {
-            kind: 'plan_review',
-            behavior: 'deny',
-            reason: 'desktop_confirmation_not_installed',
-            dismissed: true,
-          };
-        }
-        return {
-          kind: 'permission',
-          behavior: 'deny',
-          reason: 'desktop_confirmation_not_installed',
-        };
+        return failedInteractionDecision(
+          req.kind as InteractionDecision['kind'],
+          'desktop_confirmation_not_installed',
+        );
       }
 
-      if (req.kind === 'permission') {
+      if (hardDenyDestructive && req.kind === 'permission') {
         const guard = checkChannelDestructiveToolCall(req.toolName, req.input, req.metadata);
         if (guard.destructive) {
           log.warn(`destructive tool blocked: ${req.toolName} (${guard.reason})`);
@@ -5839,9 +6728,6 @@ export function createTurnRunner(
           break;
         case 'ask_user_question':
           spec = cards.buildAskUserCard(req);
-          if (!spec) {
-            return { kind: 'ask_user_question', answers: {} };
-          }
           break;
         case 'plan_review':
           spec = cards.buildPlanReviewCard(req);
@@ -5851,11 +6737,7 @@ export function createTurnRunner(
       }
 
       if (denyReason || !spec) {
-        const kind = req.kind as InteractionDecision['kind'];
-        if (kind === 'ask_user_question') {
-          return { kind, answers: {} };
-        }
-        return { kind, behavior: 'deny', reason: denyReason ?? 'no_card' };
+        return failedInteractionDecision(req.kind as InteractionDecision['kind'], denyReason ?? 'no_card');
       }
 
       const sessionState = sessionStates.get(localSessionId);
@@ -5900,9 +6782,9 @@ export function createTurnRunner(
             return sent;
           },
           resolved: (decision) => cards.buildResolvedPermissionCard(
-            { title: permissionSpec.title ?? '', body: permissionSpec.body },
+            permissionSpec,
             decision.kind === 'permission' && decision.behavior === 'allow'
-              ? hasSessionPermissionUpdates(decision) ? permissionUi.resolvedAllowAlways : permissionUi.resolvedAllowOnce
+              ? isAlwaysAllowPermissionDecision(decision) ? permissionUi.resolvedAllowAlways : permissionUi.resolvedAllowOnce
               : isExpiredPermissionDecision(decision) ? permissionExpiredText() : permissionUi.resolvedDeny,
           ),
           update: (messageId, card) => output.im.updateInteractiveCard(messageId, card),
@@ -5934,11 +6816,7 @@ export function createTurnRunner(
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           log.error(`sendInteractiveCard failed: ${msg}`);
-          const kind = req.kind as InteractionDecision['kind'];
-          if (kind === 'ask_user_question') {
-            return { kind, answers: {} };
-          }
-          return { kind, behavior: 'deny', reason: `card send failed: ${msg}` };
+          return failedInteractionDecision(req.kind as InteractionDecision['kind'], `card send failed: ${msg}`);
         }
 
         try {
@@ -5965,7 +6843,7 @@ export function createTurnRunner(
             {
               owner: pendingOwner,
               ...(req.kind === 'permission'
-                ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } }
+                ? { permissionRequest: req, permissionCard: spec }
                 : askMultiExtras(req)),
             },
           );
@@ -5973,11 +6851,7 @@ export function createTurnRunner(
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           log.error(`pending interaction failed: ${msg}`);
-          const kind = req.kind as InteractionDecision['kind'];
-          if (kind === 'ask_user_question') {
-            return { kind, answers: {} };
-          }
-          return { kind, behavior: 'deny', reason: `pending failed: ${msg}` };
+          return failedInteractionDecision(req.kind as InteractionDecision['kind'], `pending failed: ${msg}`);
         }
       } finally {
         if (cardLeavesChat && sessionState && activeTurn) {
@@ -6049,6 +6923,7 @@ export function createTurnRunner(
     if (claim.phase !== 'claimed') return false;
     if (phase === 'dispatched') claim.dispatch?.(claim.startedAt);
     claim.phase = phase;
+    if (phase === 'settled') stopTypingFor(item.turn);
     claimedInputs.delete(item);
     return true;
   }
@@ -6089,6 +6964,13 @@ export function createTurnRunner(
     return done;
   }
 
+  function cancelQueuedInput(item: QueuedSend): void {
+    if (item.claim?.phase === 'claimed') settleClaim(item, 'aborted', ui.agent.stopDone(0));
+    item.turn.terminalKind = 'aborted';
+    settleTurnTerminal(item.turn);
+    void completeTurnCallbackAfterAck(item.turn);
+  }
+
   function clearPendingSends(state: SessionState, retiring = false): void {
     if (state.dispatchRetryTimer) {
       clearTimeout(state.dispatchRetryTimer);
@@ -6099,6 +6981,10 @@ export function createTurnRunner(
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
       if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
+      if (item.queueMode === 'external' || item.claim?.phase === 'claimed') {
+        cancelQueuedInput(item);
+        continue;
+      }
       endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);
@@ -6305,10 +7191,7 @@ export function createTurnRunner(
       const matches = (turn: TurnState) => turn.userId === userId && turn.scopeKey === scopeKey;
       const removed = state.sendQueue.filter((item) => matches(item.turn));
       state.sendQueue = state.sendQueue.filter((item) => !matches(item.turn));
-      for (const item of removed) {
-        item.turn.terminalKind = 'aborted';
-        void completeTurnCallbackAfterAck(item.turn);
-      }
+      for (const item of removed) cancelQueuedInput(item);
       const active = state.queue[0];
       if (!active || !matches(active)) return { stopped: stoppedBeforeWiring || removed.length > 0, droppedQueued: removed.length };
       active.stopRequested = true;
@@ -6316,7 +7199,7 @@ export function createTurnRunner(
       active.permissionWait?.abort();
       const waitingOverloadRetry = active.overloadRetryPending || active.overloadRetryTimer !== null;
       clearOverloadRetryTimer(active);
-      await stopSessionTurnExplicitly(state.makerSession.id);
+      await stopSessionTurnExplicitly(state.makerSession.id, { trigger: 'chat-command' });
       if (waitingOverloadRetry) await settleAbortedOverloadRetryTurn(state, active);
       return { stopped: true, droppedQueued: removed.length };
     }
@@ -6334,7 +7217,7 @@ export function createTurnRunner(
       waitingOverloadRetry = activeTurn.overloadRetryPending || activeTurn.overloadRetryTimer !== null;
       clearOverloadRetryTimer(activeTurn);
     }
-    await stopSessionTurnExplicitly(state.makerSession.id);
+    await stopSessionTurnExplicitly(state.makerSession.id, { trigger: 'chat-command' });
     if (activeTurn && waitingOverloadRetry) {
       await settleAbortedOverloadRetryTurn(state, activeTurn);
     }
@@ -6413,11 +7296,15 @@ export function createTurnRunner(
   return {
     attachSessionOutput: (session, userId, route, source) => {
       const existing = sessionStates.get(session.id);
+      const mirrorLocal = route?.mirrorLocal === true;
       if (existing) {
+        if (mirrorLocal && (existing.queue.length > 0 || existing.scheduledTranspond ||
+            existing.pendingTranspondFinals > 0)) return;
         const changesDestination = existing.userId !== userId ||
           ((route?.attached || route?.replyInputBound || route?.nativeChannel || route?.companionChannel) && existing.scopeKey !== route.scopeKey);
         if (changesDestination && (existing.scheduledTranspond || existing.pendingTranspondFinals > 0 ||
             existing.queue.length > 0 || existing.makerSession.isTurnRunning({ excludePreparingSend: true }))) {
+          if (mirrorLocal) return;
           throw new ChannelReplyUnavailableError();
         }
         existing.finalRouteCurrent = route?.finalRouteCurrent;
@@ -6426,7 +7313,8 @@ export function createTurnRunner(
         existing.replyInputBound = route?.replyInputBound === true;
         existing.replyInputRequest = route?.replyRequest;
         existing.replyInputGeneration = route?.replyInputBound ? captureImAccountGeneration() : undefined;
-        existing.relayedTurn = isRelayedChannelTurnSource(source);
+        existing.mirrorLocalTurn = mirrorLocal;
+        existing.relayedTurn = isRelayedChannelTurnSource(source) || mirrorLocal;
         const userChanged = existing.userId !== userId;
         if (route?.nativeChannel) {
           existing.preserveSessionConfig = false;
@@ -6480,7 +7368,8 @@ export function createTurnRunner(
         scheduledTranspond: null,
         pendingTranspondTokenRate: null,
         pendingTranspondFinals: 0,
-        relayedTurn: isRelayedChannelTurnSource(source),
+        relayedTurn: isRelayedChannelTurnSource(source) || mirrorLocal,
+        mirrorLocalTurn: mirrorLocal,
       };
       sessionStates.set(session.id, state);
       state.unsubscribers.push(session.onEvent(handleEventFor(session.id, userId)));
@@ -6504,6 +7393,8 @@ export function createTurnRunner(
           .catch(() => log.warn('provider wake delivery notice could not be persisted'));
       }
       if (source !== 'provider-wake') state.replyRequesterIsOwner = undefined;
+      if (state.mirrorLocalTurn) state.finalRouteCurrent = undefined;
+      state.mirrorLocalTurn = false;
       state.relayedTurn = isRelayedChannelTurnSource(source);
       updateReplyMediaScope(state);
       return true;
@@ -6531,6 +7422,21 @@ export function createTurnRunner(
         }
       }
       return false;
+    },
+    hasPendingSessionInput(sessionId) {
+      if (wiringInFlight.has(sessionId) || runtimePreparations.has(sessionId)) return true;
+      for (const turn of preWireTurns) {
+        if (!turn.cancelled && turn.sessionId === sessionId) return true;
+      }
+      const state = sessionStates.get(sessionId);
+      return Boolean(state && (
+        state.queue.length > 0 ||
+        state.sendQueue.length > 0 ||
+        state.scheduledTranspond !== null ||
+        state.pendingTranspondFinals > 0 ||
+        state.dispatchRetryTimer !== null ||
+        state.detachDrainPromise !== null
+      ));
     },
     disposeAllSessions,
     detachIdleCompanionGroup(botContextId, chatId) {

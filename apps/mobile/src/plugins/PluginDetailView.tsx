@@ -1,3 +1,4 @@
+import { pluginAccountReconnectNotice } from "./pluginAccountReconnectNotice";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   Image,
@@ -33,6 +34,7 @@ import { PluginNotice, type PluginNoticeProps } from "./PluginNotice";
 import { pluginDetailNotices } from "./pluginDetailNotices";
 
 export interface PluginDetailViewProps {
+  screenFocused?: boolean;
   row: HostedRemoteCollectionItem;
   enabled: boolean;
   busy: boolean;
@@ -88,7 +90,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
   const [permissionsExpanded, setPermissionsExpanded] = useState(false);
   const [toolsOverflow, setToolsOverflow] = useState(false);
   useEffect(() => { setToolsExpanded(false); setPermissionsExpanded(false); }, [p.row.key]);
-  const { visible: keyboardVisible } = useMobileKeyboardState();
+  const { visible: keyboardVisible } = useMobileKeyboardState(p.screenFocused);
   const text = (value: Parameters<typeof resolveRemoteText>[0]) =>
     resolveRemoteText(value, i18n.language);
   const uri = p.row.item.display.avatar?.value;
@@ -133,6 +135,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
     </Pressable>
   );
   const notices = pluginDetailNotices(model);
+  const accountNotice = pluginAccountReconnectNotice(model, p.row.host.deviceName, t);
   return (
     <View style={styles.root}>
       <ScrollView
@@ -166,6 +169,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
             }
           />
         ) : null}
+        {accountNotice ? <PluginNotice {...accountNotice} /> : null}
         {p.uiApprovalNotice ? <PluginNotice {...p.uiApprovalNotice} /> : null}
         {p.managementNotice ? <PluginNotice {...p.managementNotice} /> : null}
         {notices.loading ? (

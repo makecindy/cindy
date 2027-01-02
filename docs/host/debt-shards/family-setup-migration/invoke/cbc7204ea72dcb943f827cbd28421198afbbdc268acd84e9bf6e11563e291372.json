@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "setup-migration:host-execute",
+  "row": "| `setup-migration:host-execute` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

@@ -1,22 +1,26 @@
 import type { AskUserQuestionItem, InteractionDecision } from '@cindy/maker-core';
 import type { SharedPermission } from '../../maker-ipc/sharedPermission';
+import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
+import type { IMCardActionEvent, InteractiveCardSpec } from '@cindy/im';
 
 import {
-  buildAskNoAnswerDecision,
+  attributeImQuestion, buildAskNoAnswerDecision,
   buildPermissionDenyDecision,
   buildPlanDenyDecision,
   type SessionPermissionRequest,
 } from './interactionCardModel';
 
+export type PermissionCardContent = Pick<InteractiveCardSpec, 'title' | 'body' | 'verbatim'>;
+
 interface PendingEntry {
   sharedPermission?: SharedPermission;
   owner?: symbol;
-  resolve: (decision: InteractionDecision) => void;
+  resolve: MigratedDecisionResolver;
   reject: (err: Error) => void;
   messageId: string;
   kind: InteractionDecision['kind'];
   permissionRequest?: SessionPermissionRequest;
-  permissionCard?: { title: string; body: string };
+  permissionCard?: PermissionCardContent;
   askQuestions?: AskUserQuestionItem[];
   askSelections?: Map<number, Set<number>>;
 }
@@ -31,7 +35,7 @@ export function registerPending(
     sharedPermission?: SharedPermission;
     owner?: symbol;
     permissionRequest?: SessionPermissionRequest;
-    permissionCard?: { title: string; body: string };
+    permissionCard?: PermissionCardContent;
     askQuestions?: AskUserQuestionItem[];
     askSelections?: Map<number, Set<number>>;
   },
@@ -49,13 +53,13 @@ export function registerPendingExternal(
   requestId: string,
   kind: InteractionDecision['kind'],
   messageId: string,
-  resolve: (decision: InteractionDecision) => void,
+  resolve: MigratedDecisionResolver,
   reject: (err: Error) => void,
   extras?: {
     sharedPermission?: SharedPermission;
     owner?: symbol;
     permissionRequest?: SessionPermissionRequest;
-    permissionCard?: { title: string; body: string };
+    permissionCard?: PermissionCardContent;
     askQuestions?: AskUserQuestionItem[];
     askSelections?: Map<number, Set<number>>;
   },
@@ -84,7 +88,8 @@ export function lookupPending(requestId: string): PendingEntry | null {
 export function resolvePending(
   requestId: string,
   decision: InteractionDecision,
-): { messageId: string; permissionCard?: { title: string; body: string }; shared?: boolean } | null {
+  press?: Pick<IMCardActionEvent, 'actorIsOwner'>,
+): { messageId: string; permissionCard?: PermissionCardContent; shared?: boolean } | null {
   const entry = pending.get(requestId);
   if (!entry) return null;
   if (entry.sharedPermission) {
@@ -92,7 +97,8 @@ export function resolvePending(
     return { messageId: entry.messageId, shared: true };
   }
   pending.delete(requestId);
-  entry.resolve(decision);
+  if (entry.kind === 'plan_review' && decision.kind === 'plan_review' && press?.actorIsOwner === true) entry.resolve(decision, 'user');
+  else entry.resolve(attributeImQuestion(decision, press?.actorIsOwner));
   return { messageId: entry.messageId, permissionCard: entry.permissionCard };
 }
 
@@ -107,7 +113,7 @@ export function cancelPending(requestId: string, reason: string): { messageId: s
   if (entry.kind === 'ask_user_question') {
     entry.resolve(buildAskNoAnswerDecision());
   } else if (entry.kind === 'plan_review') {
-    entry.resolve(buildPlanDenyDecision(reason));
+    entry.resolve(buildPlanDenyDecision(reason), 'system');
   } else {
     entry.resolve(buildPermissionDenyDecision(reason));
   }

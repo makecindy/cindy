@@ -12,6 +12,7 @@ import { createDbClientForHandle } from '../localDb/client/createDbClientForHand
 import { sessions } from '../localDb/schema.js';
 import { createDrizzleProxy } from '../localDb/client/drizzleProxy.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
+import { createAgentHandoffPendingRegistry } from '../maker-ipc/agentHandoff.js';
 import { withLocalProjectContext } from '../mcp-integrations/localProjectContext.js';
 import { isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { createGhostProductionCallbacks } from '../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
@@ -67,6 +68,7 @@ function fixture(hostClientMode = false, extra: Record<string, unknown> = {}) {
     captureDataOwnerBroadcastScope: () => owner,
     broadcastSessionPatched: vi.fn(),
     broadcastBotProfileChanged: vi.fn(),
+    broadcastWorktreeChanged: vi.fn(),
     startIdleWorktreeMaintenance, startBotCanonicalRotationMaintenance, startWorktreeRecycleMaintenance,
     dbClientLog: { warn: vi.fn() },
     MAKER_PUSH: { PROVIDER_OAUTH_PROGRESS: 'progress' }, hasGrokOAuthLogin: () => true,
@@ -315,11 +317,15 @@ it('prevents client worktree and bot session maintenance even when ready', async
   expect(client.startIdleWorktreeMaintenance).not.toHaveBeenCalled();
   expect(client.startBotCanonicalRotationMaintenance).not.toHaveBeenCalled();
   expect(client.startWorktreeRecycleMaintenance).not.toHaveBeenCalled();
-  const embedded = fixture(false);
+  const broadcastWorktreeChanged = vi.fn();
+  const embedded = fixture(false, { broadcastWorktreeChanged });
   embedded.api.startReadyWorktreeMaintenance();
   expect(embedded.startIdleWorktreeMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startBotCanonicalRotationMaintenance).toHaveBeenCalledOnce();
   expect(embedded.startWorktreeRecycleMaintenance).toHaveBeenCalledOnce();
+  const [options] = embedded.startWorktreeRecycleMaintenance.mock.calls[0];
+  options.onWorktreeChanged('locked-wt');
+  expect(broadcastWorktreeChanged).toHaveBeenCalledExactlyOnceWith('locked-wt');
 });
 
 it('wires desktop draft checks, runtime close, and broadcasts for companion native rotation', async () => {
@@ -329,7 +335,14 @@ it('wires desktop draft checks, runtime close, and broadcasts for companion nati
   const closeSession = vi.fn(async () => {});
   const broadcastSessionPatched = vi.fn();
   const broadcastBotProfileChanged = vi.fn();
+  const emit = vi.fn();
+  const scheduleReplyOrigins = { snapshotForRestore: vi.fn(), restoreCanonicalTarget: vi.fn() };
+  const agentHandoffPending = createAgentHandoffPendingRegistry(async () => null);
   const embedded = fixture(false, {
+    agentHandoffPending,
+    scheduleReplyOrigins, getSchedulerIfInitialized: () => ({ emit }),
+    ensureSchedulerQueueRestored: async (id: string) => id === 'ready',
+    hasPendingSchedulerTargetInput: (id: string) => id === 'busy',
     getDesktopComposerDraft,
     getMakerIfReady: () => ({ closeSession }),
     broadcastSessionPatched,
@@ -338,6 +351,12 @@ it('wires desktop draft checks, runtime close, and broadcasts for companion nati
   embedded.api.startReadyWorktreeMaintenance();
   const [readPorts] = embedded.startBotCanonicalRotationMaintenance.mock.calls[0];
   const ports = readPorts()!;
+  expect(ports.pendingHandoff).toBe(agentHandoffPending);
+  expect(await ports.ensureQueueRestored('ready')).toBe(true);
+  expect(ports.hasPendingInput('busy')).toBe(true);
+  expect(ports.getScheduleReplyOrigins()).toBe(scheduleReplyOrigins);
+  ports.onScheduleChanged('daily');
+  expect(emit).toHaveBeenCalledWith('changed', { type: 'changed', scheduleId: 'daily' });
   await expect(ports.hasDraft!('with-draft')).resolves.toBe(true);
   await expect(ports.hasDraft!('without-draft')).resolves.toBe(false);
   expect(getDesktopComposerDraft.mock.calls).toEqual([['with-draft'], ['without-draft']]);

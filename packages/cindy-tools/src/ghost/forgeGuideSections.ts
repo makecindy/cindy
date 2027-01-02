@@ -76,6 +76,11 @@ export function extractForgeGuideSection(
     return section ? readSection(section) : { ok: false, candidates: allTitles, ambiguous: false };
   }
 
+  if (/^mcp\s+apps?(?:\s*标准)?$/.test(q)) {
+    const interactiveViews = sections.find(({ number, title }) => number === '4.23' && title.includes('mcpApps.ui'));
+    if (interactiveViews) return readSection(interactiveViews);
+  }
+
   const matches = sections.filter(({ title }) => title.toLowerCase().includes(q));
   const chapters = matches.filter(({ level }) => level === 2);
   const byKeyword = chapters.length > 0 ? chapters : matches;

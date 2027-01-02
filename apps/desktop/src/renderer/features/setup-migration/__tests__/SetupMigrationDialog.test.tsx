@@ -8,12 +8,14 @@ import enCommon from '@/i18n/locales/en/common.json';
 import type {
   SetupMigrationApplyRequest,
   SetupMigrationApplyResponse,
+  SetupMigrationChecklistItem,
   SetupMigrationFirstRunGuide,
   SetupMigrationPlan,
   SetupMigrationReloadResume,
   SetupMigrationProgress,
 } from '../../../../shared/setupMigration';
 import { buildReviewGroups, SetupMigrationDialog } from '../SetupMigrationDialog';
+import { toast } from '@/lib/toast';
 import { SetupMigrationHost } from '../SetupMigrationHost';
 import { SetupMigrationSection } from '@/components/settings/SetupMigrationSection';
 import {
@@ -48,7 +50,7 @@ afterEach(() => {
   act(() => closeSetupMigration());
   act(() => clearSetupMigrationOfferBanner());
   act(() => stopSetupMigrationWalkthrough());
-  closeFirstRunGuide();
+  act(() => closeFirstRunGuide());
   cleanup();
   translation.t = (key) => key;
   auth.current = null;
@@ -267,6 +269,23 @@ describe('SetupMigrationDialog', () => {
     await screen.findByText('setupMigration.checklist.skill-manual.title');
   });
 
+  it('puts an item back on the list when marking it done cannot be saved', async () => {
+    const { setupMigration } = installApi();
+    const checklist = [{ id: 'skill-manual:notes', kind: 'skill-manual' as const, label: 'notes', ref: 'notes' }];
+    setupMigration.preview.mockResolvedValueOnce({ ...plan, plugins: [], settings: [], providers: [], access: [], checklist });
+    setupMigration.apply.mockResolvedValueOnce({ results: [], checklist, handledKeys: [] });
+    setupMigration.dismiss.mockRejectedValueOnce(new Error('setup migration settings file is unreadable'));
+    const errorToast = vi.spyOn(toast, 'error').mockImplementation(() => undefined as never);
+    render(<SetupMigrationDialog />);
+    await openAndChooseSource();
+    fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.continue' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.checklist.markDone' }));
+    expect(screen.queryByRole('button', { name: 'setupMigration.checklist.markDone' })).toBeNull();
+    await screen.findByRole('button', { name: 'setupMigration.checklist.markDone' });
+    expect(errorToast).toHaveBeenCalledExactlyOnceWith('settings.agentResource.saveFailed');
+    errorToast.mockRestore();
+  });
+
   it('explains why another computer cannot be read and lets the user try again', async () => {
     const { setupMigration } = installApi();
     setupMigration.preview.mockRejectedValueOnce(
@@ -316,6 +335,226 @@ it('stays quiet for a session restored at startup, while keeping the preferences
   expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
   expect(getFirstRunGuideState().open).toBe(false);
   expect(setupMigration.host.ready).toHaveBeenCalledTimes(2);
+});
+
+it.each(['switch', 'return', 'generation'])('ignores stale sign-in guide checks across an owner %s', async (change) => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  const legacy = Promise.withResolvers<{ phase: string }>();
+  const getState = vi.fn(async () => ({ phase: 'done' })).mockReturnValueOnce(legacy.promise);
+  Object.assign(window.electronAPI ?? {}, { legacyMigration: { getState } });
+  auth.current = signedOut;
+  const view = render(<SetupMigrationHost />);
+  auth.current = signedIn;
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+  expect(getState).toHaveBeenCalledTimes(1);
+  if (change !== 'generation') {
+    auth.current = { ...signedIn, dataOwnerId: 'other', dataOwnerGeneration: 4 };
+    view.rerender(<SetupMigrationHost />);
+  }
+  if (change !== 'switch') {
+    auth.current = { ...signedIn, dataOwnerGeneration: 5 };
+    view.rerender(<SetupMigrationHost />);
+  }
+  await act(async () => { legacy.resolve({ phase: 'done' }); });
+  expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledWith({ dataOwnerGeneration: change === 'switch' ? 4 : 5 });
+  expect(getFirstRunGuideState().open).toBe(true);
+});
+
+it('discards a stale pending offer after the startup owner returns in another generation', async () => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  const read = Promise.withResolvers<{ pendingMigrationOffer: boolean }>();
+  setupMigration.state.mockReturnValueOnce(read.promise);
+  const view = render(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+  expect(setupMigration.state).toHaveBeenCalledTimes(1);
+  auth.current = { ...signedIn, dataOwnerId: 'other', dataOwnerGeneration: 4 };
+  view.rerender(<SetupMigrationHost />);
+  auth.current = { ...signedIn, dataOwnerGeneration: 5 };
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { read.resolve({ pendingMigrationOffer: true }); });
+  expect(setupMigration.firstRunGuide).not.toHaveBeenCalled();
+  expect(screen.queryByText('firstRunGuide.offerBanner.generic')).toBeNull();
+  expect(getFirstRunGuideState().open).toBe(false);
+});
+
+it('leaves the startup offer alone when another owner signs in during pending-only lookup', async () => {
+  const { setupMigration } = installApi();
+  vi.useFakeTimers();
+  setupMigration.state.mockResolvedValue({ pendingMigrationOffer: true });
+  const pending = Promise.withResolvers<SetupMigrationFirstRunGuide>();
+  setupMigration.firstRunGuide.mockReturnValueOnce(pending.promise);
+  const view = render(<SetupMigrationHost />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+  auth.current = { ...signedIn, dataOwnerId: 'other', dataOwnerGeneration: 4 };
+  view.rerender(<SetupMigrationHost />);
+  await act(async () => { pending.resolve({ show: true, migration: true, legacyMigrated: false }); });
+  expect(screen.queryByText('firstRunGuide.offerBanner.generic')).toBeNull();
+  expect(getFirstRunGuideState().open).toBe(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledTimes(2);
+  expect(getFirstRunGuideState().open).toBe(true);
+});
+
+describe('startup pending offer check across owner generations', () => {
+  const banner = () => screen.queryByText('firstRunGuide.offerBanner.generic');
+  const offer: SetupMigrationFirstRunGuide = { show: true, migration: true, legacyMigrated: false };
+  const hidden: SetupMigrationFirstRunGuide = { show: false, migration: false, legacyMigrated: false };
+  const wait = (ms = 2100) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  function restored() {
+    const { setupMigration } = installApi();
+    vi.useFakeTimers();
+    setupMigration.state.mockResolvedValue({ pendingMigrationOffer: true });
+    const view = render(<SetupMigrationHost />);
+    const become = (next: object) => {
+      auth.current = next;
+      view.rerender(<SetupMigrationHost />);
+    };
+    const generation = (value: number) => become({ ...signedIn, dataOwnerGeneration: value });
+    return { setupMigration, become, generation };
+  }
+
+  function deferredAnswer(f: ReturnType<typeof restored>, step: 'state' | 'guide') {
+    const answer = Promise.withResolvers<never>();
+    if (step === 'state') f.setupMigration.state.mockReturnValueOnce(answer.promise);
+    else f.setupMigration.firstRunGuide.mockReturnValueOnce(answer.promise);
+    return (value: unknown) => act(async () => { answer.resolve(value as never); });
+  }
+
+  it('checks again with the new generation when it changes during the settle wait', async () => {
+    const f = restored();
+    await wait(1000);
+    f.generation(4);
+    await wait(1900);
+    expect(f.setupMigration.state).not.toHaveBeenCalled();
+    await wait(200);
+    expect(f.setupMigration.firstRunGuide.mock.calls).toEqual([[{ pendingOnly: true, dataOwnerGeneration: 4 }]]);
+    expect(banner()).toBeTruthy();
+  });
+
+  it.each(['state', 'guide'] as const)('redoes a check whose %s answer belongs to an old generation', async (step) => {
+    const f = restored();
+    const answer = deferredAnswer(f, step);
+    await wait();
+    f.generation(4);
+    await answer(step === 'state' ? { pendingMigrationOffer: true } : offer);
+    expect(banner()).toBeNull();
+    await wait();
+    expect(f.setupMigration.firstRunGuide).toHaveBeenLastCalledWith({ pendingOnly: true, dataOwnerGeneration: 4 });
+    expect(f.setupMigration.firstRunGuide).toHaveBeenCalledTimes(step === 'state' ? 1 : 2);
+    expect(banner()).toBeTruthy();
+  });
+
+  it.each(['state', 'guide'] as const)('does not let a late conclusive %s answer complete the newer check', async (step) => {
+    const f = restored();
+    const older = deferredAnswer(f, step);
+    await wait();
+    f.generation(4);
+    deferredAnswer(f, step);
+    await wait();
+    await older(step === 'state' ? { pendingMigrationOffer: false } : offer);
+    expect(banner()).toBeNull();
+    f.generation(5);
+    await wait();
+    expect(f.setupMigration.firstRunGuide).toHaveBeenLastCalledWith({ pendingOnly: true, dataOwnerGeneration: 5 });
+    expect(banner()).toBeTruthy();
+  });
+
+  it.each(['new generation', 'returning owner'])('keeps a hidden offer pending until the %s, without polling', async (change) => {
+    const f = restored();
+    f.setupMigration.firstRunGuide.mockResolvedValueOnce(hidden);
+    await wait(10_000);
+    expect(f.setupMigration.state).toHaveBeenCalledTimes(1);
+    expect(f.setupMigration.firstRunGuide).toHaveBeenCalledTimes(1);
+    expect(banner()).toBeNull();
+    if (change === 'returning owner') {
+      f.become(signedOut);
+      await wait();
+    }
+    f.generation(4);
+    await wait();
+    expect(f.setupMigration.firstRunGuide).toHaveBeenLastCalledWith({ pendingOnly: true, dataOwnerGeneration: 4 });
+    expect(f.setupMigration.firstRunGuide).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByText('firstRunGuide.offerBanner.generic')).toHaveLength(1);
+    f.generation(5);
+    await wait(6000);
+    expect(f.setupMigration.state).toHaveBeenCalledTimes(2);
+    expect(f.setupMigration.firstRunGuide).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps checking once per generation while the offer stays hidden', async () => {
+    const f = restored();
+    f.setupMigration.firstRunGuide.mockResolvedValueOnce(hidden).mockResolvedValueOnce(hidden);
+    await wait(6000);
+    f.generation(4);
+    await wait(6000);
+    expect(f.setupMigration.firstRunGuide).toHaveBeenCalledTimes(2);
+    expect(banner()).toBeNull();
+    f.generation(5);
+    await wait();
+    expect(f.setupMigration.firstRunGuide).toHaveBeenCalledTimes(3);
+    expect(banner()).toBeTruthy();
+  });
+
+  it.each(['shown and dismissed', 'nothing pending', 'shown without a migration', 'blocked by an open guide'])(
+    'does not check again once the offer was %s', async (conclusion) => {
+      const f = restored();
+      f.setupMigration.dismiss.mockResolvedValue(undefined);
+      if (conclusion === 'nothing pending') f.setupMigration.state.mockResolvedValue({ pendingMigrationOffer: false });
+      if (conclusion === 'shown without a migration') {
+        f.setupMigration.firstRunGuide.mockResolvedValue({ ...offer, migration: false });
+      }
+      if (conclusion === 'blocked by an open guide') act(() => openFirstRunGuide({ manual: true, migration: false, legacyMigrated: false }));
+      await wait();
+      if (conclusion === 'shown and dismissed') fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.close' }));
+      act(() => closeFirstRunGuide());
+      const reads = f.setupMigration.state.mock.calls.length;
+      f.generation(4);
+      await wait(6000);
+      expect(reads).toBe(1);
+      expect(f.setupMigration.state).toHaveBeenCalledTimes(1);
+      expect(banner()).toBeNull();
+    },
+  );
+
+  it.each([
+    ['state', 'failed'], ['guide', 'failed'], ['state', 'missing'], ['guide', 'missing'],
+  ] as const)('waits for the next generation when the %s read is %s', async (step, outcome) => {
+    const f = restored();
+    const read = step === 'state' ? f.setupMigration.state : f.setupMigration.firstRunGuide;
+    if (outcome === 'failed') read.mockRejectedValueOnce(new Error('unavailable'));
+    else read.mockResolvedValueOnce(undefined as never);
+    await wait(10_000);
+    expect(f.setupMigration.state).toHaveBeenCalledTimes(1);
+    expect(banner()).toBeNull();
+    f.generation(4);
+    await wait();
+    expect(f.setupMigration.state).toHaveBeenCalledTimes(2);
+    expect(banner()).toBeTruthy();
+  });
+
+  it.each(['another owner', 'sign-out'])('finishes only the pending-offer check after returning from %s', async (change) => {
+    const f = restored();
+    await wait(1000);
+    f.become(change === 'sign-out' ? signedOut : { ...signedIn, dataOwnerId: 'other', dataOwnerGeneration: 4 });
+    await wait();
+    expect(f.setupMigration.firstRunGuide.mock.calls)
+      .toEqual(change === 'sign-out' ? [] : [[{ dataOwnerGeneration: 4 }]]);
+    expect(f.setupMigration.state).not.toHaveBeenCalled();
+    act(() => closeFirstRunGuide());
+    f.setupMigration.firstRunGuide.mockClear();
+    f.generation(5);
+    await wait();
+    expect(f.setupMigration.firstRunGuide.mock.calls).toEqual([[{ pendingOnly: true, dataOwnerGeneration: 5 }]]);
+    expect(banner()).toBeTruthy();
+    expect(getFirstRunGuideState().open).toBe(false);
+  });
 });
 
 it('opens the get-started guide once after a sign-in, on the path Main decided', async () => {
@@ -411,6 +650,40 @@ it('opens only from the Settings action and can cancel without reading a source'
   expect(setupMigration.preview).not.toHaveBeenCalled();
 });
 
+it('shows this computer\'s live checklist completion after Settings marks another item done', async () => {
+  const { setupMigration } = installApi();
+  const computer = { id: 'computer-use:computer', kind: 'computer-use', label: 'Computer use', ref: 'computer' } as const;
+  const remote = { id: 'remote-desktop', kind: 'remote-desktop', label: 'Remote desktop' } as const;
+  const provider = { id: 'provider-key:or', kind: 'provider-key', label: 'OpenRouter', ref: 'or', done: true } as const;
+  const lastRun = (checklist: SetupMigrationChecklistItem[]) => ({ lastRun: { sourceName: 'Old Mac', finishedAt: 1, checklist } });
+  setupMigration.state
+    .mockResolvedValueOnce(lastRun([{ ...computer, done: true }, remote, provider]))
+    .mockResolvedValue(lastRun([{ ...computer, done: true }, { ...remote, done: true }, provider]));
+  setupMigration.dismiss.mockResolvedValue(lastRun([computer, { ...remote, done: true }, provider]));
+  render(<SetupMigrationSection />);
+  const [markDone, ...others] = await screen.findAllByRole('button', { name: 'setupMigration.checklist.markDone' });
+  expect(others).toHaveLength(0);
+  fireEvent.click(markDone);
+  await waitFor(() => expect(setupMigration.dismiss).toHaveBeenCalledWith({ kind: 'checklist-item', id: remote.id }));
+  await waitFor(() => expect(setupMigration.state).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryAllByRole('button', { name: 'setupMigration.checklist.markDone' })).toHaveLength(0));
+});
+
+it('keeps the checklist hidden after Settings closes it and rereads this computer\'s state', async () => {
+  const { setupMigration } = installApi();
+  const remote = { id: 'remote-desktop', kind: 'remote-desktop', label: 'Remote desktop' } as const;
+  setupMigration.state
+    .mockResolvedValueOnce({ lastRun: { sourceName: 'Old Mac', finishedAt: 1, checklist: [remote] } })
+    .mockResolvedValue({ lastRun: null });
+  setupMigration.dismiss.mockResolvedValue({ lastRun: null });
+  render(<SetupMigrationSection />);
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.settings.closeChecklist' }));
+  await waitFor(() => expect(setupMigration.dismiss).toHaveBeenCalledWith({ kind: 'checklist' }));
+  await waitFor(() => expect(setupMigration.state).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('button', { name: 'setupMigration.settings.closeChecklist' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'setupMigration.checklist.markDone' })).toBeNull();
+});
+
 it('requires explicit selection after recovering from a source-list failure', async () => {
   const { setupMigration, deviceLink } = installApi();
   setupMigration.sources.mockRejectedValueOnce(new Error('directory unavailable'));
@@ -460,6 +733,25 @@ it.each(['NOT_FOUND', 'SETUP_SOURCE_UNAVAILABLE'])(
     expect(setupMigration.preview).toHaveBeenCalledTimes(1);
     expect(setupMigration.preview).toHaveBeenCalledWith('d1');
     expect(setupMigration.apply).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'SETUP_READ_FAILED'])(
+  'shows %s and leaves the chosen source available for retry', async (code) => {
+    const locale = createInstance();
+    await locale.init({ lng: 'en', fallbackLng: 'en', resources: { en: { translation: enCommon } } });
+    translation.t = (key, options) => locale.t(key, options);
+    const { setupMigration } = installApi();
+    render(<SetupMigrationDialog />);
+    act(() => openSetupMigration());
+    fireEvent.click((await screen.findAllByRole('radio'))[0]);
+    setupMigration.preview.mockRejectedValueOnce(Object.assign(new Error('read failed'), { code }));
+    const next = () => screen.getByRole('button', { name: locale.t('setupMigration.source.next') });
+    fireEvent.click(next());
+    await screen.findByText(code === 'SETUP_READ_FAILED' ? /Try again/ : /Check this computer/);
+    expect((screen.getAllByRole('radio')[0] as HTMLInputElement).checked).toBe(true);
+    expect((next() as HTMLButtonElement).disabled).toBe(false);
+    expect(setupMigration.sources).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -521,7 +813,11 @@ it('uses thisComputer fallback before directory loads, supports Refresh, diffs r
   try {
     const richPlan: SetupMigrationPlan = {
       ...plan,
-      skills: [{ key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true }],
+      skills: [
+        { key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true },
+        { key: 'skill:conflict-notes', state: 'kept', name: 'conflict-notes', version: '1.0.0', catalogScope: 'market', enabledOnSource: true },
+        { key: 'skill:already-same', state: 'present', name: 'already-same', version: '1.0.0', catalogScope: 'market', enabledOnSource: true },
+      ],
       mcpServers: [{ key: 'mcp:blender', state: 'unavailable', reason: 'local-only', server: { id: 'blender', name: 'Blender MCP', transport: 'http', url: 'http://127.0.0.1:9877', headers: {}, hasToken: false } }],
       rendererPrefs: { key: 'renderer-prefs', state: 'ready', values: { theme: 'dark' } },
       unavailable: ['rendererPrefs', 'skills'],
@@ -542,6 +838,13 @@ it('uses thisComputer fallback before directory loads, supports Refresh, diffs r
     fireEvent.click(screen.getByRole('button', { name: locale.t('setupMigration.source.next') }));
     await screen.findByText('my-notes');
     expect(screen.getByText(locale.t('setupMigration.review.skillLocalTransfer', { name: 'Mac mini' }))).toBeTruthy();
+    expect(screen.getByText('conflict-notes')).toBeTruthy();
+    expect(screen.getByText(locale.t('setupMigration.failure.SKILL_CONFLICT_USER_OWNED'))).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: 'conflict-notes' }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'conflict-notes' }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: 'my-notes' }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByText('already-same')).toBeNull();
+    expect(screen.getByText(locale.t('setupMigration.review.present', { count: 1 }))).toBeTruthy();
     expect(screen.getByText('Blender MCP')).toBeTruthy();
     expect(screen.getByText(locale.t('setupMigration.review.reason.local-only'))).toBeTruthy();
     expect(screen.getByText(locale.t('setupMigration.review.kept'))).toBeTruthy();
@@ -705,7 +1008,7 @@ it('resumes the first-run guide after a preference-apply page reload and surface
   });
   render(<SetupMigrationHost />);
   await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
-  expect(setupMigration.firstRunGuide).toHaveBeenCalledWith({ pendingOnly: true });
+  expect(setupMigration.firstRunGuide).toHaveBeenCalledWith({ pendingOnly: true, dataOwnerGeneration: 3 });
   expect(screen.getByText('firstRunGuide.offerBanner.ready')).toBeTruthy();
   expect(getFirstRunGuideState().open).toBe(false);
 });

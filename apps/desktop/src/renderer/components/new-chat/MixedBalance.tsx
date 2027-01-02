@@ -9,10 +9,13 @@ import {
   routeBalanceKey,
   routeBalanceSignature,
   standaloneBalanceKey,
-  useRouteBalances,
+  useRouteBalancesState,
   type RouteBalance,
 } from '@/features/model-groups/relationGraph';
 import { isSourceRouteProviderId, SOURCE_ROUTE_PROVIDER_PREFIX } from '@/features/model-groups/sourceRouteProviders';
+import { usePluginEnginesSettled } from '@/hooks/usePluginEngines';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 
 import type { ModelGroupsConfig } from '../../../shared/modelGroups';
 
@@ -28,16 +31,36 @@ function balanceOf(balances: ReadonlyMap<string, RouteBalance>, providerId: stri
 }
 
 const NO_BALANCES: ReadonlyMap<string, RouteBalance> = new Map();
+const mixedBalancesCache = createOwnerScopedLruCache<string, ReadonlyMap<string, RouteBalance>>(32);
 
-function MixedBalanceReader({ config, onChange }: {
+function mixedBalancesConfigKey(config: ModelGroupsConfig): string {
+  return JSON.stringify([
+    config.routes.map((route) => [route.id, route.name, route.parent?.id ?? null]),
+    (config.sourceRoutes ?? []).map((route) => [route.id, route.name, route.hidden ?? false]),
+  ]);
+}
+
+function MixedBalanceReader({ config, cacheKey, onChange }: {
   config: ModelGroupsConfig;
+  cacheKey: string;
   onChange: (balances: ReadonlyMap<string, RouteBalance>) => void;
 }) {
-  const balances = useRouteBalances(config);
+  const { balances, ready } = useRouteBalancesState(config);
+  const enginesSettled = usePluginEnginesSettled();
   const signature = [...balances].map(([key, balance]) => `${key}\u0000${routeBalanceSignature(balance)}`).join('\u0001');
   const latest = useRef(balances);
   latest.current = balances;
-  useEffect(() => { onChange(latest.current); }, [signature, onChange]);
+  useEffect(() => {
+    const current = latest.current;
+    const currentOwner = getDataOwnerGeneration();
+    if (current.size > 0) {
+      mixedBalancesCache.set(cacheKey, current, currentOwner);
+    } else {
+      if (!ready || !enginesSettled) return;
+      mixedBalancesCache.delete(cacheKey, currentOwner);
+    }
+    onChange(current);
+  }, [signature, cacheKey, ready, enginesSettled, onChange]);
   return null;
 }
 
@@ -46,12 +69,34 @@ export function MixedBalanceProvider({ config, enabled, children }: {
   enabled: boolean;
   children: ReactNode;
 }) {
-  const [balances, setBalances] = useState(NO_BALANCES);
   const on = enabled && !!config;
+  const cacheKey = useMemo(() => (on ? mixedBalancesConfigKey(config) : ''), [on, config]);
+  const owner = getDataOwnerGeneration();
+  const [balanceState, setBalanceState] = useState<{
+    key: string;
+    owner: typeof owner;
+    balances: ReadonlyMap<string, RouteBalance>;
+  }>(() => ({
+    key: cacheKey,
+    owner,
+    balances: (cacheKey ? mixedBalancesCache.get(cacheKey, owner) : undefined) ?? NO_BALANCES,
+  }));
+  const handleBalancesChange = useMemo(
+    () => (next: ReadonlyMap<string, RouteBalance>) => {
+      setBalanceState({ key: cacheKey, owner, balances: next });
+    },
+    [cacheKey, owner],
+  );
+  const balances = !on
+    ? NO_BALANCES
+    : balanceState.key === cacheKey && balanceState.owner === owner && balanceState.balances.size > 0
+      ? balanceState.balances
+      : (mixedBalancesCache.get(cacheKey, owner)
+        ?? (balanceState.key === cacheKey && balanceState.owner === owner ? balanceState.balances : NO_BALANCES));
   const lookup = useMemo<Lookup>(() => (on ? (providerId) => balanceOf(balances, providerId) : NONE), [balances, on]);
   return (
     <Context.Provider value={lookup}>
-      {on && <MixedBalanceReader config={config} onChange={setBalances} />}
+      {on && <MixedBalanceReader config={config} cacheKey={cacheKey} onChange={handleBalancesChange} />}
       {children}
     </Context.Provider>
   );

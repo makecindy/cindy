@@ -7,7 +7,8 @@ import type {
 import type { SpeechPlayer } from '../PcmSpeechPlayer';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { VoiceConversationController } from '../VoiceConversationController';
-import { toast } from '@/lib/toast';
+import { getToastSnapshot, toast } from '@/lib/toast';
+import i18n from '@/i18n';
 import { VoiceCallContext } from '../../../../../../../../packages/maker-core/src/voice-call';
 import type { VoiceQuestionTarget } from '@/components/new-chat/voiceQuestionSelection';
 
@@ -150,6 +151,47 @@ describe('native realtime calls', () => {
     await opening;
     expect(f.microphone.start).not.toHaveBeenCalled();
     expect(f.controller.getSnapshot().phase).toBe('idle');
+  });
+
+  it('tracks the server-confirmed realtime model through start, switch, reconnect, missing ack, and end', async () => {
+    const f = fixture();
+    f.api.start.mockResolvedValueOnce({
+      callId: 'call-1',
+      serverModel: 'gpt-realtime-2-2026-09-01',
+    });
+    await f.controller.start({
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+    });
+    expect(f.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-09-01');
+    f.emit({ type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' }, 'call-1');
+    expect(f.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-10-01');
+    f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 }, 'call-1');
+    expect(f.controller.getSnapshot().serverModel).toBeUndefined();
+    f.emit({ type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-02' }, 'call-1');
+    f.emit({ type: 'realtime-reconnected' }, 'call-1');
+    expect(f.controller.getSnapshot().serverModel).toBe('gpt-realtime-2-2026-10-02');
+    f.emit({ type: 'realtime-model' }, 'call-1');
+    expect(f.controller.getSnapshot().serverModel).toBeUndefined();
+    f.emit({ type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-03' }, 'call-1');
+    f.controller.end();
+    expect(f.controller.getSnapshot().serverModel).toBeUndefined();
+  });
+
+  it('does not present the configured realtime alias as the server model when no ack model is present', async () => {
+    const f = fixture();
+    await f.controller.start({
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+    });
+    expect(f.controller.getSnapshot().serverModel).toBeUndefined();
+    f.controller.end();
   });
 
   it('plays native audio directly, reports the heard duration, and does not synthesize call transcripts', async () => {
@@ -315,6 +357,124 @@ describe('independent call transcript and task acceptance', () => {
     expect(f.controller.getSnapshot().phase).toBe('error');
     expect(f.api.end).toHaveBeenCalledWith('call-1');
     f.controller.end();
+  });
+
+  describe('when a companion engine becomes realtime-only during a speech call', () => {
+    const unsupportedCall = async () => {
+      const f = fixture();
+      const submit = vi.fn<NonNullable<VoiceConversationApi['submitTurn']>>(async (callId, id, text) => {
+        f.emit({ type: 'call-record', record: {
+          version: 1, callId, startedAt: 0, handoffs: [],
+          turns: [
+            { id, role: 'user', text, createdAt: 1, complete: true },
+            { id: `${id}:reply`, role: 'assistant', text: '', createdAt: 2, complete: true, failed: true },
+          ],
+        } });
+        throw new Error('[VOICE_MODEL_UNAVAILABLE] This companion does not support speech synthesis calls.');
+      });
+      Object.assign(f.api, { submitTurn: submit });
+      await f.controller.start(selection);
+      f.utterance('旧内容');
+      await vi.advanceTimersByTimeAsync(0);
+      return { ...f, submit };
+    };
+    afterEach(async () => {
+      toast.dismissAll();
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+
+    it('explains the recorded turn once, keeps listening and never resends it', async () => {
+      const f = await unsupportedCall();
+      const notice = i18n.t('bots.voiceMode.errors.companionSpeechUnsupported');
+      expect(getToastSnapshot().map(({ message }) => message)).toEqual([notice]);
+      expect(f.controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null, unsent: '' });
+      expect(f.controller.getSnapshot().callRecord?.turns[0].text).toBe('旧内容');
+      f.utterance('第二句');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getToastSnapshot()).toHaveLength(1);
+      f.submit.mockImplementation(async () => true);
+      f.controller.retryUnsent();
+      f.utterance('新内容');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.submit.mock.calls.map((call) => call[2])).toEqual(['旧内容', '第二句', '新内容']);
+      expect(f.api.end).not.toHaveBeenCalled();
+      expect(f.microphone.stop).not.toHaveBeenCalled();
+      f.controller.end();
+    });
+
+    it.each(['结束语音', '再见'])('still hangs up on a spoken %s', async (phrase) => {
+      const f = await unsupportedCall();
+      f.utterance(phrase);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(f.onAutoEnd).toHaveBeenCalledOnce();
+      expect(f.api.end).toHaveBeenCalledOnce();
+      expect(f.submit).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the existing idle countdown and hang-up timing', async () => {
+      const f = await unsupportedCall();
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.controller.getSnapshot().exitCountdown?.reason).toBe('idle');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.onAutoEnd).toHaveBeenCalledOnce();
+    });
+
+    it('resumes in realtime after a pause without sending the recorded turn', async () => {
+      const f = await unsupportedCall();
+      f.controller.setBlocked(true);
+      f.controller.setBlocked(false);
+      f.submit.mockImplementation(async () => false);
+      await f.controller.start({ mode: 'realtime', providerId: 'byok', agent: 'codex',
+        modelId: 'gpt-realtime-2', voice: 'marin', protocol: 'openai-realtime' });
+      f.controller.retryUnsent();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.submit).toHaveBeenCalledOnce();
+      expect(f.controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null, unsent: '' });
+      f.controller.end();
+    });
+
+    it('stays quiet when the answer arrives after the call ended', async () => {
+      const f = await unsupportedCall();
+      toast.dismissAll();
+      await vi.advanceTimersByTimeAsync(1_000);
+      let reject!: (error: Error) => void;
+      f.submit.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+      f.utterance('第二句');
+      await vi.advanceTimersByTimeAsync(0);
+      f.controller.end();
+      reject(new Error('[VOICE_MODEL_UNAVAILABLE] This companion does not support speech synthesis calls.'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getToastSnapshot()).toEqual([]);
+      expect(f.controller.getSnapshot()).toMatchObject({ phase: 'idle', unsent: '' });
+    });
+  });
+
+  it('still treats the same refusal from a remote computer as a failed send', async () => {
+    const f = fixture('mac-studio');
+    const warning = vi.spyOn(toast, 'warning').mockReturnValue('toast-id');
+    const submitTurn = vi.fn(async () => {
+      throw new Error('[VOICE_MODEL_UNAVAILABLE] Voice conversation model is not configured on the host.');
+    });
+    Object.assign(f.api, { submitTurn });
+    const start = { callId: 'call-1', mode: 'speech' as const, submitRetainedText: true as const };
+    f.api.start.mockResolvedValueOnce(start).mockResolvedValueOnce({ ...start, callId: 'call-2' });
+    try {
+      await f.controller.startRemote();
+      f.emit({ type: 'draft', text: '保留这句话' }, 'call-1');
+      f.controller.setBlocked(true);
+      f.controller.setBlocked(false);
+      await f.controller.startRemote();
+      f.controller.retryUnsent();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(submitTurn).toHaveBeenCalledOnce();
+      expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'send', unsent: '保留这句话' });
+      expect(warning).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+      f.controller.end();
+    }
   });
 
   it('does not end a compound call before the main task acknowledges its handoff', async () => {
@@ -1853,6 +2013,33 @@ describe('companion voice loop', () => {
     expect(f.controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null });
     expect(f.microphone.start).toHaveBeenCalledOnce();
     f.controller.end();
+  });
+
+  it('preserves a local speech incompatibility when cleanup precedes the start rejection', async () => {
+    const f = fixture();
+    f.api.start.mockImplementationOnce(async ({ callId }) => {
+      f.emit({ type: 'ended' }, callId);
+      throw new Error('[VOICE_MODEL_UNAVAILABLE] Speech calls are unavailable');
+    });
+    await f.controller.start(selection);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'companionSpeechUnsupported' });
+    expect(f.microphone.start).not.toHaveBeenCalled();
+    expect(f.playCue).not.toHaveBeenCalledWith('disconnect');
+    expect(f.player.close).toHaveBeenCalledOnce();
+    await f.controller.start(selection);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null });
+    f.controller.end();
+  });
+
+  it('does not open the microphone if the call ended before a successful startup reply', async () => {
+    const f = fixture();
+    f.api.start.mockImplementationOnce(async ({ callId }) => {
+      f.emit({ type: 'ended' }, callId);
+      return { callId };
+    });
+    await f.controller.start(selection);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'connection' });
+    expect(f.microphone.start).not.toHaveBeenCalled();
   });
 
   it('keeps a user-cancelled startup idle when its rejection arrives late', async () => {

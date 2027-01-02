@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { channel } from 'node:diagnostics_channel';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -29,6 +32,7 @@ import { ownerDatabasePath } from '../../profile-path.mjs';
 import { readDbSlimmingScan } from '../../../../desktop/src/main/localDb/dbSlimmingScan.js';
 import { beginDbSlimmingStartupProgress, cancelDbSlimmingStartupProgress, getDbSlimmingStartupProgress } from '../../../../desktop/src/main/localDb/dbSlimmingStartupState.js';
 import { readDbSlimmingRequest } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
+import { runHostDatabaseScan } from './databaseScanCore.js';
 import { createDatabaseScanGrants } from './databaseScanGrants.js';
 
 type Ports = Parameters<typeof createDatabaseScanGrants>[0];
@@ -753,4 +757,89 @@ test('managed preflight rejects an active writer even if the prior queue was dra
   assert.notEqual((await f.a.backup(id)).status, 200);
   assert.equal(f.marker(), null);
   assert.deepEqual(f.state.restarts, []);
+});
+
+test('isolated Host scan includes aux reclaimable estimates and excludes uncompactable rich tool results', { timeout: 20000 }, async t => {
+  const f = await fixture(t, false, true);
+  const pad = 'z'.repeat(10 * 1024);
+  const hashA = 'a'.repeat(64);
+  f.db.exec(`
+    ALTER TABLE sessions ADD COLUMN source TEXT;
+    ALTER TABLE messages ADD COLUMN created_at INTEGER;
+    UPDATE sessions SET source = 'user';
+    UPDATE messages SET created_at = 100;
+    CREATE TABLE chat_cache_messages (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+    CREATE TABLE subagent_runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL, ended_at INTEGER, updated_at INTEGER);
+    CREATE TABLE subagent_transcript_entries (sequence INTEGER PRIMARY KEY, run_id TEXT NOT NULL, entry TEXT NOT NULL);
+    INSERT INTO sessions (id, status, updated_at, source) VALUES ('bot-aux', 'active', 9000000000000, 'bot');
+    INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+    VALUES ('ctx-aux', 'bot-aux', 'ctx-aux', 'context_rebuild', '{}', 5000);
+    INSERT INTO chat_cache_messages (id, payload) VALUES ('cc-1', '1234567890');
+    INSERT INTO subagent_runs (id, session_id, status, ended_at, updated_at) VALUES ('run-1', 'bot-aux', 'completed', 2000, 2000);
+    INSERT INTO subagent_transcript_entries (sequence, run_id, entry) VALUES (1, 'run-1', 'abcdef');
+  `);
+  const insertTool = f.db.prepare(
+    "INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES (?, 'bot-aux', ?, 'tool_result', ?, ?)",
+  );
+  insertTool.run('tr-plain', 'tr-plain', JSON.stringify({ output: pad }), 1000);
+  insertTool.run('tr-process-media', 'tr-process-media', JSON.stringify({
+    ok: true,
+    cindy_process_media: [{ kind: 'image', url: `cindy-media://blobs/${hashA}.png` }],
+    log: pad,
+  }), 1100);
+  insertTool.run('tr-file-link', 'tr-file-link', JSON.stringify({
+    ok: true,
+    text: `saved xdt-file:///tmp/out.pdf ${pad}`,
+  }), 1200);
+
+  const reply = await f.a.scan(defaults);
+  assert.equal(reply.status, 200);
+  const scan = reply.body.result;
+  assert.equal(scan.auxReclaimableCount, 3);
+  assert.ok(scan.auxReclaimableBytes > 9 * 1024 && scan.auxReclaimableBytes < 11 * 1024);
+});
+
+test('isolated Host scan preserves late SQLITE_CORRUPT notification after DB_SCAN_TIMEOUT', { timeout: 20000 }, async t => {
+  const originalSpawn = childProcess.spawn;
+  const child = Object.assign(new EventEmitter(), {
+    pid: 12345,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    send(_payload: unknown, cb?: (err: Error | null) => void) {
+      cb?.(null);
+      return true;
+    },
+    kill(signal?: NodeJS.Signals) {
+      this.signalCode = signal ?? 'SIGTERM';
+      return true;
+    },
+  });
+  childProcess.spawn = (() => child) as unknown as typeof childProcess.spawn;
+  syncBuiltinESMExports();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => {
+    t.mock.timers.reset();
+    childProcess.spawn = originalSpawn;
+    syncBuiltinESMExports();
+  });
+
+  let reported = 0;
+  const controller = new AbortController();
+  const pending = runHostDatabaseScan(
+    { dbFilePath: 'owner.db', archivedBeforeMs: 1, includeActiveTasks: false },
+    '1/2/3',
+    controller.signal,
+    () => {},
+    () => { reported += 1; },
+  );
+  child.emit('message', 'ready');
+  child.emit('message', 'reading');
+
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(child.signalCode, 'SIGKILL');
+  child.emit('message', { code: 'SQLITE_CORRUPT' });
+  child.emit('close', null, 'SIGKILL');
+
+  await assert.rejects(pending, /DB_SCAN_TIMEOUT/);
+  assert.equal(reported, 1, 'expected late SQLITE_CORRUPT to invoke reportCorruption');
 });

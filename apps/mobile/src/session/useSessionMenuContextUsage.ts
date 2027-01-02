@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { formatRemoteError } from "@/device-link/remoteStatus";
 import type { RemoteSession } from "./types";
-import { buildContextUsageCreateOpts } from "./sessionControls";
-import { sessionMenuUsageScope } from "./useSessionMenuUsage";
+import { buildContextUsageCreateOpts, sessionMenuUsageScope } from "./sessionControls";
 
 export function useSessionMenuContextUsage(
   session: RemoteSession,

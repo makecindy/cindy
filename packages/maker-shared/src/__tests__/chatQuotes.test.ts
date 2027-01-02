@@ -216,6 +216,84 @@ describe('joinChatQuoteTextSegments', () => {
     ])).toBe('first\n\n\n\nsecond');
   });
 
+  it('counts CRLF and mixed line endings the same as LF without altering body content', () => {
+    const crlfMiddle = '> <!-- cindy-composer-quote -->\r\n> quoted';
+    const crlfWire = `a\r\n\r\n${crlfMiddle}\r\n\r\nb`;
+    const lfWire = 'a\n\n> <!-- cindy-composer-quote -->\n> quoted\n\nb';
+    expect(joinChatQuoteTextSegments(parseChatQuoteSegments(crlfWire))).toBe(
+      joinChatQuoteTextSegments(parseChatQuoteSegments(lfWire)),
+    );
+
+    const crlfExtraBlank = `a\r\n\r\n\r\n${crlfMiddle}\r\n\r\n\r\nb`;
+    const lfExtraBlank = 'a\n\n\n> <!-- cindy-composer-quote -->\n> quoted\n\n\nb';
+    const crlfExtraJoined = joinChatQuoteTextSegments(parseChatQuoteSegments(crlfExtraBlank));
+    expect(crlfExtraJoined).toBe('a\r\n\r\nb');
+    expect(crlfExtraJoined.replace(/\r\n/g, '\n')).toBe(
+      joinChatQuoteTextSegments(parseChatQuoteSegments(lfExtraBlank)),
+    );
+
+    const mixedWire = `a\r\n\r\n\r\n${crlfMiddle}\r\n\n\nb`;
+    const mixedJoined = joinChatQuoteTextSegments(parseChatQuoteSegments(mixedWire));
+    expect(mixedJoined).toBe('a\r\n\nb');
+    expect(mixedJoined.replace(/\r\n/g, '\n')).toBe('a\n\nb');
+
+    expect(joinChatQuoteTextSegments([
+      { kind: 'text', text: 'a\n\r\n' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: 'b' },
+    ])).toBe('a\n\r\nb');
+
+    const consecutiveWire = [
+      `${crlfMiddle}`,
+      '',
+      'first  line',
+      '```ts',
+      'const x = 1;',
+      '',
+      'const y = 2;',
+      '```',
+      '',
+      '',
+      `${crlfMiddle}`,
+      '',
+      `${crlfMiddle}`,
+      '',
+      '',
+      '  tail  ',
+      '',
+      `${crlfMiddle}`,
+    ].join('\r\n');
+    const consecutiveJoined = joinChatQuoteTextSegments(parseChatQuoteSegments(consecutiveWire));
+    expect(consecutiveJoined).toBe([
+      'first  line',
+      '```ts',
+      'const x = 1;',
+      '',
+      'const y = 2;',
+      '```',
+      '',
+      '  tail  ',
+    ].join('\r\n'));
+
+    expect(joinChatQuoteTextSegments([
+      { kind: 'text', text: 'a\r\n' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: '\r\nb' },
+    ])).toBe('a\r\n\r\nb');
+
+    expect(joinChatQuoteTextSegments([
+      { kind: 'text', text: 'a\r\n\r\n' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: 'b' },
+    ])).toBe('a\r\n\r\nb');
+
+    expect(joinChatQuoteTextSegments([
+      { kind: 'text', text: 'a' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: '\r\n\r\nb' },
+    ])).toBe('a\r\n\r\nb');
+  });
+
   it('returns an empty body for quote-only segments', () => {
     expect(joinChatQuoteTextSegments([
       { kind: 'quote', quote: { text: 'selected' } },
@@ -326,5 +404,43 @@ describe('quoteSourceDisplayLabel', () => {
 
   it('returns null for chat-only quotes without source path', () => {
     expect(quoteSourceDisplayLabel({ text: 'a' })).toBeNull();
+  });
+});
+
+describe('CRLF quote recognition', () => {
+  const marker = '> <!-- cindy-composer-quote -->';
+  const quote = { text: 'one\n\ntwo', sourcePath: 'a.ts', startLine: 2, endLine: 4 };
+  const encoded = formatQuoteForSend(quote).replaceAll('\n', '\r\n');
+
+  it('decodes source ranges and blank quote lines without rewriting the body', () => {
+    const body = 'answer\r\nnext line';
+    const wire = encoded + '\r\n\r\n' + body;
+    expect(parseChatQuoteSegments(wire)).toEqual([{ kind: 'quote', quote }, { kind: 'text', text: body }]);
+    expect(parseLeadingBlockquotes(wire)).toEqual({ quotes: [quote], body });
+  });
+
+  it('removes only the indented marker and preserves mixed separators around it', () => {
+    const wire = 'first\r\nsecond\n  ' + marker + '\r\n  > selected\r\n\r\nend';
+    expect(stripChatQuoteMarkerLines(wire)).toBe('first\r\nsecond\n  > selected\r\n\r\nend');
+    expect(parseChatQuoteSegments(wire)).toEqual([
+      { kind: 'text', text: 'first\r\nsecond' },
+      { kind: 'quote', quote: { text: 'selected' } },
+      { kind: 'text', text: 'end' },
+    ]);
+  });
+
+  it('keeps manually written examples and non-delimiter carriage returns verbatim', () => {
+    const body = ['intro', 'prefix ' + marker, marker + ' trailing', marker + ' ', '\\' + marker, marker + '\r'].join('\r\n');
+    expect(stripChatQuoteMarkerLines(body)).toBe(body);
+    expect(parseChatQuoteSegments(body)).toEqual([{ kind: 'text', text: body }]);
+  });
+
+  it('separates consecutive quotes and keeps manual Markdown after prose', () => {
+    const wire = encoded + '\r\n\r\n' + marker + '\r\n> second\r\n\r\nbody\r\n> manual';
+    const quotes = [quote, { text: 'second' }];
+    expect(parseLeadingBlockquotes(wire)).toEqual({ quotes, body: 'body\r\n> manual' });
+    expect(parseChatQuoteSegments(wire)).toEqual([
+      { kind: 'quote', quote }, { kind: 'quote', quote: quotes[1] }, { kind: 'text', text: 'body\r\n> manual' },
+    ]);
   });
 });

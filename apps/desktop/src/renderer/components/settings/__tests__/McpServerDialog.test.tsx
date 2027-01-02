@@ -126,6 +126,32 @@ it('retains existing token when saved before hydration and clears only after a l
   await waitFor(() => expect(api.update).toHaveBeenLastCalledWith(initial, '', true));
 });
 
+it('does not replace a new token typed while the original token is loading', async () => {
+  let hydrate!: (value: string) => void;
+  api.read.mockReturnValueOnce(new Promise<string>((resolve) => { hydrate = resolve; }));
+  const onSaved = vi.fn();
+  render(<McpServerDialog initial={initial} onSaved={onSaved} onClose={vi.fn()} />);
+  change('token', 'example-replacement');
+  await act(async () => hydrate('example-original'));
+
+  expect(field('token').value).toBe('example-replacement');
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.update).toHaveBeenCalledExactlyOnceWith(initial, 'example-replacement', false);
+});
+
+it('does not resend the on-disk token when only the server name changes', async () => {
+  api.read.mockResolvedValueOnce('example-original');
+  const onSaved = vi.fn();
+  render(<McpServerDialog initial={initial} onSaved={onSaved} onClose={vi.fn()} />);
+  await waitFor(() => expect(field('token').value).toBe('example-original'));
+  change('name', 'Renamed');
+  fireEvent.click(save());
+
+  await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(api.update).toHaveBeenCalledExactlyOnceWith({ ...initial, name: 'Renamed' }, '', false);
+});
+
 it('keeps header IDs through row deletion and restores the opening control focus on close', async () => {
   const user = userEvent.setup();
   const trigger = document.createElement('button');
@@ -206,4 +232,64 @@ it('saves through a supplied persistence without touching this computer or its c
   });
   expect(persistence.create).not.toHaveBeenCalled();
   for (const local of [api.read, api.create, api.update]) expect(local).not.toHaveBeenCalled();
+});
+
+it('offers OAuth with a non-authorization header', async () => {
+  render(<McpServerDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+  expect(await screen.findByText('settings.mcp.oauthSave')).toBeTruthy();
+});
+
+it('shows unreadable-header guidance, preserves unreadable headers when left blank, and replaces them when re-entered', async () => {
+  const onSaved = vi.fn();
+  const unreadableInitial = { ...initial, headers: {}, headersUnreadable: true };
+  const { unmount } = render(
+    <McpServerDialog initial={unreadableInitial} onSaved={onSaved} onClose={vi.fn()} />,
+  );
+  expect(screen.getByRole('status').textContent).toBe('settings.mcp.fields.headersUnreadableHelp');
+  expect(screen.queryByText('settings.mcp.oauthSave')).toBeNull();
+
+  change('name', 'Renamed Unreadable');
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
+  expect(api.update).toHaveBeenLastCalledWith(
+    { ...unreadableInitial, name: 'Renamed Unreadable', headers: {}, headersUnreadable: true },
+    '',
+    false,
+  );
+  unmount();
+
+  api.update.mockClear();
+  onSaved.mockClear();
+  render(<McpServerDialog initial={unreadableInitial} onSaved={onSaved} onClose={vi.fn()} />);
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerNamePlaceholder'), {
+    target: { value: 'Authorization' },
+  });
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerValuePlaceholder'), {
+    target: { value: 'Bearer invalid-new-secret' },
+  });
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
+  expect(api.update).toHaveBeenLastCalledWith(
+    { ...initial, headers: { Authorization: 'Bearer invalid-new-secret' } },
+    '',
+    false,
+  );
+});
+
+it('sends explicit headersUnreadable: false when clearing previously readable headers', async () => {
+  const onSaved = vi.fn();
+  render(<McpServerDialog initial={initial} onSaved={onSaved} onClose={vi.fn()} />);
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerNamePlaceholder'), {
+    target: { value: '' },
+  });
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerValuePlaceholder'), {
+    target: { value: '' },
+  });
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
+  expect(api.update).toHaveBeenLastCalledWith(
+    { ...initial, headers: {}, headersUnreadable: false },
+    '',
+    false,
+  );
 });

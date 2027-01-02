@@ -9,7 +9,12 @@ export interface SettingsSearchContext extends ImBotIdentity {
   locale?: string;
   supportsBetaUpdateChannel?: boolean;
   hostClientMode?: boolean;
+  hostSwitchOffered?: boolean;
+  unattendedService?: 'available' | 'active';
   linuxTrayCardAvailable?: boolean;
+  officialWecomVisible?: boolean;
+  officialDingtalkVisible?: boolean;
+  officialTaptapVisible?: boolean;
   voiceInput?: { serviceMode: 'cindy' | 'byok'; asrProvider: string };
   voiceRefinementEnabled?: boolean;
   voiceGlobalShortcutSupported?: boolean;

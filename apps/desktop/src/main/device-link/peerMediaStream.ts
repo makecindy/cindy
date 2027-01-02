@@ -7,6 +7,7 @@ import {
   type DeviceFileResult,
 } from '@cindy/device-link';
 import { parseRangeHeader } from '../httpRange';
+import type { VideoRangeCache } from './remoteVideoCacheCore';
 import { tryPeerFileRange } from './filePeer';
 
 export const PEER_STREAM_INITIAL_PROBE_BYTES = FILE_PEER_WRITE_BATCH_BYTES;
@@ -25,12 +26,15 @@ export interface PeerStreamFileResult extends DeviceFileResult {
 export async function openRemotePeerMediaStream(device: string, url: string,
   invoke: Parameters<typeof tryPeerFileRange>[2], metadata: DeviceFileResult,
   current: () => boolean, signal?: AbortSignal,
-  fallbackStream?: PeerStreamFallback): Promise<PeerStreamFileResult | null> {
+  fallbackStream?: PeerStreamFallback, cache?: VideoRangeCache, yieldsToReads = false): Promise<PeerStreamFileResult | null> {
   if (!validFileVersion(metadata.version) || !Number.isSafeInteger(metadata.size) ||
     metadata.size <= 0 || metadata.size > FILE_PEER_MAX_BYTES) return null;
-  const read = async (start: number, end: number, readSignal?: AbortSignal) => {
+  const fetch = async (start: number, end: number, readSignal?: AbortSignal) => {
     if (!current() || readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
-    const file = await tryPeerFileRange(device, url, invoke, { start, end, version: metadata.version! }, readSignal);
+    const range = { start, end, version: metadata.version! };
+    const file = await (yieldsToReads
+      ? tryPeerFileRange(device, url, invoke, range, readSignal, true)
+      : tryPeerFileRange(device, url, invoke, range, readSignal));
     if (!file) return null;
     try {
       if (!current() || readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
@@ -39,6 +43,13 @@ export async function openRemotePeerMediaStream(device: string, url: string,
       if (bytes.length !== end - start + 1) throw new Error('FILE_PEER_SIZE');
       return bytes;
     } finally { await file.dispose(); }
+  };
+  const read = async (start: number, end: number, readSignal?: AbortSignal) => {
+    if (!current() || readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+    if (!cache) return fetch(start, end, readSignal);
+    const bytes = await cache.read(start, end, (from, to) => fetch(from, to, readSignal));
+    if (!current() || readSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+    return bytes;
   };
   let first = await read(0, Math.min(metadata.size, PEER_STREAM_INITIAL_PROBE_BYTES) - 1, signal);
   if (!first) return null;

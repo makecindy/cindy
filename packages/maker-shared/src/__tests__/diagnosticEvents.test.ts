@@ -523,6 +523,17 @@ describe('StructuredDiagnosticsReporter', () => {
     ]);
   });
 
+  it('keeps consecutive failures of different collections and causes apart', async () => {
+    const { reporter } = createHarness();
+    await reporter.start();
+    for (const [kind, code] of [
+      ['bot-groups', 'SERVICE_ERROR'], ['teammates', 'SERVICE_ERROR'], ['teammates', 'REQUEST_TIMEOUT'], ['teammates', 'REQUEST_TIMEOUT'],
+    ]) reporter.record({ category: 'sync-error', level: 'warn', code: 'SYNC_FAILED', meta: { channel: 'invoke', reason: 'INVALID_PARAMS', kind, code } });
+    expect(reporter.peekQueue().map(({ event }) => [event.meta?.kind, event.meta?.code, event.meta?.repeatCount])).toEqual([
+      ['bot-groups', 'SERVICE_ERROR', undefined], ['teammates', 'SERVICE_ERROR', undefined], ['teammates', 'REQUEST_TIMEOUT', 2],
+    ]);
+  });
+
   it('merges same-signature events within 10s and keeps meta bounded', async () => {
     const { reporter, state } = createHarness();
     await reporter.start();

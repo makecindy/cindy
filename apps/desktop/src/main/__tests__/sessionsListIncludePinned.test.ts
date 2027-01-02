@@ -8,8 +8,18 @@ const h = vi.hoisted(() => {
     pending: null as Promise<void> | null,
     remaining: 0,
   };
+  const flags = { applyProjection: false };
 
-  const makeSelectChain = () => {
+  const projectRow = (projection: Record<string, unknown>, row: unknown) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(projection)) {
+      if (key in row) out[key] = (row as Record<string, unknown>)[key];
+    }
+    return out;
+  };
+
+  const makeSelectChain = (projection?: Record<string, unknown>) => {
     const chain: Record<string, unknown> = {};
     const self = () => chain;
     chain.from = self;
@@ -23,7 +33,10 @@ const h = vi.hoisted(() => {
       resolve: (value: unknown[]) => void,
       reject: (reason?: unknown) => void,
     ) => {
-      const rows = queryResults.shift() ?? [];
+      let rows = queryResults.shift() ?? [];
+      if (flags.applyProjection && projection && typeof projection === 'object' && !Array.isArray(projection)) {
+        rows = rows.map((row) => projectRow(projection, row));
+      }
       const finish = () => Promise.resolve(rows).then(resolve, reject);
       if (queryHold.remaining > 0 && queryHold.pending) {
         queryHold.remaining -= 1;
@@ -43,9 +56,12 @@ const h = vi.hoisted(() => {
     logInfo: vi.fn(),
     queryResults,
     queryHold,
+    flags,
     listQuery: withFn,
     fakeDb: {
-      select: vi.fn(() => makeSelectChain()),
+      select: vi.fn((projection?: unknown) => makeSelectChain(
+        projection && typeof projection === 'object' ? projection as Record<string, unknown> : undefined,
+      )),
       $with: () => ({ as: () => ({ id: {} }) }),
       with: withFn,
     },
@@ -88,6 +104,7 @@ beforeEach(() => {
   h.queryResults.length = 0;
   h.queryHold.pending = null;
   h.queryHold.remaining = 0;
+  h.flags.applyProjection = false;
   resetSessionListSingleFlightForTests();
 });
 
@@ -269,6 +286,8 @@ describe('local-db:sessions:list includePinned', () => {
       'contextWindow',
       'contextWindowRuntime',
       'agentKind',
+      'agentDeviceId',
+      'remoteHostId',
       'userSendAt',
       'updatedAt',
     ]);
@@ -276,6 +295,29 @@ describe('local-db:sessions:list includePinned', () => {
     expect(h.listQuery).not.toHaveBeenCalled();
     expect(h.queryResults).toHaveLength(0);
     expect(h.assertTrustedAppRendererEvent).toHaveBeenCalledWith({});
+  });
+
+  it('does not fill usage-history windows of other-computer routes from the local catalog', async () => {
+    h.flags.applyProjection = true;
+    const resolveContextWindow = vi.fn(() => 272_000);
+    registerSessionIpc(undefined, { resolveContextWindow });
+    const handler = h.ipcHandle.mock.calls.find(([name]) => name === 'local-db:sessions:list')![1] as (
+      event: unknown,
+      limit?: unknown,
+      status?: unknown,
+      options?: unknown,
+    ) => Promise<Array<{ id: string; contextWindow: number }>>;
+    h.queryResults.push([
+      sessionRow('remote', { agentDeviceId: 'device-b', contextWindow: 0 }),
+      sessionRow('shared', { agentDeviceId: 'share:team', contextWindow: 0 }),
+      sessionRow('ssh', { remoteHostId: 'ssh-host', contextWindow: 0 }),
+    ]);
+
+    const result = await handler({}, 20, 'all', { usageHistory: true });
+
+    expect(result.map((row) => row.contextWindow)).toEqual([0, 0, 272_000]);
+    expect(resolveContextWindow).toHaveBeenCalledTimes(1);
+    expect(resolveContextWindow).toHaveBeenCalledWith(expect.objectContaining({ remoteHostId: 'ssh-host' }));
   });
 
   it('rejects an untrusted renderer before running the unbounded usage-history query', async () => {
@@ -332,6 +374,52 @@ describe('local-db:sessions:list includePinned', () => {
 
     expect(h.logInfo).toHaveBeenCalledTimes(2);
     expect(h.logDebug).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports separate queryElapsedMs and mapElapsedMs in localDb.sessions.list.done telemetry', async () => {
+    let clockMs = 1_000;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clockMs);
+    let release!: () => void;
+    h.queryHold.pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.queryHold.remaining = 1;
+    h.queryResults.push([listRow('slow-map-row', { agentKind: 'cc', model: 'sonnet' })]);
+    registerSessionIpc(() => 'session-list-timing-owner', {
+      resolveContextWindow: () => {
+        clockMs += 70;
+        return null;
+      },
+    });
+    const handler = h.ipcHandle.mock.calls.find(([channel]) => channel === 'local-db:sessions:list')![1] as (
+      event: unknown,
+      limit?: unknown,
+      status?: unknown,
+    ) => Promise<unknown[]>;
+
+    try {
+      const pending = handler({}, 20, 'active');
+      await vi.waitFor(() => expect(h.listQuery).toHaveBeenCalledTimes(1));
+      clockMs += 30;
+      release();
+      await pending;
+    } finally {
+      now.mockRestore();
+    }
+
+    const raw = h.logInfo.mock.calls[0]?.[0] as string;
+    const payload = JSON.parse(raw) as {
+      event: string;
+      queryElapsedMs: number;
+      mapElapsedMs: number;
+      elapsedMs: number;
+    };
+    expect(payload).toMatchObject({
+      event: 'localDb.sessions.list.done',
+      queryElapsedMs: 30,
+      mapElapsedMs: 70,
+      elapsedMs: 100,
+    });
   });
 
   it('does not let a fresh list join an in-flight matching query', async () => {

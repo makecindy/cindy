@@ -241,6 +241,10 @@
       "value": "Stoppen"
     },
     {
+      "name": "stopping",
+      "value": "Wird gestoppt…"
+    },
+    {
       "name": "resume",
       "value": "Warteschlange fortsetzen"
     },
@@ -458,7 +462,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "Sitzungsbenachrichtigungen"
+      "value": "Aufgaben- und Chatbenachrichtigungen"
     },
     {
       "name": "last_input",
@@ -1421,6 +1425,14 @@
       "value": "Eingabetaste"
     },
     {
+      "name": "task_desktop_backspace",
+      "value": "Rücktaste"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "Entfernte Eingabemethode wechseln"
+    },
+    {
       "name": "task_desktop_text",
       "value": "Auf dem Computer schreiben"
     },
@@ -2336,13 +2348,24 @@
       "name": "feedback_duplicate_picture",
       "value": "Der Entwurf enthält dieses Bild bereits"
     },
+    {"name": "feedback_resume_neutral", "value": "Erneut verbinden"},
+    {"name": "feedback_resume_succeeded", "value": "Verbindung wiederhergestellt"},
+    {"name": "feedback_resume_failed", "value": "Erneute Verbindung fehlgeschlagen"},
     {
       "name": "feedback_action_unavailable",
       "value": "Aktion für diesen Computer oder diese Aufgabe nicht verfügbar"
     },
     {
       "name": "feedback_push_enabled",
-      "value": "Aufgabenmitteilungen sind aktiviert"
+      "value": "Aufgaben- und Chatbenachrichtigungen sind aktiviert"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "Aufgabenbenachrichtigungen sind aktiviert. Chatbenachrichtigungen sind nicht verfügbar."
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "Chatbenachrichtigungen sind aktiviert. Aufgabenbenachrichtigungen sind nicht verfügbar."
     },
     {
       "name": "feedback_push_signature",
@@ -2487,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "Warten auf Zustellbestätigung"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "Stopp konnte nicht an den Computer gesendet werden. Die Aufgabe läuft möglicherweise noch."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "Diese Anfrage ist abgelaufen oder wurde auf einem anderen Gerät bearbeitet"
     },
     {
       "name": "feedback_send_not_received",
@@ -3275,6 +3306,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "Freigabe beenden"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "Beim Öffnen einer anderen Aufgabe werden dein Entwurf und die Anhänge verworfen. Fortfahren?"
     },
     {
       "name": "guest_leave_confirm",

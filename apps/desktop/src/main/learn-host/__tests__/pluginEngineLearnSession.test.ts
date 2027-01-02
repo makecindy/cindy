@@ -10,7 +10,8 @@ describe('createPluginEngineLearnSession', () => {
     const order: string[] = [];
     const deps = {
       maker: { createSession: vi.fn(async () => { order.push('create'); return { id: opts.id } as never; }) },
-      admitPluginEngine: vi.fn(() => admitted),
+      admitPluginEngine: vi.fn(async () => admitted),
+      assertCurrent: vi.fn<() => void>(),
       setSessionProvider: vi.fn(() => { order.push('provider'); }),
     };
     return { deps, order };
@@ -31,6 +32,20 @@ describe('createPluginEngineLearnSession', () => {
   it('never distills with full access, even when the engine would start there', async () => {
     const { deps } = fixture({ model: 'm', effort: '', permissionMode: 'bypassPermissions' });
     await expect(createPluginEngineLearnSession(deps, opts, {}, provider)).rejects.toThrow('plugin engine');
+    expect(deps.setSessionProvider).not.toHaveBeenCalled();
+    expect(deps.maker.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['unavailable', 'owner changed'])('stops before binding a provider when admission fails: %s', async reason => {
+    const { deps } = fixture();
+    deps.admitPluginEngine.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      if (reason === 'unavailable') throw new Error(reason);
+      deps.assertCurrent.mockImplementation(() => { throw new Error(reason); });
+      return { model: 'm', effort: 'high', permissionMode: 'default' };
+    });
+    await expect(createPluginEngineLearnSession(deps, opts, {}, provider)).rejects.toThrow(reason);
+    expect(deps.setSessionProvider).not.toHaveBeenCalled();
     expect(deps.maker.createSession).not.toHaveBeenCalled();
   });
 

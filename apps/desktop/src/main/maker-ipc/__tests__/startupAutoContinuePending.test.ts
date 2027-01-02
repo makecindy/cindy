@@ -110,6 +110,45 @@ describe('StartupAutoContinuePending', () => {
     expect(vi.mocked(h.deps.readBootInterruption).mock.calls).toEqual([['superseded'], ['stuck']]);
   });
 
+  it('reveals an interrupted Worker as soon as its own dispatch is refused', async () => {
+    const h = createHarness([{ sessionId: 'worker', startedAt: 1000 }]);
+    h.registry.decide('owner-a', ['worker']);
+    h.registry.noteDispatchStarting('worker', 1000, 'startup');
+    h.registry.noteDispatched('worker');
+    h.registry.noteWorkerDispatchRefused('worker', 'other-input', () => true);
+    expect(h.deps.readBootInterruption).not.toHaveBeenCalled();
+    h.registry.noteWorkerDispatchRefused('worker', 'startup', () => true);
+    await h.flush();
+
+    expect(h.patches).toEqual([['worker', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
+    expect(h.isPending('worker')).toBe(false);
+    await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
+    expect(h.deps.readBootInterruption).toHaveBeenCalledExactlyOnceWith('worker');
+    expect(h.patches).toHaveLength(1);
+  });
+
+  it('does not mark a new turn interrupted if it starts before a refusal finishes restoring the old marker', async () => {
+    const h = createHarness([{ sessionId: 'worker', startedAt: 1000 }]);
+    h.registry.decide('owner-a', ['worker']);
+    h.registry.noteDispatchStarting('worker', 1000, 'startup');
+    let current = true;
+    h.registry.noteWorkerDispatchRefused('worker', 'startup', () => current);
+    current = false;
+    await h.flush();
+    expect(h.patches).toEqual([['worker', { autoContinuePending: false }]]);
+  });
+
+  it('reveals a cancelled Worker during the initial probe without reading storage', () => {
+    const h = createHarness([{ sessionId: 'worker', startedAt: 1000 }]);
+    expect(h.isPending('worker')).toBe(true);
+    h.registry.release('worker');
+    expect(h.isPending('worker')).toBe(false);
+    expect(h.patches).toEqual([['worker', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
+    expect(h.deps.readBootInterruption).not.toHaveBeenCalled();
+    h.registry.decide('owner-a', []);
+    expect(h.patches).toHaveLength(1);
+  });
+
   it('does not restore a provisional interruption acknowledged before the decision', () => {
     const h = createHarness([{ sessionId: 'task', startedAt: 1000 }]);
     expect(h.isPending('task')).toBe(true);

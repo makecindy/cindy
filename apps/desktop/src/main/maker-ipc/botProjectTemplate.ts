@@ -6,16 +6,19 @@ import { canonicalJson, COMPANION_VALUE_MAX_BYTES } from '../companion-cloud/upl
 import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from './botSkillStore.js';
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
+import { readWorkspaceText } from './workspaceTextFile.js';
+import { trackManualTeammateWrite } from './memoryTidyWriteActivityCore.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 13;
+export const TEAMMATE_TEMPLATE_VERSION = 16;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
 
 export const OWN_RULES_HEADING = '## Your own rules';
-const OWN_RULES_INTRO = 'Rules the owner asked for, or that you settled with the owner, go in this section. They take precedence over the standard text above. Cindy replaces everything above this section when it updates the standard and keeps this section as it is.';
+const ownRulesIntro = (role: 'user' | 'owner') => `Rules the ${role} asked for, or that you settled with the ${role}, go in this section. They take precedence over the standard text above. Cindy replaces everything above this section when it updates the standard and keeps this section as it is.`;
+const LEGACY_OWN_RULES_INTRO = ownRulesIntro('owner');
 const CHANGES_NOTE = 'Changes made to an earlier version of this skill\'s standard, kept when Cindy updated it. Lines starting with + were added and lines starting with - removed; the other lines are that earlier standard, showing where each change was made. Keep the intent of these changes, in the section they were made in, together with the standard above. You may rewrite what still applies as plain rules in this section and then remove this block.';
 const HEADER_NOTE = 'Frontmatter lines from the earlier version of this skill that the updated header does not have (for example a changed standard field). Decide whether to put them back in the header above, then remove this block.';
-const EARLIER_NOTE = 'This skill\'s earlier version, kept when Cindy took over its standard. Keep in this section, as plain rules, only what the owner asked for that the standard above does not already say, then remove this block.';
+const EARLIER_NOTE = 'This skill\'s earlier version, kept when Cindy took over its standard. Keep in this section, as plain rules, only what the user asked for that the standard above does not already say, then remove this block.';
 function isLayeredFile(relative: string): boolean {
   const match = /^\.agents\/skills\/([^/]+)\/SKILL\.md$/.exec(relative);
   return !!match && isStandardProjectSkill(match[1]);
@@ -104,9 +107,11 @@ function layeredContent(rawCurrent: string, rawPrevious: string | null, next: st
   if (leftover.length) carried.push(`${HEADER_NOTE}\n\n${fenced('yaml', leftover.join('\n'))}`);
   const nextOwn = new Set(next.slice(standardPart(next).standard.length).split('\n').map(line => line.trim()).filter(Boolean));
   nextOwn.delete(OWN_RULES_HEADING);
+  nextOwn.add(LEGACY_OWN_RULES_INTRO);
   const ownLines = own.split('\n');
   let first = 0;
-  while (first < ownLines.length && (!ownLines[first].trim() || nextOwn.has(ownLines[first].trim()))) first++;
+  const isStandardIntro = (line: string) => !line || nextOwn.has(line);
+  while (first < ownLines.length && isStandardIntro(ownLines[first].trim())) first++;
   const ownRules = ownLines.slice(first).join('\n').trim();
   const sections = [ownRules, ...carried].filter(Boolean);
   return sections.length ? `${header.trimEnd()}\n\n${sections.join('\n\n')}\n` : header;
@@ -208,9 +213,11 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       'Every task you start outside a group reports back to you by default, so finished work comes back to this conversation instead of being forgotten in its task. Leave this out only when the user says they do not need to hear back. In a group, follow "In a group" above instead.',
       '',
-      '- End the brief with: "When you are done, send the result back with `send_to_session` to <this conversation\'s session id from `get_current_session_id`>. Send back right away instead of waiting when you are blocked, need the user\'s decision or approval, or fail."',
+      '- For one-off background lookups or checks that only need to report back here (no user interaction inside the child task), prefer `silent: true` on `send_to_session` so the child auto-closes if untouched (it can still call `notify_current_turn` if user input is needed).',
+      '- End the brief with: "When you are done, send the result back with `send_to_session` to <this conversation\'s session id from `get_current_session_id`> with `receipt_status: \\"done\\"` (or `\\"blocked\\"` / `\\"failed\\"` right away if you are blocked, need the user\'s decision or approval, or fail)."',
       '- Ask for this shape: the outcome in one line; what changed (files, pull request links); how it was checked; what is left or risky; what the user has to decide.',
       '- When a report comes back, read it against what was asked. If something is missing or wrong, ask that task to fix it; do not redo the work yourself. Then tell the user in a few lines, with the links.',
+      '- Once a task has delivered its result and needs no ongoing follow-up, mark it done with `complete_sessions` (ordinary tasks archive cleanly; worktree tasks stay active with their worktree preserved, move to Done, and reopen automatically on new messages). Leave tasks open while they are still waiting on a pull request, CI, an external reply, or ongoing follow-up.',
       '- For long or important work, also create a one-time schedule that reads the task\'s `get_task_digest` later, in case the task never reports.',
       '',
       '## Scheduled work',
@@ -232,7 +239,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '',
       OWN_RULES_HEADING,
       '',
-      OWN_RULES_INTRO,
+      ownRulesIntro('user'),
       '',
     ].join('\n'),
   };
@@ -345,7 +352,8 @@ export async function applyTeammateTemplate(workspace: string, displayName: stri
 async function applyTemplateFiles(workspace: string, version: number, files: Record<string, string>,
   readPrevious?: ReadPreviousTemplate, assertWritable?: () => void): Promise<boolean> {
   assertWritable?.();
-  const writeTemplate = (file: string, content: string) => write(file, content, assertWritable);
+  const writeTemplate = (file: string, content: string) =>
+    trackManualTeammateWrite({ workspace }, () => write(file, content, assertWritable));
   if (await throughLink(workspace, TEAMMATE_TEMPLATE_RECORD)) return false;
   const recordPath = path.join(workspace, TEAMMATE_TEMPLATE_RECORD);
   const recordText = await readText(recordPath);
@@ -357,8 +365,10 @@ async function applyTemplateFiles(workspace: string, version: number, files: Rec
   let projectChanged = false;
   for (const relative of ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md']) {
     if (await throughLink(workspace, relative)) continue;
-    const current = await readText(path.join(workspace, relative));
-    if (current === null || (relative === 'CLAUDE.md' && /(?:^|\s)@AGENTS\.md(?:\s|$)/.test(current))) continue;
+    const existing = await readWorkspaceText(path.join(workspace, relative));
+    if (existing.state !== 'text') continue;
+    const current = existing.text;
+    if (relative === 'CLAUDE.md' && /(?:^|\s)@AGENTS\.md(?:\s|$)/.test(current)) continue;
     if (relative === 'AGENTS.md' && record?.files[relative] === hash(current) && record.version < version) continue;
     const missing = [
       !current.includes('<!-- project-memory -->') && MEMORY_ROUTE,

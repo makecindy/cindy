@@ -14,7 +14,7 @@ import {
   type DesktopProcessIdentity,
 } from '../desktopProcessIdentity.js';
 import type { WorkspaceMigrationPhase } from '../../shared/workspaceMigration.js';
-import { copyTree, directoryIdentity, entry, inside, inspectTree, workspaceEntryIdentity } from './tree.js';
+import { copyTree, directoryIdentity, entry, inside, inspectTree, samePersistedWorkspaceIdentity, workspaceEntryIdentity } from './tree.js';
 import { workspaceOwnerRoot } from './ownerRoot.js';
 import {
   beginWorkspaceMigrationStartupProgress,
@@ -34,11 +34,44 @@ async function normalizeComparePath(value: string): Promise<string> {
 
 const processToken = randomUUID();
 const managedTokenPrefix = 'maintenance-v1:';
+const MAX_JOURNAL_BYTES = 16 * 1024;
+const MAX_SCHEDULE_JOURNAL_BYTES = 14 * 1024;
 type MaintenanceReceiptIdentity = Pick<Receipt, 'id' | 'botId' | 'pid' | 'processIdentity' | 'processToken'>;
 export type WorkspaceMaintenanceCheck = (receipt: Readonly<MaintenanceReceiptIdentity>) => Promise<void>;
+export type WorkspaceMaintenanceStartupCheck = (
+  receipt: Readonly<MaintenanceReceiptIdentity>,
+  options?: { readonly priorHold?: true },
+) => Promise<void | 'hold'>;
 
 function maintenanceIdentity(r: Receipt): MaintenanceReceiptIdentity {
   return { id: r.id, botId: r.botId, pid: r.pid, processIdentity: r.processIdentity && { ...r.processIdentity }, processToken: r.processToken };
+}
+
+function mergeExitHolds(
+  existing: readonly MaintenanceReceiptIdentity[] | undefined,
+  added?: MaintenanceReceiptIdentity,
+): MaintenanceReceiptIdentity[] | undefined {
+  const seen = new Set<string>();
+  const merged: MaintenanceReceiptIdentity[] = [];
+  for (const item of [...(existing ?? []), ...(added ? [added] : [])]) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push({
+      id: item.id,
+      botId: item.botId,
+      pid: item.pid,
+      ...(item.processIdentity ? { processIdentity: { ...item.processIdentity } } : {}),
+      processToken: item.processToken,
+    });
+  }
+  return merged.length > 0 ? merged : undefined;
+}
+
+function isPriorManagedProcessReceipt(receipt: Receipt): boolean {
+  return (
+    receipt.processToken.startsWith(managedTokenPrefix) &&
+    receipt.processToken !== managedTokenPrefix + processToken
+  );
 }
 
 const startupWarnings = new Map<string, { id: string; code: string }>();
@@ -68,6 +101,7 @@ interface Receipt {
   error?: string;
   backupRemaining?: boolean;
   provisioned?: true;
+  exitHold?: MaintenanceReceiptIdentity[];
 }
 const phases: Phase[] = [
   'pending',
@@ -109,7 +143,7 @@ function locations(ownerRoot: string, botId: string, receipt?: Receipt) {
   };
 }
 
-async function syncDirectory(dir: string): Promise<void> {
+export async function syncDirectory(dir: string): Promise<void> {
   if (process.platform === 'win32') return;
   const handle = await fs.open(dir, 'r');
   try {
@@ -140,6 +174,9 @@ async function save(
   assertCurrent?: () => void,
 ): Promise<void> {
   const { journal } = locations(ownerRoot, receipt.botId);
+  const payload = `${JSON.stringify(receipt)}\n`;
+  if (Buffer.byteLength(payload, 'utf8') > MAX_JOURNAL_BYTES)
+    throw new Error('MIGRATION_JOURNAL_TOO_LARGE');
   assertCurrent?.();
   return withJournal(ownerRoot, true, async directory => {
     const destination = path.join(directory.path, path.basename(journal));
@@ -148,7 +185,7 @@ async function save(
       assertCurrent?.();
       const handle = await fs.open(temporary, 'wx', 0o600);
       try {
-        await handle.writeFile(`${JSON.stringify(receipt)}\n`);
+        await handle.writeFile(payload);
         await handle.sync();
       } finally {
         await handle.close();
@@ -180,6 +217,73 @@ async function read(ownerRoot: string, botId: string): Promise<Receipt | null> {
   return readJournal(ownerRoot, journal, botId);
 }
 
+function isValidProcessIdentity(identity: DesktopProcessIdentity | undefined): boolean {
+  return (
+    identity === undefined ||
+    (Boolean(identity) &&
+      Number.isFinite(identity.startedAtMs) &&
+      identity.startedAtMs > 0 &&
+      typeof identity.executablePath === 'string' &&
+      path.isAbsolute(identity.executablePath))
+  );
+}
+
+function isValidExitHoldList(
+  list: Receipt['exitHold'],
+  botId: string,
+): boolean {
+  if (list === undefined) return true;
+  if (!Array.isArray(list)) return false;
+  return list.every(
+    (item) =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      /^[a-f0-9-]{36}$/.test(item.id) &&
+      item.botId === botId &&
+      Number.isSafeInteger(item.pid) &&
+      item.pid > 0 &&
+      typeof item.processToken === 'string' &&
+      item.processToken.startsWith(managedTokenPrefix) &&
+      isValidProcessIdentity(item.processIdentity),
+  );
+}
+
+function parseReceiptBytes(
+  bytes: Buffer,
+  ownerRoot: string,
+  expected:
+    | { readonly journal: string; readonly botId?: string }
+    | { readonly historyBotDigest: string; readonly fileName: string },
+): Receipt {
+  const value = JSON.parse(bytes.toString('utf8')) as Receipt;
+  const locationMatches =
+    'journal' in expected
+      ? (expected.botId === undefined || value.botId === expected.botId) &&
+        locations(ownerRoot, value.botId).journal === expected.journal
+      : createHash('sha256').update(value.botId).digest('hex') === expected.historyBotDigest &&
+        `${value.id}.json` === expected.fileName;
+  if (
+    value.version !== 1 ||
+    !/^[a-f0-9-]{36}$/.test(value.id) ||
+    typeof value.botId !== 'string' ||
+    typeof value.target !== 'string' ||
+    !path.isAbsolute(value.target) ||
+    typeof value.sourceIdentity !== 'string' ||
+    (value.previousTarget !== undefined &&
+      (typeof value.previousTarget !== 'string' || !path.isAbsolute(value.previousTarget))) ||
+    typeof value.parentIdentity !== 'string' ||
+    typeof value.processToken !== 'string' ||
+    !isValidProcessIdentity(value.processIdentity) ||
+    !Number.isSafeInteger(value.pid) ||
+    value.pid <= 0 ||
+    !phases.includes(value.phase) ||
+    !isValidExitHoldList(value.exitHold, value.botId) ||
+    !locationMatches
+  )
+    throw new Error('MIGRATION_RECEIPT_INVALID');
+  return value;
+}
+
 async function readJournal(
   ownerRoot: string,
   journal: string,
@@ -188,38 +292,14 @@ async function readJournal(
   const bytes = await withJournal(ownerRoot, false, async directory => {
     const name = path.join(directory.path, path.basename(journal));
     if (!(await entry(name))) return undefined;
-    return readBoundedFileNoFollow(name, 16 * 1024);
+    return readBoundedFileNoFollow(name, MAX_JOURNAL_BYTES);
   }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   });
   if (bytes === undefined) return null;
   if (!bytes) throw new Error('MIGRATION_RECEIPT_UNREADABLE');
-  const value = JSON.parse(bytes.toString('utf8')) as Receipt;
-  if (
-    value.version !== 1 ||
-    (botId !== undefined && value.botId !== botId) ||
-    !/^[a-f0-9-]{36}$/.test(value.id) ||
-    typeof value.target !== 'string' ||
-    !path.isAbsolute(value.target) ||
-    typeof value.sourceIdentity !== 'string' ||
-    (value.previousTarget !== undefined &&
-      (typeof value.previousTarget !== 'string' || !path.isAbsolute(value.previousTarget))) ||
-    typeof value.parentIdentity !== 'string' ||
-    typeof value.processToken !== 'string' ||
-    (value.processIdentity !== undefined &&
-      (!value.processIdentity ||
-        !Number.isFinite(value.processIdentity.startedAtMs) ||
-        value.processIdentity.startedAtMs <= 0 ||
-        typeof value.processIdentity.executablePath !== 'string' ||
-        !path.isAbsolute(value.processIdentity.executablePath))) ||
-    !Number.isSafeInteger(value.pid) ||
-    value.pid <= 0 ||
-    !phases.includes(value.phase) ||
-    locations(ownerRoot, value.botId).journal !== journal
-  )
-    throw new Error('MIGRATION_RECEIPT_INVALID');
-  return value;
+  return parseReceiptBytes(bytes, ownerRoot, { journal, botId });
 }
 
 function isAlive(pid: number): boolean {
@@ -231,7 +311,7 @@ function isAlive(pid: number): boolean {
   }
 }
 
-async function requesterIsActive(receipt: Receipt): Promise<boolean> {
+async function requesterIsActive(receipt: MaintenanceReceiptIdentity): Promise<boolean> {
   if (receipt.processToken === processToken || receipt.processToken === managedTokenPrefix + processToken) return true;
   if (!isAlive(receipt.pid)) return false;
   if (!receipt.processIdentity) return true;
@@ -406,6 +486,7 @@ async function requestMove(
   const planned = await preflight(ownerRoot, botId, target, existing, signal);
   const identity = await readDesktopProcessIdentity(process.pid);
   assertCurrent();
+  const inheritedExitHold = existing?.exitHold?.length ? mergeExitHolds(existing.exitHold) : undefined;
   const persistRequest = async () => {
     const receipt: Receipt = {
       version: 1,
@@ -419,7 +500,10 @@ async function requestMove(
       ...(identity ? { processIdentity: identity } : {}),
       pid: process.pid,
       phase: 'pending',
+      ...(inheritedExitHold ? { exitHold: inheritedExitHold } : {}),
     };
+    if (Buffer.byteLength(`${JSON.stringify(receipt)}\n`, 'utf8') > MAX_SCHEDULE_JOURNAL_BYTES)
+      throw new Error('MIGRATION_JOURNAL_TOO_LARGE');
     if (bindMaintenance) {
       if (!identity) throw new Error('MIGRATION_REGISTRAR_UNKNOWN');
       await bindMaintenance(maintenanceIdentity(receipt));
@@ -462,8 +546,24 @@ async function requestMove(
             else linkSync(temporary, historyFile);
             published = true;
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EEXIST' ||
-                (await readBoundedFileNoFollow(historyFile, 16 * 1024))?.toString('utf8') !== contents) throw error;
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+            const archivedBytes = await readBoundedFileNoFollow(historyFile, MAX_JOURNAL_BYTES);
+            if (!archivedBytes) throw error;
+            if (archivedBytes.toString('utf8') !== contents) {
+              const archived = parseReceiptBytes(archivedBytes, ownerRoot, {
+                historyBotDigest: createHash('sha256').update(botId).digest('hex'),
+                fileName: `${existing.id}.json`,
+              });
+              const { exitHold: archivedHolds, ...archivedCore } = archived;
+              const { exitHold: existingHolds, ...existingCore } = existing;
+              const archivedHoldById = new Map((archivedHolds ?? []).map((item) => [item.id, JSON.stringify(item)]));
+              const holdsSubset = (existingHolds ?? []).every(
+                (item) => archivedHoldById.get(item.id) === JSON.stringify(item),
+              );
+              if (JSON.stringify(archivedCore) !== JSON.stringify(existingCore) || !holdsSubset) {
+                throw error;
+              }
+            }
           }
           if (owns(temporary)) unlinkSync(temporary);
           await syncDirectory(history);
@@ -483,20 +583,103 @@ async function requestMove(
   return workspaceMoveStatus(ownerRoot, botId);
 }
 
+export async function assertWorkspaceMovesIdle(ownerRoot: string): Promise<void> {
+  ownerRoot = workspaceOwnerRoot(ownerRoot);
+  const directory = path.join(ownerRoot, 'workspace-migrations');
+  const names = await withJournal(ownerRoot, false, d => fs.readdir(d.path)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
+    const receipt = await readJournal(ownerRoot, path.join(directory, name));
+    if (!receipt || (receipt.phase !== 'cancelled' && receipt.phase !== 'failed' &&
+      (receipt.phase !== 'completed' || receipt.backupRemaining))) throw new Error('MIGRATION_BUSY');
+  }
+}
+
+export async function withIdleWorkspaceMoves<T>(ownerRoot: string, run: () => Promise<T>): Promise<T> {
+  return locked(ownerRoot, async () => {
+    await assertWorkspaceMovesIdle(ownerRoot);
+    return run();
+  });
+}
+
+export function isWorkspaceRegistrarActive(receipt: Readonly<MaintenanceReceiptIdentity>): Promise<boolean> {
+  return requesterIsActive(receipt);
+}
+
 export async function withWorkspaceMaintenanceLaunch<T>(
-  ownerRoot: string, launch: (receipts: ReadonlyArray<MaintenanceReceiptIdentity>) => Promise<T>,
+  ownerRoot: string,
+  launch: (receipts: ReadonlyArray<MaintenanceReceiptIdentity>, settled: ReadonlySet<string>) => Promise<T>,
 ): Promise<T> {
   return locked(ownerRoot, async () => {
     const directory = path.join(workspaceOwnerRoot(ownerRoot), 'workspace-migrations');
     const receipts: MaintenanceReceiptIdentity[] = [];
+    const liveIds = new Set<string>();
+    const referencedHoldIds = new Set<string>();
+    const settled = new Set<string>();
     for (const name of await withJournal(ownerRoot, false, d => fs.readdir(d.path))) {
       if (!name.endsWith('.json')) continue;
       const receipt = await readJournal(ownerRoot, path.join(directory, name));
-      if (receipt && receipt.processToken.startsWith(managedTokenPrefix) && receipt.phase !== 'cancelled'
-        && receipt.phase !== 'failed' && (receipt.phase !== 'completed' || receipt.backupRemaining))
+      if (!receipt) continue;
+      for (const held of receipt.exitHold ?? []) referencedHoldIds.add(held.id);
+      if (!receipt.processToken.startsWith(managedTokenPrefix)) continue;
+      if (receipt.phase !== 'cancelled' && receipt.phase !== 'failed' && (receipt.phase !== 'completed' || receipt.backupRemaining)) {
         receipts.push(maintenanceIdentity(receipt));
+        liveIds.add(receipt.id);
+      } else {
+        settled.add(receipt.id);
+      }
     }
-    return launch(receipts);
+    await withJournal(ownerRoot, false, async journalDir => {
+      let historyRoot: ReturnType<typeof openMaintenanceDirectory>;
+      try {
+        historyRoot = openMaintenanceDirectory(path.sep + 'history', { parent: journalDir });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+      }
+      try {
+        for (const botDigest of await fs.readdir(historyRoot.path)) {
+          if (!/^[a-f0-9]{64}$/.test(botDigest)) continue;
+          let botDir: ReturnType<typeof openMaintenanceDirectory>;
+          try {
+            botDir = openMaintenanceDirectory(path.sep + botDigest, { parent: historyRoot });
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            throw error;
+          }
+          try {
+            for (const fileName of await fs.readdir(botDir.path)) {
+              if (!/^[a-f0-9-]{36}\.json$/.test(fileName)) continue;
+              let archived: Receipt;
+              try {
+                const bytes = await readBoundedFileNoFollow(path.join(botDir.path, fileName), MAX_JOURNAL_BYTES);
+                if (!bytes) continue;
+                archived = parseReceiptBytes(bytes, ownerRoot, { historyBotDigest: botDigest, fileName });
+              } catch {
+                continue;
+              }
+              if (!archived.processToken.startsWith(managedTokenPrefix)) continue;
+              if (
+                !liveIds.has(archived.id) &&
+                (archived.phase === 'cancelled' || archived.phase === 'failed'
+                  || (archived.phase === 'completed' && !archived.backupRemaining))
+              ) {
+                settled.add(archived.id);
+              }
+            }
+          } finally {
+            botDir.close();
+          }
+        }
+      } finally {
+        historyRoot.close();
+      }
+    });
+    for (const id of referencedHoldIds) settled.delete(id);
+    return launch(receipts, settled);
   });
 }
 
@@ -524,7 +707,21 @@ export async function cancelWorkspaceMove(
         throw new Error('MIGRATION_CANNOT_CANCEL');
     }
     assertCurrent();
-    if (receipt) await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
+    if (receipt) {
+      const nextExitHold =
+        !['cancelled', 'failed', 'completed'].includes(receipt.phase) && isPriorManagedProcessReceipt(receipt)
+          ? mergeExitHolds(receipt.exitHold, maintenanceIdentity(receipt))
+          : receipt.exitHold;
+      await save(
+        ownerRoot,
+        {
+          ...receipt,
+          phase: 'cancelled',
+          ...(nextExitHold ? { exitHold: nextExitHold } : {}),
+        },
+        assertCurrent,
+      );
+    }
     return workspaceMoveStatus(ownerRoot, botId);
   }, assertCurrent);
 }
@@ -542,13 +739,35 @@ export async function withWorkspaceMoveDeletion<T>(
     assertCurrent();
     return remove(async () => {
       assertCurrent();
-      if (receipt?.phase === 'pending')
-        await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
+      if (receipt?.phase === 'pending') {
+        const nextExitHold = isPriorManagedProcessReceipt(receipt)
+          ? mergeExitHolds(receipt.exitHold, maintenanceIdentity(receipt))
+          : receipt.exitHold;
+        await save(
+          ownerRoot,
+          {
+            ...receipt,
+            phase: 'cancelled',
+            ...(nextExitHold ? { exitHold: nextExitHold } : {}),
+          },
+          assertCurrent,
+        );
+      }
     });
   }, assertCurrent);
 }
 
 async function sameDirectory(dir: string, identity: string | undefined): Promise<boolean> {
+  return (
+    !!identity &&
+    (await directoryIdentity(dir).then(
+      (value) => samePersistedWorkspaceIdentity(value, identity),
+      () => false,
+    ))
+  );
+}
+
+async function sameLiveDirectory(dir: string, identity: string | undefined): Promise<boolean> {
   return (
     !!identity &&
     (await directoryIdentity(dir).then(
@@ -623,11 +842,11 @@ async function cleanupBackup(
       }
       if (!(await matchesLocation(source, receipt.target, receipt.targetIdentity)))
         throw new Error('TARGET_UNAVAILABLE');
-      const backupMatchesIdentity = await matchesLocation(
-        backup,
-        receipt.previousTarget,
-        receipt.sourceIdentity,
-      );
+      const liveOldDirectoryIdentity = await directoryIdentity(oldDirectory).catch(() => null);
+      const backupMatchesIdentity =
+        !!liveOldDirectoryIdentity &&
+        samePersistedWorkspaceIdentity(liveOldDirectoryIdentity, receipt.sourceIdentity) &&
+        (!receipt.previousTarget || await linkedTo(backup, receipt.previousTarget));
       const digestsMatch =
         backupMatchesIdentity &&
         ((!receipt.previousTarget && verifiedInCurrentRun) ||
@@ -639,7 +858,10 @@ async function cleanupBackup(
         await save(ownerRoot, receipt);
         return;
       }
-      if (!(await matchesLocation(backup, receipt.previousTarget, receipt.sourceIdentity)))
+      if (
+        !(await sameLiveDirectory(oldDirectory, liveOldDirectoryIdentity)) ||
+        (receipt.previousTarget && !(await linkedTo(backup, receipt.previousTarget)))
+      )
         throw new Error('SOURCE_PATH_CHANGED');
       await fs.rm(oldDirectory, { recursive: true });
       if (receipt.previousTarget) {
@@ -683,26 +905,37 @@ async function execute(
       throw new Error('CUTOVER_INTERRUPTED_OR_TARGET_UNAVAILABLE');
     }
     progressJob?.update({ phase: 'preparing', progress: 5, copiedBytes: 0, totalBytes: 0 });
-    if (!(await matchesLocation(source, receipt.previousTarget, receipt.sourceIdentity)))
+    const liveSourceIdentity = await directoryIdentity(physicalSource).catch(() => null);
+    if (
+      !liveSourceIdentity ||
+      !samePersistedWorkspaceIdentity(liveSourceIdentity, receipt.sourceIdentity) ||
+      (receipt.previousTarget && !(await linkedTo(source, receipt.previousTarget)))
+    )
       throw new Error('SOURCE_PATH_CHANGED');
+    const liveParentIdentity = await directoryIdentity(path.dirname(receipt.target));
     if (
       (await validateTarget(ownerRoot, source, receipt.target, receipt.previousTarget)) !==
         receipt.target ||
-      !(await sameDirectory(path.dirname(receipt.target), receipt.parentIdentity))
+      !samePersistedWorkspaceIdentity(liveParentIdentity, receipt.parentIdentity)
     )
       throw new Error('TARGET_PARENT_CHANGED');
     const targetExists = !!(await entry(staging));
-    if (
-      targetExists &&
-      (!['copying', 'prepared'].includes(receipt.phase) ||
-        !(await sameDirectory(staging, receipt.targetIdentity)))
-    )
-      throw new Error('TARGET_EXISTS');
+    let liveStagingIdentity: string | undefined;
+    if (targetExists) {
+      liveStagingIdentity = await directoryIdentity(staging).catch(() => undefined);
+      if (
+        !['copying', 'prepared'].includes(receipt.phase) ||
+        !liveStagingIdentity ||
+        !samePersistedWorkspaceIdentity(liveStagingIdentity, receipt.targetIdentity)
+      )
+        throw new Error('TARGET_EXISTS');
+    }
     if (await entry(backup)) throw new Error('BACKUP_EXISTS');
     if (!targetExists) {
       await fs.mkdir(staging, { mode: 0o700 });
       await syncDirectory(path.dirname(staging));
-      receipt.targetIdentity = await directoryIdentity(staging);
+      liveStagingIdentity = await directoryIdentity(staging);
+      receipt.targetIdentity = liveStagingIdentity;
     }
     await persist('copying');
     const before = await inspectTree(physicalSource, source);
@@ -750,9 +983,10 @@ async function execute(
       await fs.unlink(probe);
     }
     if (
-      !(await sameDirectory(staging, receipt.targetIdentity)) ||
-      !(await matchesLocation(source, receipt.previousTarget, receipt.sourceIdentity)) ||
-      !(await sameDirectory(path.dirname(receipt.target), receipt.parentIdentity))
+      !(await sameLiveDirectory(staging, liveStagingIdentity)) ||
+      !(await sameLiveDirectory(physicalSource, liveSourceIdentity)) ||
+      (receipt.previousTarget && !(await linkedTo(source, receipt.previousTarget))) ||
+      !(await sameLiveDirectory(path.dirname(receipt.target), liveParentIdentity))
     )
       throw new Error('TARGET_CHANGED');
     progressJob?.update({ phase: 'switching', progress: 86 });
@@ -760,7 +994,8 @@ async function execute(
     await fs.rename(source, backup);
     await syncDirectory(path.dirname(source));
     if (
-      !(await matchesLocation(backup, receipt.previousTarget, receipt.sourceIdentity)) ||
+      !(await sameLiveDirectory(receipt.previousTarget ?? backup, liveSourceIdentity)) ||
+      (receipt.previousTarget && !(await linkedTo(backup, receipt.previousTarget))) ||
       (await inspectTree(receipt.previousTarget ?? backup, source)).digest !== receipt.digest
     )
       throw new Error('WORKSPACE_CHANGED');
@@ -771,7 +1006,10 @@ async function execute(
       await fs.symlink(receipt.target, source, process.platform === 'win32' ? 'junction' : 'dir');
     }
     await syncDirectory(path.dirname(source));
-    if (!(await matchesLocation(source, receipt.target, receipt.targetIdentity)))
+    if (
+      !(await sameLiveDirectory(receipt.target, liveStagingIdentity)) ||
+      (receipt.target !== source && !(await linkedTo(source, receipt.target)))
+    )
       throw new Error('LINK_VERIFICATION_FAILED');
     await persist('linked');
     receipt.backupRemaining = true;
@@ -795,7 +1033,7 @@ export async function recoverWorkspaceMovesAtStartup(
   ownerRoot: string,
   exclusiveStartup: boolean,
   isBotDeleted?: (botId: string) => Promise<boolean>,
-  checkMaintenance?: WorkspaceMaintenanceCheck,
+  checkMaintenance?: WorkspaceMaintenanceStartupCheck,
 ): Promise<void> {
   ownerRoot = workspaceOwnerRoot(ownerRoot);
   const directory = path.join(ownerRoot, 'workspace-migrations');
@@ -806,12 +1044,36 @@ export async function recoverWorkspaceMovesAtStartup(
   if (!names.some((name) => name.endsWith('.json'))) return;
   await locked(ownerRoot, async () => {
     const receipts: Array<{ journal: string; receipt: Receipt }> = [];
+    const terminalWithHolds: Receipt[] = [];
     for (const name of names.sort()) {
       if (!name.endsWith('.json')) continue;
       const journal = path.join(directory, name);
       const receipt = await readJournal(ownerRoot, journal);
-      if (!receipt || ['failed', 'cancelled'].includes(receipt.phase)) continue;
+      if (!receipt) continue;
+      if (['failed', 'cancelled'].includes(receipt.phase) || (receipt.phase === 'completed' && !receipt.backupRemaining)) {
+        if (receipt.exitHold?.length) terminalWithHolds.push(receipt);
+        continue;
+      }
       receipts.push({ journal, receipt });
+    }
+    if (exclusiveStartup && terminalWithHolds.length > 0) {
+      for (const receipt of terminalWithHolds) {
+        const remainingHolds: MaintenanceReceiptIdentity[] = [];
+        for (const held of receipt.exitHold ?? []) {
+          if (held.processToken === managedTokenPrefix + processToken) continue;
+          const holdProof = checkMaintenance
+            ? await checkMaintenance(held, { priorHold: true })
+            : 'hold';
+          if (holdProof === 'hold') remainingHolds.push(held);
+        }
+        if (remainingHolds.length < (receipt.exitHold?.length ?? 0)) {
+          const { exitHold: _cleared, ...rest } = receipt;
+          await save(
+            ownerRoot,
+            remainingHolds.length > 0 ? { ...rest, exitHold: remainingHolds } : rest,
+          );
+        }
+      }
     }
     const runnableCount = exclusiveStartup
       ? (
@@ -826,42 +1088,79 @@ export async function recoverWorkspaceMovesAtStartup(
     let executedIndex = 0;
     try {
       for (const { journal, receipt } of receipts) {
-        if (exclusiveStartup && receipt.processToken.startsWith(managedTokenPrefix)
+        if (exclusiveStartup && receipt.exitHold?.length
           && (receipt.phase !== 'completed' || receipt.backupRemaining)) {
-          if (!checkMaintenance) throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
-          await checkMaintenance(maintenanceIdentity(receipt));
-        }
-        try {
-          if (receipt.phase === 'completed') {
-            if (
-              exclusiveStartup &&
-              receipt.backupRemaining &&
-              receipt.error !== 'MOVED_BACKUP_RETAINED_FOR_REVIEW'
-            )
-              await cleanupBackup(ownerRoot, receipt);
+          const remainingHolds: MaintenanceReceiptIdentity[] = [];
+          for (const held of receipt.exitHold) {
+            if (held.processToken === managedTokenPrefix + processToken) continue;
+            const holdProof = checkMaintenance
+              ? await checkMaintenance(held, { priorHold: true })
+              : 'hold';
+            if (holdProof !== undefined) {
+              if (await requesterIsActive(held)) throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+              if (holdProof === 'hold') remainingHolds.push(held);
+            }
+          }
+          if (remainingHolds.length > 0) {
+            if (remainingHolds.length < receipt.exitHold.length) {
+              await save(ownerRoot, { ...receipt, exitHold: remainingHolds });
+            }
+            if (receipt.phase !== 'completed') {
+              if (!(await canStartWithPreviousLocation(ownerRoot, receipt)))
+                throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+              startupWarnings.set(journal, { id: receipt.id, code: 'MIGRATION_WAITING_FOR_EXCLUSIVE_STARTUP' });
+            }
             continue;
           }
-          if (await requesterIsActive(receipt)) {
-            if (receipt.phase !== 'pending') throw new Error('WORKSPACE_MOVE_IN_PROGRESS');
+        }
+        if (exclusiveStartup && receipt.processToken.startsWith(managedTokenPrefix)
+          && (receipt.phase !== 'completed' || receipt.backupRemaining)) {
+          const proof = checkMaintenance ? await checkMaintenance(maintenanceIdentity(receipt)) : 'hold';
+          if (proof !== undefined && receipt.processToken !== managedTokenPrefix + processToken) {
+            if (await requesterIsActive(receipt)) throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+            if (proof === 'hold') {
+              if (receipt.phase === 'completed') continue;
+              if (!(await canStartWithPreviousLocation(ownerRoot, receipt)))
+                throw new Error('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+              startupWarnings.set(journal, { id: receipt.id, code: 'MIGRATION_WAITING_FOR_EXCLUSIVE_STARTUP' });
+              continue;
+            }
+          }
+        }
+        const activeReceipt = receipt.exitHold
+          ? (({ exitHold: _cleared, ...rest }) => rest)(receipt)
+          : receipt;
+        try {
+          if (activeReceipt.phase === 'completed') {
+            if (
+              exclusiveStartup &&
+              activeReceipt.backupRemaining &&
+              activeReceipt.error !== 'MOVED_BACKUP_RETAINED_FOR_REVIEW'
+            )
+              await cleanupBackup(ownerRoot, activeReceipt);
+            continue;
+          }
+          if (await requesterIsActive(activeReceipt)) {
+            if (activeReceipt.phase !== 'pending') throw new Error('WORKSPACE_MOVE_IN_PROGRESS');
             continue;
           }
           if (!exclusiveStartup) {
-            if (!(await canStartWithPreviousLocation(ownerRoot, receipt)))
+            if (!(await canStartWithPreviousLocation(ownerRoot, activeReceipt)))
               throw new Error('WORKSPACE_MOVE_REQUIRES_EXCLUSIVE_STARTUP');
             startupWarnings.set(journal, {
-              id: receipt.id,
+              id: activeReceipt.id,
               code: 'MIGRATION_WAITING_FOR_EXCLUSIVE_STARTUP',
             });
             continue;
           }
-          if (isBotDeleted && await untouchedDeletedWorkspace(ownerRoot, receipt, isBotDeleted)) {
-            await save(ownerRoot, { ...receipt, phase: 'cancelled' });
+          if (isBotDeleted && await untouchedDeletedWorkspace(ownerRoot, activeReceipt, isBotDeleted)) {
+            await save(ownerRoot, { ...activeReceipt, phase: 'cancelled' });
             continue;
           }
           executedIndex += 1;
           if (!progressJob) {
             progressJob = beginWorkspaceMigrationStartupProgress(
-              receipt.id,
+              activeReceipt.id,
               Math.max(1, runnableCount),
               Date.now,
               ownerRoot,
@@ -876,7 +1175,7 @@ export async function recoverWorkspaceMovesAtStartup(
               totalCount: Math.max(executedIndex, runnableCount),
             });
           }
-          await execute(ownerRoot, receipt, progressJob);
+          await execute(ownerRoot, activeReceipt, progressJob);
         } catch (error) {
           if (
             error instanceof Error &&
@@ -888,11 +1187,11 @@ export async function recoverWorkspaceMovesAtStartup(
           )
             throw error;
           if (
-            receipt.phase !== 'completed' &&
-            !(await canStartWithPreviousLocation(ownerRoot, receipt))
+            activeReceipt.phase !== 'completed' &&
+            !(await canStartWithPreviousLocation(ownerRoot, activeReceipt))
           )
             throw error;
-          startupWarnings.set(journal, { id: receipt.id, code: 'MIGRATION_RECEIPT_UPDATE_FAILED' });
+          startupWarnings.set(journal, { id: activeReceipt.id, code: 'MIGRATION_RECEIPT_UPDATE_FAILED' });
         }
       }
     } finally {
@@ -946,6 +1245,11 @@ async function assertReceiptReady(ownerRoot: string, receipt: Receipt | null): P
 export class WorkspaceResourceError extends Error {}
 
 export async function captureWorkspaceResources(ownerRoot: string, botId: string) {
+  const { directory, completedRedirect, assertCurrent } = await captureWorkspaceWithIdentity(ownerRoot, botId);
+  return { directory, completedRedirect, assertCurrent };
+}
+
+export async function captureWorkspaceWithIdentity(ownerRoot: string, botId: string) {
   const stat = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false });
   const message = 'Companion workspace is unavailable or changed; reconnect it and retry';
   try {
@@ -966,6 +1270,11 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
     const expected = receipt?.phase === 'completed' ? receipt.targetIdentity : redirect ? receipt?.sourceIdentity
       : logical ? workspaceEntryIdentity(logical) : undefined;
     const logicalId = logical ? workspaceEntryIdentity(logical) : undefined;
+    const initialTarget = redirect ? stat(directory) : logical;
+    if (expected && (!initialTarget?.isDirectory() || !samePersistedWorkspaceIdentity(workspaceEntryIdentity(initialTarget), expected))) {
+      throw new WorkspaceResourceError(message);
+    }
+    const liveTargetId = expected && initialTarget?.isDirectory() ? workspaceEntryIdentity(initialTarget) : undefined;
     const assertCurrent = () => {
       try {
         if (workspaceOwnerRoot(ownerRoot) !== capturedOwner) throw new WorkspaceResourceError(message);
@@ -973,7 +1282,7 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
         const target = redirect ? stat(directory) : current;
         if ((current && (redirect ? !current.isSymbolicLink() : !current.isDirectory())) ||
           (logicalId && (!current || workspaceEntryIdentity(current) !== logicalId)) ||
-          (expected && (!target?.isDirectory() || workspaceEntryIdentity(target) !== expected)) ||
+          (liveTargetId && (!target?.isDirectory() || workspaceEntryIdentity(target) !== liveTargetId)) ||
           (redirect && (!current || readlinkSync(source) !== link))) {
           throw new WorkspaceResourceError(message);
         }
@@ -984,7 +1293,16 @@ export async function captureWorkspaceResources(ownerRoot: string, botId: string
       } catch { throw new WorkspaceResourceError(message); }
     };
     assertCurrent();
-    return { directory: redirect ?? workspacePath(ownerRoot, botId), assertCurrent };
+    return {
+      directory: redirect ?? workspacePath(ownerRoot, botId),
+      completedRedirect: receipt?.phase === 'completed' && !!redirect,
+      assertCurrent,
+      assertPinnedRoot(stat: import('node:fs').BigIntStats) {
+        if (!expected || !stat.isDirectory() || workspaceEntryIdentity(stat) !== expected) {
+          throw new WorkspaceResourceError(message);
+        }
+      },
+    };
   } catch { throw new WorkspaceResourceError(message); }
 }
 
@@ -999,8 +1317,11 @@ async function publishProvisionedWorkspace(
   assertWritable?: () => void,
 ): Promise<void> {
   await assertBotHome(ownerRoot, receipt.botId);
-  if (!(await sameDirectory(path.dirname(receipt.target), receipt.parentIdentity))
-    || !(await sameDirectory(receipt.target, receipt.targetIdentity))) {
+  const liveParentIdentity = await directoryIdentity(path.dirname(receipt.target)).catch(() => null);
+  const liveTargetIdentity = await directoryIdentity(receipt.target).catch(() => null);
+  if (!liveParentIdentity || !liveTargetIdentity
+    || !samePersistedWorkspaceIdentity(liveParentIdentity, receipt.parentIdentity)
+    || !samePersistedWorkspaceIdentity(liveTargetIdentity, receipt.targetIdentity)) {
     throw new Error('MOVED_WORKSPACE_UNAVAILABLE');
   }
   assertWritable?.();
@@ -1010,8 +1331,8 @@ async function publishProvisionedWorkspace(
     .then(() => fs.realpath(source))
     .catch(() => null);
   if (!published?.isSymbolicLink() || !resolved || path.relative(receipt.target, resolved) !== ''
-    || !(await sameDirectory(path.dirname(resolved), receipt.parentIdentity))
-    || !(await sameDirectory(resolved, receipt.targetIdentity))) {
+    || !(await sameLiveDirectory(path.dirname(resolved), liveParentIdentity))
+    || !(await sameLiveDirectory(resolved, liveTargetIdentity))) {
     const target = await fs.readlink(source).catch(() => null);
     if (published?.isSymbolicLink() && target && path.relative(
       path.toNamespacedPath(receipt.target), path.toNamespacedPath(target),
@@ -1126,7 +1447,7 @@ export async function provisionDecoupledWorkspace(
       return logicalSource;
     } catch (error) {
       await (async () => {
-        if ((await read(ownerRoot, botId))?.id === id || !(await sameDirectory(physicalTarget, targetIdentity))) return;
+        if ((await read(ownerRoot, botId))?.id === id || !(await sameLiveDirectory(physicalTarget, targetIdentity))) return;
         await fs.rmdir(physicalTarget);
       })().catch(() => undefined);
       throw error;

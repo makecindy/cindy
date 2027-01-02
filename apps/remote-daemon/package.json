@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:webrtc-e2e": "node --import tsx scripts/native-webrtc-chromium.e2e.mjs",
     "test:upgrade-e2e": "node --import tsx scripts/upgrade-continuity.e2e.mjs",
+    "verify:live-video": "node --import tsx scripts/verify-live-video.mjs",
     "build": "node scripts/build.mjs",
     "build:native-media": "node scripts/build-native-media.mjs",
     "package:release": "node scripts/package-release.mjs"

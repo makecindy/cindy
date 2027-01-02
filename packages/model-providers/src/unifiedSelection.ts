@@ -333,6 +333,7 @@ export interface UnifiedModelEntry {
   icon?: string;
   availability?: CatalogModel['availability'];
   upstreamAccess?: CatalogModel['upstreamAccess'];
+  upstreamGuide?: CatalogModel['upstreamGuide'];
   candidates: AgentKind[];
   recommended: AgentKind;
   nativeAgent: AgentKind | null;
@@ -517,6 +518,7 @@ export function unifiedModelEntries(opts: UnifiedModelEntriesOptions): UnifiedMo
       ...(display?.icon !== undefined ? { icon: display.icon } : {}),
       ...(display?.availability !== undefined ? { availability: display.availability } : {}),
       ...(display?.upstreamAccess !== undefined ? { upstreamAccess: display.upstreamAccess } : {}),
+      ...(display?.upstreamGuide !== undefined ? { upstreamGuide: display.upstreamGuide } : {}),
       candidates,
       recommended,
       nativeAgent: nativeAgentForProviderModel(provider, draft.keyModelId),

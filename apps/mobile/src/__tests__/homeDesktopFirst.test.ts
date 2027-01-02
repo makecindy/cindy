@@ -9,8 +9,10 @@ import { applyRemoteScheduleTimingsToIndex, type RemoteScheduleTimingPatch } fro
 import { replaceSessionScheduleIndexEntries, scheduleIndexSessionIdsForDevice } from '@/session/scheduleIndex';
 import { reconcileMobileScheduleUnreadRuns } from '@/session/remoteReadReplay';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
+import { isHomeDeviceSyncFailed, resolveHomeDeviceSyncIds, applySessionsSubscriptionOutcome, updateHomeDeviceConnectionState, type HomeDeviceConnectionState } from '@/session/homeDeviceSync';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
-import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeConnectionFeedback } from '@/components/connectionBannerVisibility';
+import { resolveConnectionBannerSyncActionVisibility, resolveConnectionBannerVisibility, resolveHomeAppNotRunningDeviceId, resolveHomeConnectionFeedback, type HomeConnectionError } from '@/components/connectionBannerVisibility';
+import { PeerRecoveryScheduler } from '@/device-link/peerRecoveryScheduler';
 import { connectionHealthCopy, describeRemoteError } from '@/device-link/remoteStatus';
 import { isTaskSuggestionsSyncPending } from '@/session/useRemoteTaskSuggestionsPresentation';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -37,7 +39,7 @@ function readSource(relativePath: string): string {
 
 const homeSource = ts.createSourceFile('HomeSurface.tsx', readSource('src/session/HomeSurface.tsx'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const feedbackExpressions = new Map<string, string>();
-const feedbackNames = new Set(['homeListScopePending', 'initialHomeLoading', 'initialHomeError', 'healthCopy', 'showConnectionRow', 'showHomeSyncAction', 'showHomeRecoveryProgress', 'connectionTitle']);
+const feedbackNames = new Set(['homeListScopePending', 'initialHomeLoading', 'initialHomeError', 'connectionSlow', 'healthCopy', 'showConnectionRow', 'showHomeSyncAction', 'showHomeRecoveryProgress', 'connectionTitle']);
 let listScopeEffect = '';
 let directoryRetryEffect = '';
 function collectFeedback(node: ts.Node) {
@@ -65,6 +67,7 @@ function homeFeedback(overrides: Record<string, unknown>) {
   const bindings: Record<string, unknown> = {
     network: 'available', networkUnavailable: false, status: 'online',
     selectedDeviceDisconnected: false, activeConnectionIssue: null,
+    selectedDeviceId: null, slowDeviceIds: new Set(), deviceRows: [{ canOpen: true, device: { deviceId: 'mac' } }],
     homeDeviceRecovery: false, homeDeviceUnresponsive: false, connectionError: null,
     initialHomeSettled: true, homeListFilterChanged: false, indexedSearch: { status: 'idle' },
     homeSyncDeviceIds: ['mac'], homeListOwnedDeviceIdsRef: { current: new Set(['mac']) },
@@ -86,8 +89,8 @@ describe('mobile Home connection feedback', () => {
     try {
       const startSilentHomeSync = vi.fn();
       const schedule = (attempt: number) => new Function('shouldRetryHomeDirectory', 'startSilentHomeSync',
-        'homeDirectoryRetryAttempt', 'screenFocusedRef', 'AppState', 'syncInFlightRef',
-        'return (' + directoryRetryEffect + ')();')(true, startSilentHomeSync, attempt, { current: true }, { currentState: 'active' }, { current: null });
+        'homeDirectoryRetryAttempt', 'screenFocusedRef', 'getEffectiveAppState', 'syncInFlightRef',
+        'return (' + directoryRetryEffect + ')();')(true, startSilentHomeSync, attempt, { current: true }, () => 'active', { current: null });
       const cancelFirst = schedule(1);
       vi.advanceTimersByTime(14_999);
       expect(startSilentHomeSync).not.toHaveBeenCalled();
@@ -145,6 +148,22 @@ describe('mobile Home connection feedback', () => {
     expect(homeFeedback({})).toMatchObject({ initialHomeLoading: false, initialHomeError: false });
   });
 
+  it.each([
+    ['the only computer is slow', { slowDeviceIds: new Set(['mac']) }, true],
+    ['another computer is still usable', { slowDeviceIds: new Set(['studio']) }, false],
+    ['the selected computer is slow', { slowDeviceIds: new Set(['studio']), selectedDeviceId: 'studio' }, true],
+    ['a different computer is selected', { slowDeviceIds: new Set(['studio']), selectedDeviceId: 'mac' }, false],
+    ['the selected computer is confirmed offline', { slowDeviceIds: new Set(['mac']), selectedDeviceDisconnected: true }, false],
+  ])('explains a slow connection only when it affects the list: %s', (_name, state, slow) => {
+    const feedback = homeFeedback(state);
+    expect(feedback.connectionSlow).toBe(slow);
+    if (slow) {
+      expect(feedback).toMatchObject({ showConnectionRow: true, connectionTitle: i18n.t('deviceLink.slow.title') });
+    } else {
+      expect(feedback.connectionTitle).not.toBe(i18n.t('deviceLink.slow.title'));
+    }
+  });
+
   it('does not offer manual sync for the device-prefixed unresponsive error shown on Home', () => {
     expect(resolveConnectionBannerSyncActionVisibility({
       online: true,
@@ -182,6 +201,7 @@ describe('mobile Home connection feedback', () => {
     expect(source).toContain('useDelayedConnectionNotice(showConnectionRow)');
     const row = source.slice(source.indexOf('{showConnectionNotice ? ('), source.indexOf('</ConnectionNoticeOverlay>'));
     expect(row).toMatch(/showHomeSyncAction\s*\?\s*<Pressable/);
+    expect(row).toContain('numberOfLines={connectionAppNotRunning ? 2 : 1}');
     const progress = row.slice(row.indexOf(': showHomeRecoveryProgress ?'));
     expect(progress).toContain('<ConnectionRecoveryProgress');
     expect(progress).not.toContain('onPress');
@@ -190,9 +210,113 @@ describe('mobile Home connection feedback', () => {
       source.indexOf('const disconnectedDeviceIds = useMemo('),
       source.indexOf('const runningSessionIdsRaw = useMemo('),
     );
-    expect(disconnectedBlock).toContain("network !== 'unavailable' && status === 'online' && getPresenceAvailability(id) === false");
+    expect(disconnectedBlock).toContain('const connection = { network, status, getPresenceAvailability, revokedDevices };');
+    expect(disconnectedBlock).toContain('if (isHomeDeviceDisconnected(deviceId, connection)) ids.add(deviceId);');
     expect(disconnectedBlock).not.toMatch(/device.online|unresponsiveDevices/);
     expect(source).toContain('const offline = Boolean(item.deviceId && disconnectedDeviceIds.has(item.deviceId));');
+  });
+});
+
+describe('Home when Cindy is not running on a computer', () => {
+  const copy = i18n.t('deviceLink.remoteError.appNotRunning');
+  const names = ['appNotRunningDeviceId', 'homeDeviceRecovery', 'appNotRunningName', 'appNotRunningCopy', 'connectionError', 'connectionCopy', 'connectionAppNotRunning',
+    'initialHomeError', 'emptyStateTitle', 'emptyStateCopy'];
+  const sources = new Map<string, string>();
+  (function visit(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(homeSource)) && node.initializer) {
+      sources.set(node.name.getText(homeSource), node.initializer.getText(homeSource));
+    }
+    ts.forEachChild(node, visit);
+  })(homeSource);
+  function banner(states: Record<string, HomeDeviceConnectionState | undefined>, options: {
+    selected?: string; recovering?: string[]; unresponsive?: string[]; error?: HomeConnectionError; healthCopy?: { hint: string };
+  } = {}) {
+    const homeRecoveringDeviceIds = new Set([...options.recovering ?? [], ...Object.keys(states).filter((id) => states[id] === 'syncing')]);
+    const homeSyncDeviceIds = resolveHomeDeviceSyncIds(Object.keys(states).map((deviceId) => ({ canOpen: true, deviceId })), options.selected ?? null);
+    const { error: homeError, deviceRecovery: homeErrorRecovery } = resolveHomeConnectionFeedback(options.error ?? null, homeRecoveringDeviceIds, describeRemoteError);
+    const scope: Record<string, unknown> = {
+      resolveHomeAppNotRunningDeviceId, homeSyncDeviceIds, rawDeviceConnectionStates: states, homeRecoveringDeviceIds, homeError, homeErrorRecovery,
+      unresponsiveDevices: new Set(options.unresponsive),
+      selectedDeviceId: options.selected ?? null, healthCopy: options.healthCopy, t: (key: string) => i18n.t(key),
+      homeDeviceNameMap: new Map([['a', 'Studio'], ['b', 'Mini']]), home: { emptyTitle: 'no tasks', emptyCopy: 'start one' },
+    };
+    for (const name of names) {
+      scope[name] = new Function(...Object.keys(scope), ts.transpileModule(`return ${sources.get(name)};`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText)(...Object.values(scope));
+    }
+    empty = { title: scope.emptyStateTitle, copy: scope.emptyStateCopy };
+    return { error: scope.connectionError, twoLines: scope.connectionAppNotRunning, recovering: scope.homeDeviceRecovery };
+  }
+  let empty: { title: unknown; copy: unknown };
+  const hidden = { error: null, twoLines: false };
+  const shown = (error: string) => ({ error, twoLines: true, recovering: false });
+
+  it('stays quiet in All devices while another computer syncs or may still sync', () => {
+    for (const other of [undefined, 'idle', 'syncing', 'failed'] as const) {
+      expect(banner({ a: 'appNotRunning', b: other })).toMatchObject(hidden);
+    }
+    expect(banner({ a: 'appNotRunning', b: 'appNotRunning' }, { unresponsive: ['b'] })).toMatchObject(hidden);
+    expect(banner({})).toMatchObject(hidden);
+  });
+  it('explains it once, for one computer, when Cindy is closed on all of them', () => {
+    expect(banner({ a: 'appNotRunning', b: 'appNotRunning' })).toEqual(shown(`${copy} · Studio`));
+    expect(banner({ b: 'appNotRunning' })).toEqual(shown(`${copy} · Mini`));
+  });
+  it('explains it for the selected computer even when another one syncs, and clears after it syncs', () => {
+    expect(banner({ a: 'appNotRunning', b: 'idle' }, { selected: 'a' })).toEqual(shown(copy));
+    expect(banner({ a: 'appNotRunning', b: 'idle' }, { selected: 'b' })).toMatchObject(hidden);
+    expect(banner({ a: 'idle' }, { selected: 'a' })).toMatchObject(hidden);
+  });
+  it('keeps explaining it while the background recovery keeps retrying, until the computer syncs again', async () => {
+    vi.useFakeTimers();
+    const scheduler = new PeerRecoveryScheduler(async () => ({ retry: true }));
+    try {
+      scheduler.request('a');
+      for (const wait of [0, 1_000, 30_000, 120_000]) {
+        await vi.advanceTimersByTimeAsync(wait);
+        const recovering = [...scheduler.getActiveDeviceIds()];
+        expect(recovering).toEqual(['a']);
+        expect(banner({ a: 'appNotRunning', b: 'idle' }, { selected: 'a', recovering })).toEqual(shown(copy));
+        expect(banner({ a: 'syncing' }, { selected: 'a', recovering })).toMatchObject({ ...hidden, recovering: true });
+        expect(banner({ a: 'idle' }, { selected: 'a', recovering })).toMatchObject({ ...hidden, recovering: true });
+      }
+    } finally {
+      scheduler.clear();
+      vi.useRealTimers();
+    }
+  });
+  it('leaves the reason to the banner when the list is empty, and keeps the empty copy of other states', () => {
+    banner({ a: 'appNotRunning' });
+    expect(empty).toEqual({ title: i18n.t('devices.list.syncFailed'), copy: undefined });
+    banner({ a: 'appNotRunning' }, { healthCopy: { hint: 'slow connection' } });
+    expect(empty.copy).toBe(`${copy} · Studio`);
+    banner({ a: 'appNotRunning' }, { error: 'directory failed' });
+    expect(empty).toEqual({ title: i18n.t('devices.list.syncFailed'), copy: describeRemoteError('directory failed') });
+    banner({ a: 'idle' });
+    expect(empty).toEqual({ title: 'no tasks', copy: 'start one' });
+  });
+  it('explains it after a finished sync once the next subscription finds it closed, and clears on confirmation', () => {
+    const synced = updateHomeDeviceConnectionState({ a: 'syncing' }, 'a', 'idle');
+    const closed = applySessionsSubscriptionOutcome(synced, 'a', 'appNotRunning');
+    expect(banner({ a: undefined, ...closed }, { selected: 'a', recovering: ['a'] })).toEqual(shown(copy));
+    expect(banner({ a: undefined, b: undefined, ...closed })).toMatchObject(hidden);
+    const confirmed = applySessionsSubscriptionOutcome(closed, 'a', 'acknowledged');
+    expect(banner({ a: undefined, ...confirmed }, { selected: 'a' })).toMatchObject(hidden);
+    expect(readSource('src/session/HomeSurface.tsx')).toContain('copyNumberOfLines={emptyStateCopy === appNotRunningCopy ? 2 : undefined}');
+  });
+  it('shows any other failure first, in its usual form', () => {
+    const closed = { deviceId: 'a', deviceName: 'Studio', error: '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED' };
+    const denied = { deviceId: 'b', deviceName: 'Mini', error: 'denied' };
+    expect(banner({ a: 'appNotRunning', b: 'failed' }, { error: [closed, denied] })).toMatchObject({ error: `Mini: ${describeRemoteError('denied')}`, twoLines: false });
+    expect(banner({ a: 'appNotRunning' }, { selected: 'a', error: 'directory failed' })).toMatchObject({ error: describeRemoteError('directory failed'), twoLines: false });
+    expect(banner({ a: 'appNotRunning' }, { healthCopy: { hint: 'sign in again' } }).twoLines).toBe(false);
+  });
+  it('records the closed app per computer and still treats it as a failed sync', () => {
+    expect(readSource('src/session/HomeSurface.tsx'))
+      .toContain("updateDeviceConnectionState(device.deviceId, isPeerAppNotRunningError(err) ? 'appNotRunning' : 'failed')");
+    expect([undefined, 'idle', 'syncing', 'failed', 'appNotRunning'].map((state) => isHomeDeviceSyncFailed(state as HomeDeviceConnectionState | undefined)))
+      .toEqual([false, false, false, true, true]);
   });
 });
 
@@ -247,6 +371,12 @@ describe('Home recovery completion', () => {
     expect(resolveHomeConnectionFeedback(null, recovering)).toEqual({ error: null, deviceRecovery: true });
     expect(resolveHomeConnectionFeedback(stale, recovering)).toEqual({ error: null, deviceRecovery: true });
     expect(resolveHomeConnectionFeedback(stale, recovered)).toEqual({ error: null, deviceRecovery: false });
+  });
+  it('leaves a computer whose app is not running out of the shared failure list', () => {
+    const closed = { deviceId: 'b', deviceName: 'Studio', error: '[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED' };
+    const denied = { deviceId: 'c', deviceName: 'Mini', error: 'denied' };
+    expect(resolveHomeConnectionFeedback([closed], recovered, describeRemoteError)).toEqual({ error: null, deviceRecovery: false });
+    expect(resolveHomeConnectionFeedback([closed, denied], recovered, describeRemoteError).error).toBe(`Mini: ${describeRemoteError('denied')}`);
   });
   it('preserves a different device failure in the joined error', () => {
     expect(resolveHomeConnectionFeedback([stale, { deviceId: 'b', deviceName: 'Other', error: 'denied' }], recovered).error).toBe('Other: denied');
@@ -365,7 +495,8 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain("if (status === 'connecting') return t('devices.list.connection.connecting');");
     expect(source).toContain("if (status === 'stopped') return t('devices.list.connection.disconnected');");
     expect(source).toContain('styles.connectionIconButton');
-    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen]');
+    expect(source).toContain('const [deviceMenuOpen, setDeviceMenuOpen] = useHomePopupState(false);');
+    expect(source).toContain('const [chromeMenuOpen, setChromeMenuOpen] = useHomePopupState(false);');
     expect(source).toContain('const [groupByProject, setGroupByProject]');
     expect(source).toContain('testID="home.deviceMenu"');
     expect(source).toContain('testID="home.chromeMenu"');
@@ -471,7 +602,8 @@ describe('mobile home desktop-first surface', () => {
 
     expect(searchBar).toContain('<NativePullDownMenu');
     expect(source).toContain('<HomeSearchBar');
-    expect(source).toContain('onOpenFilter={() => setSearchFilterOpen(true)}');
+    expect(source).toContain('const openSearchFilter = useStableCallback(() => setSearchFilterOpen(true));');
+    expect(source).toContain('onOpenFilter={openSearchFilter}');
     expect(source).not.toContain('onOpenFilter={openDisplaySettings}');
     expect(source).toContain('<ConversationSearchFilterSheet');
     expect(searchBar).toMatch(/testID=\{testIDs\?\.filter \?\? ['"]home\.searchFilterButton['"]\}/);
@@ -550,8 +682,8 @@ describe('mobile home desktop-first surface', () => {
     expect(vendorIconSource).toContain('<MobileAgentMark agentKind={agentKind} color={color} size={size} />');
     expect(vendorIconSource).not.toContain('viewBox="136 137 282 158"');
     expect(vendorIconSource).not.toContain('transform="translate(');
-    expect(vendorIconSource).toContain('Easing.inOut(Easing.ease)');
-    expect(homeSource).toContain('const sessionIsRunning = useSessionRunning(latestItem.session.id) || orcaWorkerRunning;');
+    expect(vendorIconSource).toContain('tracks={RUNNING_BREATH_TRACKS}');
+    expect(homeSource).toContain('const sessionIsRunning = useSessionRunningOrStarting(latestItem.session.id) || orcaWorkerRunning;');
     expect(homeSource).not.toContain('useRemoteSessionStoreVersion();');
     expect((homeSource.match(/useRemoteHomeStatusVersion\(\)/g) ?? []).length).toBeGreaterThanOrEqual(2);
     expect(homeSource).toContain('remoteSessionStore.subscribeHomeStatus');
@@ -653,12 +785,12 @@ describe('mobile home desktop-first surface', () => {
   it('scopes multi-device connection feedback to the affected device chip', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
-    expect(source).toContain("type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed';");
+    expect(source).toContain("type HomeDeviceConnectionState,\n} from '@/session/homeDeviceSync'");
     expect(source).toContain('const [rawDeviceConnectionStates, setDeviceConnectionStates]');
     expect(source).toContain('const unresponsiveDevices = useUnresponsiveDevices();');
     expect(source).toContain("for (const deviceId of unresponsiveDevices) merged[deviceId] = 'failed';");
     expect(source).toContain("updateDeviceConnectionState(device.deviceId, 'syncing');");
-    expect(source).toContain("updateDeviceConnectionState(device.deviceId, 'failed');");
+    expect(source).toContain("updateDeviceConnectionState(device.deviceId, isPeerAppNotRunningError(err) ? 'appNotRunning' : 'failed');");
     expect(source).toContain("updateDeviceConnectionState(device.deviceId, 'idle');");
     expect(source).toContain('homeSyncDeviceIds.filter((id) => unresponsiveDevices.has(id)');
     expect(source).toContain('function DeviceMenuItem');
@@ -762,17 +894,20 @@ describe('mobile home desktop-first surface', () => {
     expect(automationTimerSource).toContain('backgroundColor: colors.surfaceChip');
     expect(automationTimerSource).toContain('borderColor: colors.border');
     expect(sessionRowSource).not.toContain('SessionBadge');
-    expect(source).toContain('const HOME_SESSION_ROW_HEIGHT = 70;');
-    expect(source).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;');
+    const rowMetricsSource = readSource('src/session/homeSessionRowMetrics.ts');
+    expect(rowMetricsSource).toContain('const HOME_SESSION_ROW_HEIGHT = 70;');
+    expect(rowMetricsSource).toContain('const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;');
+    expect(source).not.toContain('const HOME_SESSION_ROW_HEIGHT');
+    expect(source).toContain('return hasPreview ? rows.height : rows.singleLineHeight;');
     expect(source).not.toContain('variant="legacy"');
     expect(source).not.toContain('variant="cindyList"');
     expect(source).not.toContain('HomeSessionRowVariant');
     expect(source).not.toContain('const CINDY_LIST_ROW_HEIGHT');
-    expect(stylesSource).toContain('height: HOME_SESSION_ROW_HEIGHT');
-    expect(stylesSource).toContain('height: HOME_SESSION_SINGLE_LINE_ROW_HEIGHT');
+    expect(stylesSource).toContain('height: row.height,');
+    expect(stylesSource).toContain('height: row.singleLineHeight,');
     expect(stylesSource).not.toContain('height: CINDY_LIST_ROW_HEIGHT');
-    expect(source).toContain('const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface)');
-    expect(source).toContain("makeStyles(colors, 'transparent')");
+    expect(source).toContain('const makeStyles = (colors: ThemeColors, reading: ReadingLayout, listSurface: string = colors.surface)');
+    expect(source).toContain("makeStyles(colors, reading, 'transparent')");
     expect(stylesSource).toContain('projectChildren: {\n    backgroundColor: listSurface,');
     expect(stylesSource).not.toContain('sessionListRowIndentedCindy');
     expect(stylesSource).not.toContain('sessionListRowDeepIndentedCindy');
@@ -791,11 +926,12 @@ describe('mobile home desktop-first surface', () => {
   it('keeps presence global while reconnecting only the visible Home sync scope', () => {
     const source = readSource('src/session/HomeSurface.tsx');
 
-    expect(source).toContain('void loadHome({ visible: false });');
-    expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId\)/);
+    expect(source).toContain('const request: HomeSyncRequest = { visible: false };');
+    expect(source).toContain('void loadHome(request);');
+    expect(source).toMatch(/startBoundedStartupRead\(\s*getCachedHomeListState\(homeCacheUserId,\s*homeDeviceDirectoryScopeKey\)/);
     expect(source).toContain('await syncInFlightRef.current;');
     expect(source).toMatch(/startBoundedStartupRead\(\s*loadDeviceIdentityCache\(\)/);
-    expect(source).toMatch(/startBoundedStartupRead<HomeViewPreferences \| null>\(\s*readHomeViewPreferences\(preferenceOwnerRef\.current\)/);
+    expect(source).toMatch(/startBoundedStartupRead<HomeViewPreferences \| null>\(\s*readHomeViewPreferences\(preferenceOwnerRef\.current, homeAuthOwner\.accountKey\)/);
     const preferenceHydrationStart = source.indexOf(
       'const expectedAccountGeneration = homeAccountGenerationRef.current;\n    let cancelled = false;\n    const read = startBoundedStartupRead<HomeViewPreferences | null>(',
     );
@@ -838,9 +974,12 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('mergeDeviceViewsWithFreshPresence(');
     expect(source).toContain('markPresenceFresh(presenceFreshnessRef.current, lastPresenceSnapshot.deviceId);');
     expect(source).toContain('collectFreshPresenceDeviceIds(presenceFreshnessRef.current, presenceEpochAtFetchStart)');
-    expect(source).toContain('progressViewOffset={residentList.enabled ? 0 : chromeHeight}');
+    expect(source).toContain('const listTopInset = residentList.enabled ? 0 : chromeHeight;');
+    expect(source).toContain('const scrollTopInset = searchVisible ? 0 : listTopInset;');
+    expect(source).toContain('progressViewOffset={scrollTopInset}');
     expect(source).toContain('onRefresh={refreshHome}');
     expect(source).toContain('onPress={refreshHome}');
+    expect(source).toContain('setHomeCollectionsRefreshNonce((nonce) => nonce + 1);\n    refreshSharedTaskList();');
     expect(source).toContain('patchDeviceViewsWithPresence(');
     expect(source).toContain('result.becameControllable');
     expect(source).toContain('remoteSessionStore.registerReseedHandler(item.device.deviceId');
@@ -872,10 +1011,11 @@ describe('mobile home desktop-first surface', () => {
     expect(silentSync).toContain('!deviceIdentityCacheReady');
     expect(silentSync).toContain('!homeListCacheHydrated');
     expect(silentSync).toContain('!homeViewPreferencesHydrated');
-    expect(silentSync).toContain('void loadHome({ visible: false });');
+    expect(silentSync).toContain('const request: HomeSyncRequest = { visible: false };');
+    expect(silentSync).toContain('void loadHome(request);');
     expect(silentSync).toContain('useFocusEffect(');
     expect(silentSync).toContain('startSilentHomeSync();');
-    expect(silentSync).toContain("AppState.addEventListener('change'");
+    expect(silentSync).toContain('subscribeAppForegroundState((nextState) => {');
     expect(silentSync).toContain("if (nextState === 'active') startSilentHomeSync();");
     expect(silentSync).toContain('}, [connectionEpoch, startSilentHomeSync]);');
   });
@@ -891,7 +1031,7 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('devicesRef.current = [];');
     expect(source).toContain('setDevices([]);');
     expect(source).toContain('setDeviceConnectionStates({});');
-    expect(source).toContain('setScheduleIndex(new Map());');
+    expect(source).toContain('useRetainedHomeState<Map<string, RemoteSessionScheduleInfo>>(viewSession, HOME_SCHEDULE_INDEX_KEY, () => new Map());');
 
     expect(source).toContain('const accountGenerationAtStart = accountGeneration;');
     expect(source).toContain('hydrateDeviceSessions(item.device, accountGenerationAtStart)');
@@ -936,7 +1076,8 @@ describe('mobile home desktop-first surface', () => {
     expect(source).toContain('onPress={() => openNewSession()} testID="home.headerNewSessionButton">');
     expect(source).toContain("const guardedPush = useTaskListNavigation({ sidebar: sidebarNavigation, runNavigation });");
     expect(source).toContain('onPress={openChromeMenu}\n          testID="home.chromeMenu"');
-    expect(source).not.toContain('onDismiss');
+    const guide = source.slice(source.indexOf('<RemoteAccessGuide')).split('/>')[0];
+    expect(guide).not.toContain('onDismiss');
 
     const guideSource = readSource('src/components/RemoteAccessGuide.tsx');
     const t = i18n.getFixedT('zh-CN');
@@ -992,7 +1133,8 @@ describe('home menu presentation', () => {
 
   it('mounts the drawer search only after the Android dialog fully unmounts', () => {
     const home = readSource('src/session/HomeSurface.tsx');
-    expect(home).toContain('pendingMenuActionRef.current = () => setSearchOpen(true);');
+    expect(home).toContain('const openSearch = useCallback(() => setSearchOpen(true), [setSearchOpen]);');
+    expect(home).toContain('pendingMenuActionRef.current = openSearch;');
   });
 });
 
@@ -1134,7 +1276,9 @@ describe('Home list sync wiring', () => {
     expect(index.get('relinked')).toEqual(unread);
   });
 
-  it.each(['active', 'archived', 'all'])('applies current %s Home index reads with the newer skipped timing', async (requestedListFilter) => {
+  it.each([
+    ['active', 'active'], ['archived', 'active'], ['all', 'active'], ['active', 'background'],
+  ])('applies current %s Home index reads with the newer skipped timing (raw %s, effective active)', async (requestedListFilter, rawState) => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     const code = ts.transpileModule(refresh, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const timing = new Map<string, RemoteScheduleTimingPatch>();
@@ -1149,16 +1293,17 @@ describe('Home list sync wiring', () => {
       accountGeneration: 1, homeAccountGenerationRef: { current: 1 },
       homeSyncTargetDeviceIdsRef: { current: new Set(['dev']) },
       homeSyncGenerationByDeviceRef: { current: new Map([['dev', 1]]) },
-      screenFocusedRef: { current: true }, AppState: { currentState: 'active' },
+      screenFocusedRef: { current: true }, AppState: { currentState: rawState }, getEffectiveAppState: () => 'active',
       markHomeScheduleIndexDirty: () => 1, homeScheduleIndexDirtyRef: { current: new Map() },
       requestedListFilter,
       remoteSessionStore: { getHomeSessions: () => [] }, archivedPageNeedsScheduleHistory: () => true,
       isCurrentHomeSyncTarget: () => true, isCurrentSessionScheduleIndex: vi.fn(() => true),
       homeDeviceSyncLimiterRef: { current: { run: (task: () => Promise<unknown>) => task() } },
-      loadDeviceSessionScheduleIndex: vi.fn(() => load), invoke: vi.fn(),
+      loadDeviceSessionScheduleIndex: vi.fn((_device, _invoke, current) => current() ? load : Promise.resolve(null)), invoke: vi.fn(),
       remoteScheduleEventStore: { getSnapshot: () => ({ scheduleTimings: timing }) },
       applyRemoteScheduleTimingsToIndex, replaceSessionScheduleIndexEntries, reconcileMobileScheduleUnreadRuns,
-      setScheduleIndex: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
+      setScheduleIndexInBackground: (apply: (value: typeof index) => typeof index) => { index = apply(index); },
+      homeCacheUserId: 'owner', homeDeviceDirectoryScopeKey: 'scope', collectHomeListSnapshot: () => ({ sessions: [] }), scheduleHomeListSnapshotPersist: vi.fn(),
     };
     const run = new Function(...Object.keys(bindings), code + '; return refreshDeviceScheduleIndex;')(...Object.values(bindings));
     run('dev', ['s1']);
@@ -1168,14 +1313,15 @@ describe('Home list sync wiring', () => {
     const history = requestedListFilter === 'archived';
     expect(bindings.loadDeviceSessionScheduleIndex).toHaveBeenCalledWith('dev', bindings.invoke, expect.any(Function), history);
     expect(bindings.isCurrentSessionScheduleIndex).toHaveBeenCalledWith('dev', stale, history);
+    expect(bindings.scheduleHomeListSnapshotPersist).toHaveBeenCalledExactlyOnceWith('owner', bindings.collectHomeListSnapshot, undefined, 'scope');
     expect(bindings.invoke).not.toHaveBeenCalled();
   });
 
   it('keeps automation badge refreshes pending until one is applied', () => {
     const refresh = source.slice(source.indexOf('const refreshDeviceScheduleIndex = useCallback('), source.indexOf('const hydrateDeviceSessionsOnce = useCallback('));
     expect(refresh.indexOf('const pendingSeq = markHomeScheduleIndexDirty(deviceId);'))
-      .toBeLessThan(refresh.indexOf("if (!screenFocusedRef.current || AppState.currentState !== 'active') return;"));
-    const apply = refresh.slice(refresh.indexOf('setScheduleIndex((current) => replaceSessionScheduleIndexEntries('));
+      .toBeLessThan(refresh.indexOf("if (!screenFocusedRef.current || getEffectiveAppState() !== 'active') return;"));
+    const apply = refresh.slice(refresh.indexOf('setScheduleIndexInBackground((current) => replaceSessionScheduleIndexEntries('));
     expect(apply).toMatch(/if \(homeScheduleIndexDirtyRef\.current\.get\(deviceId\) === pendingSeq\) \{\s*homeScheduleIndexDirtyRef\.current\.delete\(deviceId\);/);
     const hydrate = source.slice(source.indexOf('const hydrateDeviceSessionsOnce = useCallback('), source.indexOf('const hydrateDeviceSessions = useCallback('));
     expect(hydrate.indexOf('markHomeScheduleIndexDirty(device.deviceId);'))
@@ -1223,8 +1369,10 @@ describe('Home list sync wiring', () => {
     expect(revokedEnd).toBeGreaterThan(revokedStart);
     const publishBlock = source.slice(publishStart, revokedStart);
     expect(publishBlock).toContain('homeDeviceRosterPublisher.canPublish(');
+    expect(publishBlock).toContain('remoteSessionStore.batch(() => {');
     expect(publishBlock).toContain('if (policy.publishIdentity)');
     expect(publishBlock).toContain('if (policy.publishDirectory)');
+    expect(publishBlock).toContain('setConversationSearchDeviceModels(deviceModels)');
     const presenceStart = publishBlock.indexOf('useDeviceLinkPresenceBatchEffect(');
     expect(presenceStart).toBeGreaterThan(-1);
     const presenceEffect = publishBlock.slice(presenceStart);

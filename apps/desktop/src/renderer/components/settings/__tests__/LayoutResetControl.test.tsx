@@ -5,6 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { __resetTabGroupsForTest, getTabGroup, setTabGroup } from '@/features/right-sidebar/tabGroups';
+import {
+  readRightTabsPreferredWidth,
+  writeRightTabsPreferredWidth,
+} from '@/layout/rightTabsWidthPrefs';
 import { LayoutResetControl } from '../LayoutResetControl';
 
 const { toastSuccess, toastError } = vi.hoisted(() => ({
@@ -40,6 +44,8 @@ describe('LayoutResetControl', () => {
 
   it('从正式设置入口调用 main 布局重置并反馈成功', async () => {
     setTabGroup('file-browser', 'left');
+    writeRightTabsPreferredWidth('partner', 360);
+    writeRightTabsPreferredWidth('group', 540);
     const pending = Promise.withResolvers<ResetResult>();
     reset.mockReturnValueOnce(pending.promise);
     render(<LayoutResetControl />);
@@ -58,11 +64,14 @@ describe('LayoutResetControl', () => {
     expect(reset).toHaveBeenCalledOnce();
     expect(toastError).not.toHaveBeenCalled();
     expect(getTabGroup('file-browser')).toBe('right');
+    expect(readRightTabsPreferredWidth('partner')).toBeUndefined();
+    expect(readRightTabsPreferredWidth('group')).toBeUndefined();
     expect(pendingToken('layout-reset-a')).toBeNull();
   });
 
   it('main 应用布局但写盘失败时给出错误反馈', async () => {
     setTabGroup('file-browser', 'left');
+    writeRightTabsPreferredWidth('partner', 360);
     reset.mockResolvedValueOnce({ layout: {}, persisted: false });
     render(<LayoutResetControl />);
 
@@ -73,6 +82,7 @@ describe('LayoutResetControl', () => {
     );
     expect(toastSuccess).not.toHaveBeenCalled();
     expect(getTabGroup('file-browser')).toBe('left');
+    expect(readRightTabsPreferredWidth('partner')).toBe(360);
     expect(pendingToken('layout-reset-a')).toBeNull();
   });
 

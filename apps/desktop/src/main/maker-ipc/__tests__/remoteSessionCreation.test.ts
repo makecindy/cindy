@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createRemoteSessionOpener } from '../remoteSessionCreation.js';
+import {
+  createRemoteSessionOpener,
+  probeInheritedRemoteAcpCreation,
+  resolveInheritedRemoteAcpCreation,
+} from '../remoteSessionCreation.js';
 
 function baseDeps() {
   const openSessionCommit = vi.fn(async () => undefined);
   const broadcastCreated = vi.fn();
   const discardWorktree = vi.fn(async () => undefined);
-  const rollbackUnsentSession = vi.fn(async () => undefined);
+  const rollbackUnsentSession = vi.fn(async () => true);
   const openSession = vi.fn(async (req: { id: string; body: Record<string, unknown> }, commit?: (row: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
     const row = {
       id: req.id,
@@ -103,7 +107,9 @@ describe('createRemoteSessionOpener', () => {
   it('routes baseRef through beginAsyncWorktree and rejects invalid baseRef without default fallback', async () => {
     const mocks = baseDeps();
     const prepareWorktree = vi.fn();
-    const beginAsyncWorktree = vi.fn(async ({ sourceRef }: { sourceRef?: string }) => {
+    const onLocalSessionAllocationChanged = vi.fn();
+    const beginAsyncWorktree = vi.fn(async ({ sessionId, sourceRef }: { sessionId: string; sourceRef?: string }) => {
+      expect(onLocalSessionAllocationChanged).toHaveBeenLastCalledWith(sessionId);
       if (sourceRef === 'origin/missing') {
         return { state: 'failed' as const, message: 'The remote has no such branch.' };
       }
@@ -141,7 +147,7 @@ describe('createRemoteSessionOpener', () => {
         permissionMode: 'bypassPermissions',
       },
       async () => undefined,
-      { signal: controller.signal },
+      { signal: controller.signal, onLocalSessionAllocationChanged },
     );
     expect(ok).toMatchObject({
       ok: true,
@@ -167,11 +173,169 @@ describe('createRemoteSessionOpener', () => {
         permissionMode: 'bypassPermissions',
       },
       async () => undefined,
+      { onLocalSessionAllocationChanged },
     );
     expect(invalid).toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
     if (invalid.ok) throw new Error('expected failure');
     expect(invalid.message).toContain('origin/missing');
     expect(mocks.rollbackUnsentSession).toHaveBeenCalledWith('33333333-3333-4333-8333-333333333333');
+    expect(onLocalSessionAllocationChanged).toHaveBeenLastCalledWith(null);
     expect(mocks.broadcastCreated).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('resolveInheritedRemoteAcpCreation', () => {
+  const targetEngines = [
+    {
+      providerId: 'acp-plugin:_root__alpha:main',
+      available: true,
+      models: [
+        { id: 'default' },
+        { id: 'alpha-pro', efforts: ['low', 'medium', 'high'], speeds: ['standard', 'fast'] },
+        { id: 'alpha-lite', efforts: ['low'] },
+      ],
+    },
+  ];
+
+  it('inherits exact or unambiguous cross-namespace ACP engine, model, and compatible effort', () => {
+    expect(resolveInheritedRemoteAcpCreation({
+      source: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_ns__local__alpha:main',
+        model: 'alpha-pro',
+        effort: 'high',
+      },
+      pluginEngines: targetEngines,
+    })).toEqual({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__alpha:main',
+      model: 'alpha-pro',
+      effort: 'high',
+    });
+
+    expect(resolveInheritedRemoteAcpCreation({
+      source: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_ns__local__alpha:main',
+        model: 'alpha-lite',
+        effort: 'high',
+      },
+      pluginEngines: targetEngines,
+    })).toEqual({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__alpha:main',
+      model: 'alpha-lite',
+    });
+  });
+
+  it('falls back to default model when caller model is absent or disabled, and returns undefined when default is disallowed', () => {
+    expect(resolveInheritedRemoteAcpCreation({
+      source: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__alpha:main',
+        model: 'alpha-removed',
+        effort: 'high',
+      },
+      pluginEngines: targetEngines,
+    })).toEqual({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__alpha:main',
+      model: 'default',
+    });
+
+    expect(resolveInheritedRemoteAcpCreation({
+      source: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__alpha:main',
+        model: 'alpha-removed',
+        effort: 'high',
+      },
+      pluginEngines: [{
+        providerId: 'acp-plugin:_root__alpha:main',
+        available: true,
+        models: [{ id: 'alpha-pro', efforts: ['high'] }],
+      }],
+    })).toBeUndefined();
+  });
+
+  it('skips auto-inheritance on explicit routing overrides, ambiguous targets, non-ACP callers, or incompatible fast/effort', () => {
+    const baseSource = {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__alpha:main',
+      model: 'alpha-pro',
+      effort: 'high',
+    };
+    for (const overrides of [
+      { agentKind: 'codex' },
+      { model: 'gpt-5' },
+      { providerId: 'acp-plugin:other:main' },
+      { modelGroup: 'group-1' },
+      { agentDeviceId: 'other-pc' },
+      { effort: 'ultra' as const },
+      { fast: 'ultrafast' as const },
+    ]) {
+      expect(resolveInheritedRemoteAcpCreation({
+        source: baseSource,
+        overrides,
+        pluginEngines: targetEngines,
+      })).toBeUndefined();
+    }
+
+    expect(resolveInheritedRemoteAcpCreation({
+      source: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5', effort: 'high' },
+      pluginEngines: targetEngines,
+    })).toBeUndefined();
+
+    expect(resolveInheritedRemoteAcpCreation({
+      source: { agentKind: 'acp', providerId: 'acp-plugin:_ns__org__alpha:main', model: 'alpha-pro' },
+      pluginEngines: [
+        ...targetEngines,
+        { providerId: 'acp-plugin:_ns__local__alpha:main', available: true, models: [{ id: 'alpha-pro' }] },
+      ],
+    })).toBeUndefined();
+
+    expect(resolveInheritedRemoteAcpCreation({
+      source: { agentKind: 'acp', providerId: 'acp-plugin:_ns__local__alpha:main~1a2b3c4d', model: 'alpha-pro' },
+      pluginEngines: targetEngines,
+    })).toBeUndefined();
+
+    expect(resolveInheritedRemoteAcpCreation({
+      source: { agentKind: 'acp', providerId: 'acp-plugin:_ns__acme__alpha:main', model: 'alpha-pro' },
+      pluginEngines: targetEngines,
+    })).toBeUndefined();
+
+    expect(resolveInheritedRemoteAcpCreation({
+      source: { agentKind: 'acp', providerId: 'acp-plugin:_ns__acme__alpha:main', model: 'alpha-pro' },
+      pluginEngines: [{ providerId: 'acp-plugin:_ns__other__alpha:main', available: true, models: [{ id: 'alpha-pro' }] }],
+    })).toBeUndefined();
+
+    expect(resolveInheritedRemoteAcpCreation({
+      source: { agentKind: 'acp', providerId: 'acp-plugin:_ns__acme__alpha:main', model: 'alpha-pro' },
+      pluginEngines: [{ providerId: 'acp-plugin:_ns__local__alpha:main', available: true, models: [{ id: 'alpha-pro' }] }],
+    })).toBeUndefined();
+  });
+
+  it('retries without snapshotOnly on UNSUPPORTED_CAPABILITY and silently falls back when catalog is unavailable', async () => {
+    const readRemotePluginEngines = vi.fn(async ({ snapshotOnly }: { snapshotOnly: boolean }) => (
+      snapshotOnly
+        ? { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' }
+        : { ok: true, pluginEngines: targetEngines }
+    ));
+    await expect(probeInheritedRemoteAcpCreation({
+      source: { agentKind: 'acp', providerId: 'acp-plugin:_ns__local__alpha:main', model: 'alpha-pro', effort: 'medium' },
+      readRemotePluginEngines,
+    })).resolves.toEqual({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__alpha:main',
+      model: 'alpha-pro',
+      effort: 'medium',
+    });
+    expect(readRemotePluginEngines).toHaveBeenCalledTimes(2);
+
+    const unavailable = vi.fn(async () => ({ ok: true, pluginEngineCatalogUnavailable: true, pluginEngines: targetEngines }));
+    await expect(probeInheritedRemoteAcpCreation({
+      source: { agentKind: 'acp', providerId: 'acp-plugin:_root__alpha:main', model: 'alpha-pro' },
+      readRemotePluginEngines: unavailable,
+    })).resolves.toBeUndefined();
   });
 });

@@ -7,12 +7,16 @@ import './styles/cjk-webfont.css';
 import '@/i18n';
 import './themes/colors';
 
+import { captureRouteError } from './components/error/routeCrashDiagnostics';
 import { TopLevelErrorBoundary } from './components/error/TopLevelErrorBoundary';
 import { initTapdb } from './analytics/tapdbClient';
 import { createAuthService } from './lib/authService';
 import { createLogger } from './lib/logger';
 import { installScrollbarAutoHide } from './lib/scrollbarAutoHide';
 import { installIpcErrorToastText } from './lib/ipcErrorToastText';
+import { installUnsentWorkResponder } from './lib/unsentWork';
+import { installRendererMemorySampleResponder } from './lib/rendererMemorySample';
+import { installNetworkFileKeyTransferFilter } from './lib/networkFileKeyTransfer';
 import { bootstrapMemorySettingsFromMain } from './lib/memorySettingsStore';
 import {
   getVoiceInputSettings,
@@ -39,6 +43,7 @@ import {
 import { installRenderLoopWatchdog } from './lib/renderLoopWatchdog';
 import { installStructuredDiagnosticsCapture } from './lib/structuredDiagnostics';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
+import { installPowerSavingMotion } from './lib/powerSavingMotion';
 import { installInteractionJankProbe } from './lib/interactionJankProbe';
 import { installSwallowActivationClick } from './lib/swallowActivationClick';
 import { installEarlyKeyDownCapture } from './lib/earlyKeyDownCapture';
@@ -51,9 +56,18 @@ import './styles/sortable.css';
 const disposeEarlyKeyDownCapture = installEarlyKeyDownCapture();
 installScrollbarAutoHide();
 installIpcErrorToastText();
+const disposeUnsentWorkResponder = installUnsentWorkResponder();
+import.meta.hot?.dispose(disposeUnsentWorkResponder);
+const disposeRendererMemorySampleResponder = isSecondaryWindow()
+  ? () => {}
+  : installRendererMemorySampleResponder();
+import.meta.hot?.dispose(disposeRendererMemorySampleResponder);
+const disposeNetworkFileKeyTransferFilter = installNetworkFileKeyTransferFilter();
+import.meta.hot?.dispose(disposeNetworkFileKeyTransferFilter);
 const disposeForegroundRecoveryDiagnostics = installForegroundRecoveryDiagnostics();
 const disposeRenderLoopWatchdog = installRenderLoopWatchdog();
 const disposeHiddenAnimationGate = installHiddenAnimationGate();
+import.meta.hot?.dispose(installPowerSavingMotion(window.electronAPI?.agentPowerNotice));
 const disposeStructuredDiagnosticsCapture = installStructuredDiagnosticsCapture();
 import.meta.hot?.dispose(disposeStructuredDiagnosticsCapture);
 
@@ -119,7 +133,7 @@ if (!rootElement) {
 const appMount = document.createElement('div');
 appMount.style.cssText = 'width:100%;height:100%;';
 rootElement.replaceChildren(appMount);
-const root = createRoot(appMount);
+const root = createRoot(appMount, { onCaughtError: captureRouteError });
 
 void (async () => {
   const disposeAppearancePresenter = installAppearancePresenter(applyFontSettings,

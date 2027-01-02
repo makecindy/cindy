@@ -19,7 +19,7 @@ export const AUTO_AUXILIARY_MODEL_CHAIN = [
   encodeCatalogModelPin({
     providerId: 'xd',
     agentKind: 'codex',
-    model: 'tencent/hy3',
+    model: 'tencent/hy4-flash',
   }),
   encodeCatalogModelPin({
     providerId: 'xd',
@@ -60,6 +60,6 @@ export function isAuxiliaryModelRef(value: string): boolean {
 
 export const AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS = [
   'cindyDeepseekV4Flash',
-  'cindyHy3',
+  'cindyHy4Flash',
   'cindyQwen38Flash',
 ] as const;

@@ -102,6 +102,26 @@ test('Mobile bundling 进程环境只在 CindyDev 保留 Release 清单基址', 
   );
 });
 
+test('Mobile 构建优先记录实际检出版本，无 Git 时仅接收合法的构建提交号', () => {
+  const repoRoot = writeRepoFixtures();
+  const baseEnv = { EXPO_PUBLIC_XDT_GIT_COMMIT: 'invalid', EAS_BUILD_GIT_COMMIT_HASH: '123456789abcdef' };
+  const buildEnv = () => mobileClientBundleProcessEnv({ authRegion: 'global', baseEnv, repoRoot });
+  assert.equal(buildEnv().EXPO_PUBLIC_XDT_GIT_COMMIT, baseEnv.EAS_BUILD_GIT_COMMIT_HASH);
+  delete baseEnv.EAS_BUILD_GIT_COMMIT_HASH;
+  assert.equal(buildEnv().EXPO_PUBLIC_XDT_GIT_COMMIT, undefined);
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    return result.stdout.trim();
+  };
+  git('init', '-q');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+    'commit', '--allow-empty', '-qm', 'test');
+  baseEnv.EXPO_PUBLIC_XDT_GIT_COMMIT = 'abc1234';
+  assert.equal(buildEnv().EXPO_PUBLIC_XDT_GIT_COMMIT, git('rev-parse', 'HEAD'));
+  assert.equal(baseEnv.EXPO_PUBLIC_XDT_GIT_COMMIT, 'abc1234');
+});
+
 test('Mobile 构建入口不把动态异常或环境变量值写入失败日志', () => {
   for (const relativePath of [
     'apps/mobile/scripts/build-android.mjs',

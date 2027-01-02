@@ -32,7 +32,13 @@ function describeFailure(
   reason: unknown,
   name: string,
   member?: BotGroupMemberView,
+  diagnostic?: BotGroupLocalFailureDiagnostic,
 ) {
+  if (code === 'RUNTIME_ERROR' && member?.isOwned && !member.assistant && member.actorKind === 'bot'
+    && diagnostic?.stage === 'dispatch' && !diagnostic.sessionId) {
+    if (diagnostic.errorCode === 'BOT_EFFORT_UNSUPPORTED') return t('bots.groupChat.notice.effortRecovery.buddy', { name });
+    if (diagnostic.errorCode === 'GROUP_BOT_EFFORT_UNSUPPORTED') return t('bots.groupChat.notice.effortRecovery.group', { name });
+  }
   const publicReason = readBotGroupRuntimeFailureReason(code, reason);
   if (publicReason) return t(`bots.groupChat.notice.runtimeFailureReason.${publicReason}`, { name });
   const message = t(`bots.groupChat.notice.runtimeFailure.${code}`, { name });
@@ -57,7 +63,7 @@ export function BotGroupRuntimeFailureNotice({
   if (!isBotGroupRuntimeFailureCode(code)) return null;
   const detailText = diagnostic ? formatLocalDiagnosticText(diagnostic) : undefined;
   const { message, description } = splitBotGroupNoticeLines(
-    describeFailure(t, code, reason, name, member),
+    describeFailure(t, code, reason, name, member, diagnostic),
   );
 
   return (
@@ -126,7 +132,7 @@ export function BotGroupInlineFailureNote({
 
   const describe = (entry: BotGroupExecutionFailureView) => {
     const member = members.find(candidate => candidate.botId === entry.botId);
-    const full = describeFailure(t, entry.code, entry.reason, entry.botName, member);
+    const full = describeFailure(t, entry.code, entry.reason, entry.botName, member, entry.localDiagnostic);
     return { full, firstLine: full.split('\n')[0] ?? full };
   };
 

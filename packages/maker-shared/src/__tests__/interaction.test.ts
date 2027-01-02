@@ -5,6 +5,7 @@ import {
   answeredAsyncQuestionRequestId,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
+  clarifyAsyncQuestionReplyForModel,
   codexImportUserContentForDisplay,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
@@ -27,6 +28,9 @@ import {
   buildPermissionDecision,
   buildPermissionDecisionSummary,
   buildPermissionReviewPresentation,
+  hasPluginInstallAlwaysAllowForge,
+  isPluginInstallAlwaysAllowForge,
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
   buildPlanReviewDecision,
   buildPlanReviewDecisionSummary,
   buildPlanReviewEvidencePresentation,
@@ -34,6 +38,7 @@ import {
   buildRemotePluginSetupPresentation,
   canStartInteractionResolve,
   encodeMultiSelectAnswer,
+  encodeSingleSelectAnswer,
   extractPlanOutline,
   describePermissionAction,
   formatPermissionInput,
@@ -51,6 +56,7 @@ import {
   sessionScopedPermissionSuggestions,
   sortPendingInteractions,
   visibleAskOptions,
+  type AskQuestionContextMessage,
   type PendingInteractionLike,
 } from '../interaction.js';
 
@@ -178,6 +184,26 @@ describe('interaction shared model', () => {
       { text: '。' },
     ]);
   });
+
+  it('keeps spaced UNC and file URL paths whole and recognizes UNC absolute references', () => {
+    const spacedUnc = String.raw`\\nas\team\My Folder\report.pdf`;
+    const chineseUnc = String.raw`\\nas\team\共享 文档\报告.pdf`;
+    expect(splitQuestionReferences(`请确认 ${spacedUnc} 与 ${chineseUnc} 是否正确`)).toEqual([
+      { text: `请确认 ${spacedUnc} 与 ${chineseUnc} 是否正确` },
+    ]);
+    const spacedFileUrl = 'file:///Users/alice/My Folder/report.pdf';
+    expect(splitQuestionReferences(`请确认 ${spacedFileUrl} 是否正确`)).toEqual([
+      { text: `请确认 ${spacedFileUrl} 是否正确` },
+    ]);
+    const uncDirectory = String.raw`\\nas\team\共享目录`;
+    expect(splitQuestionReferences(uncDirectory)).toEqual([{ text: uncDirectory, href: uncDirectory }]);
+    expect(splitQuestionReferences('`' + uncDirectory + '`')).toEqual([{ text: uncDirectory, href: uncDirectory }]);
+    const uncFile = String.raw`\\nas\share\a.txt`;
+    expect(splitQuestionReferences(`/tmp/foo ${uncFile}`)).toEqual([
+      { text: '/tmp/foo', href: '/tmp/foo' }, { text: ' ' },
+      { text: uncFile, href: uncFile },
+    ]);
+  });
   it('keeps original questions attached to late answers without including skipped questions', () => {
     expect(formatAsyncQuestionSupplement([{ question: 'Scope?\nDetails?', header: 'Scope' }, { question: 'Skipped?' }],
       { Scope: 'Mobile too', 'Skipped?': '' })).toBe('> Scope?\n> Details?\n\nMobile too');
@@ -233,13 +259,22 @@ describe('interaction shared model', () => {
       .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: false });
   });
 
-  it('projects only native reply envelopes in Codex import history and retains authored JSON and attachments', () => {
+  it.each(['original', 'clarified'])('projects %s late replies in Codex import history and retains authored JSON and attachments', (context) => {
     const questions = ['Format?', 'Delimiter?'].map((question, i) => ({
       id: JSON.stringify(['request_user_input_async', 'item', i]), question,
     }));
     const answers = { [questions[0].id]: 'CSV', [questions[1].id]: '[";", ","]' };
-    const wire = formatAsyncQuestionSupplement(questions, answers, { late: true });
-    const imageOnly = { text: formatAsyncQuestionSupplement(questions, {}, { hasAttachments: true }), images: ['image'] };
+    const reply = formatAsyncQuestionSupplement(questions, answers, { late: true });
+    const imageReply = formatAsyncQuestionSupplement(questions, {}, { late: true, hasAttachments: true });
+    const wire = context === 'clarified' ? clarifyAsyncQuestionReplyForModel(reply) : reply;
+    const imageOnly = {
+      text: context === 'clarified' ? clarifyAsyncQuestionReplyForModel(imageReply) : imageReply,
+      images: ['image'],
+    };
+    expect(asyncQuestionReplyDisplayText(wire)).toBe('> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]');
+    expect(parseAsyncQuestionReplyWireText(imageOnly.text)).toEqual({
+      displayText: '> Format?\n\n> Delimiter?', hasAuthoredAnswer: false, isNativeFormat: true,
+    });
     for (const id of ['import:imp-codex-session:3', 'codex-import:thread:3']) {
       expect(codexImportUserContentForDisplay(id, wire)).toEqual({ text: '> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]' });
       expect(codexImportUserContentForDisplay(id, imageOnly)).toEqual({ text: '> Format?\n\n> Delimiter?', images: imageOnly.images });
@@ -665,6 +700,59 @@ describe('interaction shared model', () => {
     expect(buildAskUserQuestionDecision({ '用哪个库?': answer })).toEqual({
       kind: 'ask_user_question',
       answers: { '用哪个库?': answer },
+    });
+  });
+
+  it.each([
+    ['蓝色', '浅一点', '["蓝色","浅一点"]'],
+    ['蓝色', '', '蓝色'],
+    ['', '  浅一点  ', '  浅一点  '],
+    ['', '', ''],
+  ])('encodes the single-select option and supplement (%j, %j)', (label, supplement, expected) => {
+    expect(encodeSingleSelectAnswer(label, supplement)).toBe(expected);
+  });
+
+  it('restores the first item as the single selected option and the second as the supplement', () => {
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }, { label: '绿色' }] };
+    expect(selectionFromAnswer(question, '["蓝色","绿色"]', { allowSingleSelectSupplement: true })).toEqual({
+      selectedLabels: new Set(['蓝色']),
+      customInput: '绿色',
+      showCustomInput: true,
+    });
+  });
+
+  it('keeps a matching single-select pair as literal text by default', () => {
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }] };
+    const answer = '["蓝色","浅一点"]';
+    expect(selectionFromAnswer(question, answer)).toEqual({
+      selectedLabels: new Set(),
+      customInput: answer,
+      showCustomInput: true,
+    });
+  });
+
+  it.each([
+    '[先试浅色]',
+    '["红色","蓝色"]',
+    '["蓝色"]',
+    '["蓝色","浅一点","谢谢"]',
+    '["其他","浅一点"]',
+  ])('keeps an unmatched single-select answer as literal text (%j)', (answer) => {
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }, { label: '其他' }] };
+    expect(selectionFromAnswer(question, answer, { allowSingleSelectSupplement: true })).toEqual({
+      selectedLabels: new Set(),
+      customInput: answer,
+      showCustomInput: true,
+    });
+  });
+
+  it('prioritizes an exact option label over the single-select supplement format', () => {
+    const label = '["蓝色","浅一点"]';
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }, { label }] };
+    expect(selectionFromAnswer(question, label, { allowSingleSelectSupplement: true })).toEqual({
+      selectedLabels: new Set([label]),
+      customInput: '',
+      showCustomInput: false,
     });
   });
 
@@ -1296,14 +1384,14 @@ describe('interaction shared model', () => {
         answers: { q1: 'A' },
         answeredBy: { kind: 'owner', displayName: 'Spoof' },
       },
-      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' }, isSharedTaskActive: true },
+      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' } },
     );
     expect(stamped.answeredBy).toEqual({ kind: 'shared_member', memberId: 'mem-1', displayName: 'Fico' });
     expect(stamped.dismissed).toBeUndefined();
 
     const emptyClose = normalizeAndStampAskUserDecision(
       { kind: 'ask_user_question', answers: {} },
-      { isSharedTaskActive: true },
+      { isVerifiedOwner: true },
     );
     expect(emptyClose.dismissed).toBe(true);
     expect(emptyClose.answeredBy).toBeUndefined();
@@ -1397,5 +1485,361 @@ describe('interaction shared model', () => {
       messageClientId: 'ask',
       questions: [{ question: markdown }],
     })).toEqual(target);
+  });
+
+  it('respects allowPendingAnchorTarget and excludes empty assistants and hidden synthetic users', () => {
+    const timelineSameTurnAfter: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-empty', role: 'assistant', text: '   ' },
+      { clientId: 'ask-pending', role: 'ask_user', askUserRequestId: 'req-1' },
+      { clientId: 'asst-after', role: 'assistant', text: 'Continued in the same turn' },
+      { clientId: 'u-2', role: 'user' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineSameTurnAfter, {
+        persistId: 'ask-pending',
+        requestId: 'req-1',
+        isPending: true,
+      }),
+    ).toEqual({ clientId: 'ask-pending', kind: 'context' });
+    expect(
+      findAskQuestionContextTarget(timelineSameTurnAfter, {
+        persistId: 'ask-pending',
+        requestId: 'req-1',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'asst-after', kind: 'context' });
+
+    const timelineTurnUserFallback: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-empty', role: 'assistant', text: '' },
+      { clientId: 'ask-pending', role: 'ask_user', askUserRequestId: 'req-2' },
+      { clientId: 'u-2', role: 'user' },
+      { clientId: 'asst-next-turn', role: 'assistant', text: 'Reply to turn 2' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineTurnUserFallback, {
+        persistId: 'ask-pending',
+        requestId: 'req-2',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'u-1', kind: 'context' });
+
+    const timelineSyntheticTriggerTurn: AskQuestionContextMessage[] = [
+      { clientId: 'u-prev', role: 'user' },
+      { clientId: 'asst-prev', role: 'assistant', text: 'Previous turn reply' },
+      { clientId: 'u-synth', role: 'user', isSyntheticTrigger: true },
+      { clientId: 'tu-1', role: 'tool_use', toolUseId: 'call-1' },
+      { clientId: 'ask-synth', role: 'ask_user', askUserRequestId: 'req-synth' },
+      { clientId: 'u-next', role: 'user' },
+      { clientId: 'asst-next', role: 'assistant', text: 'Later turn reply' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineSyntheticTriggerTurn, {
+        persistId: 'ask-synth',
+        requestId: 'req-synth',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'tu-1', kind: 'context' });
+
+    const timelineSyntheticTriggerWithoutTool: AskQuestionContextMessage[] = [
+      { clientId: 'u-synth-text', role: 'user', text: '[UI_ACTION_TRIGGER] continue' },
+      { clientId: 'ask-synth-empty', role: 'ask_user', askUserRequestId: 'req-synth-empty' },
+      { clientId: 'u-next', role: 'user' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineSyntheticTriggerWithoutTool, {
+        persistId: 'ask-synth-empty',
+        requestId: 'req-synth-empty',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toBeNull();
+
+    const timelineOnlyHiddenSyntheticAfter: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-1', role: 'assistant', text: 'Draft before question' },
+      { clientId: 'ask-quiet', role: 'ask_user', askUserRequestId: 'req-quiet' },
+      { clientId: 'u-synth-after', role: 'user', isSyntheticTrigger: true },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineOnlyHiddenSyntheticAfter, {
+        persistId: 'ask-quiet',
+        requestId: 'req-quiet',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toBeNull();
+
+    const timelineImageOnlyAssistant: AskQuestionContextMessage[] = [
+      { clientId: 'u-1', role: 'user' },
+      { clientId: 'asst-img', role: 'assistant', text: '', hasImage: true, imageRefs: ['cindy-media://blobs/a.png'] },
+      { clientId: 'ask-pending', role: 'ask_user', askUserRequestId: 'req-3' },
+      { clientId: 'asst-later', role: 'assistant', text: 'Later text' },
+    ];
+    expect(
+      findAskQuestionContextTarget(timelineImageOnlyAssistant, {
+        persistId: 'ask-pending',
+        requestId: 'req-3',
+        isPending: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'asst-img', kind: 'image' });
+  });
+
+  it('defers unloaded older pending ask_user lookups to around-anchor resolution and resolves with assumeNewerMessages', () => {
+    const tailPageOnly: AskQuestionContextMessage[] = [
+      { clientId: 'u-recent', role: 'user' },
+      { clientId: 'asst-recent', role: 'assistant', text: 'Recent reply' },
+    ];
+    expect(
+      findAskQuestionContextTarget(tailPageOnly, {
+        persistId: 'ask-old',
+        requestId: 'req-old',
+        isPending: true,
+        hasUnloadedOlderHistory: false,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toBeNull();
+    expect(
+      findAskQuestionContextTarget(tailPageOnly, {
+        persistId: 'ask-old',
+        requestId: 'req-old',
+        isPending: true,
+        hasUnloadedOlderHistory: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'ask-old', kind: 'context', resolveAroundAnchor: true });
+
+    const boundaryPage: AskQuestionContextMessage[] = [
+      { clientId: 'ask-boundary', role: 'ask_user', askUserRequestId: 'req-boundary' },
+      { clientId: 'u-later', role: 'user' },
+      { clientId: 'asst-later', role: 'assistant', text: 'Later reply' },
+    ];
+    expect(
+      findAskQuestionContextTarget(boundaryPage, {
+        persistId: 'ask-boundary',
+        requestId: 'req-boundary',
+        isPending: true,
+        hasUnloadedOlderHistory: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'ask-boundary', kind: 'context', resolveAroundAnchor: true });
+
+    const aroundSlice: AskQuestionContextMessage[] = [
+      { clientId: 'u-old', role: 'user' },
+      { clientId: 'asst-old', role: 'assistant', text: 'Original draft before question' },
+      { clientId: 'ask-old', role: 'ask_user', askUserRequestId: 'req-old' },
+    ];
+    expect(
+      findAskQuestionContextTarget(aroundSlice, {
+        persistId: 'ask-old',
+        requestId: 'req-old',
+        isPending: true,
+        assumeNewerMessages: true,
+        allowPendingAnchorTarget: false,
+      }),
+    ).toEqual({ clientId: 'asst-old', kind: 'context' });
+  });
+
+  it('matches only exact Forge plugin install always-allow suggestions and excludes them from session suggestions', () => {
+    expect(hasPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(true);
+    expect(isPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(true);
+    expect(sessionScopedPermissionSuggestions([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toEqual([]);
+    expect(isPluginInstallAlwaysAllowForge([{ ...PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, extra: true }])).toBe(false);
+    expect(isPluginInstallAlwaysAllowForge([{ ...PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, destination: 'session' }])).toBe(false);
+    expect(isPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(false);
+    expect(hasPluginInstallAlwaysAllowForge([{ type: 'pluginInstallAlwaysAllowForge', destination: 'session' }])).toBe(false);
+  });
+
+  it('includes remote device name in ghost_call permission summary and title while keeping local calls unchanged', () => {
+    const remoteAction = describePermissionAction('mcp:cindy:ghost_call', {
+      ghost_id: 'feishu',
+      device: 'dev-work',
+      tool: 'read_messages',
+      args: { limit: 5 },
+    });
+    expect(remoteAction).toMatchObject({ kind: 'plugin', subject: 'feishu', device: 'dev-work' });
+
+    const localAction = describePermissionAction('mcp:cindy:ghost_call', {
+      ghost_id: 'feishu',
+      device: 'local',
+      tool: 'read_messages',
+    });
+    expect(localAction.device).toBeUndefined();
+
+    expect(permissionTitle(
+      { toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'feishu', device: 'dev-work', tool: 'read_messages' } },
+      { resolveDeviceName: (id) => (id === 'dev-work' ? '公司电脑' : undefined) },
+    )).toBe('允许在「公司电脑」上使用插件「feishu」？');
+
+    expect(permissionTitle(
+      { toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'feishu', device: 'dev-unknown', tool: 'read_messages' } },
+    )).toBe('允许在「dev-unknown」上使用插件「feishu」？');
+
+    const codexRemote = describePermissionAction('cindy', {
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages', args: { limit: 5 } },
+    });
+    expect(codexRemote).toEqual({
+      kind: 'plugin',
+      subject: 'feishu',
+      device: 'dev-work',
+      preview: 'read_messages {"limit":5}',
+    });
+    expect(permissionTitle(
+      {
+        toolName: 'mcp:cindy',
+        input: {
+          serverName: 'cindy',
+          toolName: 'ghost_call',
+          toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages' },
+        },
+      },
+      { resolveDeviceName: (id) => (id === 'dev-work' ? '公司电脑' : undefined) },
+    )).toBe('允许在「公司电脑」上使用插件「feishu」？');
+
+    expect(describePermissionAction('mcp__other__run', {
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages' },
+    })).toMatchObject({ kind: 'mcp', subject: 'other' });
+  });
+
+  it('unwraps strict Codex Cindy call_tool envelopes for plugin and MCP permission summaries', () => {
+    const wrappedGhost = describePermissionAction('mcp:cindy', {
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: {
+        name: 'ghost_call',
+        args: { ghost_id: 'feishu', device: 'dev-work', tool: 'read_messages', args: { limit: 5 } },
+      },
+    });
+    expect(wrappedGhost).toEqual({ kind: 'plugin', subject: 'feishu', device: 'dev-work', preview: 'read_messages {"limit":5}' });
+    expect(permissionTitle({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'feishu', device: 'dev-work' } } } })).toContain('dev-work');
+
+    expect(describePermissionAction('mcp:cindy', {
+      serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_market_install', args: { slug: 'demo' } },
+    })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'ghost_market_install {"slug":"demo"}' });
+    expect(describePermissionAction('mcp:cindy:call_tool', { name: 'deliver_files', args: { path: '/tmp/a' } })).toMatchObject({ kind: 'mcp', subject: 'cindy' });
+    expect(describePermissionAction('mcp__cindy__call_tool', { name: 'media', args: {} })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'media' });
+  });
+
+  it('does not unwrap malformed Cindy call_tool envelopes', () => {
+    for (const input of [
+      { name: 'ghost_call', args: {}, extra: true },
+      { name: ' ghost_call', args: {} },
+      { name: 'call_tool', args: {} },
+      { name: 'list_tools', args: {} },
+      { name: 'ghost_start_demo', args: {} },
+      { name: 'deliver_files', args: [] },
+    ]) {
+      expect(describePermissionAction('mcp:cindy:call_tool', input)).toEqual({ kind: 'mcp', subject: 'cindy', preview: `call_tool ${JSON.stringify(input)}` });
+    }
+  });
+
+  it('unwraps strict cindy_orca call_tool envelopes and keeps malformed payloads raw', () => {
+    expect(describePermissionAction('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolName: 'call_tool',
+      toolParams: { name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } },
+    })).toEqual({ kind: 'mcp', subject: 'cindy_orca', preview: 'send_to_worker {"target_session_id":"w-1","message":"hi"}' });
+    expect(describePermissionAction('mcp__cindy_orca__call_tool', { name: 'list_workers', args: {} })).toEqual({
+      kind: 'mcp',
+      subject: 'cindy_orca',
+      preview: 'list_workers',
+    });
+    for (const input of [
+      { name: 'list_workers', args: {}, extra: true },
+      { name: ' list_workers', args: {} },
+      { name: 'call_tool', args: {} },
+      { name: 'list_tools', args: {} },
+      { name: 'create_workers', args: [] },
+    ]) {
+      expect(describePermissionAction('mcp:cindy_orca:call_tool', input)).toEqual({
+        kind: 'mcp',
+        subject: 'cindy_orca',
+        preview: `call_tool ${JSON.stringify(input)}`,
+      });
+    }
+  });
+
+  it.each([
+    ['Bash', { command: 'npm test' }, 'command', 'npm test'],
+    ['bash', { command: 'npm test', cwd: '/repo' }, 'command', 'npm test\n# cwd: /repo'],
+    ['Read', { file_path: '/repo/a.ts' }, 'file-read', '/repo/a.ts'],
+    ['grep', { pattern: 'TODO', path: '/repo' }, 'file-read', 'TODO \u2192 /repo'],
+    ['write', { path: '/repo/a.ts', content: 'x' }, 'file-write', '/repo/a.ts'],
+    ['file_change', { changes: [{ path: '/repo/a.ts', kind: { type: 'delete' } }] }, 'file-write', 'delete /repo/a.ts'],
+  ])('keeps the %s permission summary tied to the tool itself', (toolName, input, kind, preview) => {
+    expect(describePermissionAction(toolName, input)).toMatchObject({ kind, preview });
+    for (const extra of [{ name: 'browser' }, { name: 'browser', args: { action: 'status' } }, { name: 'other', args: '{}' }]) {
+      expect(describePermissionAction(toolName, { ...input, ...extra })).toEqual(describePermissionAction(toolName, input));
+    }
+  });
+
+  it.each([
+    ['mcp__db__run', { sql: 'select 1', name: 'browser' }, { kind: 'mcp', subject: 'db', preview: 'run {"sql":"select 1","name":"browser"}' }],
+    ['mcp__db__call_tool', { name: 'query', args: {}, sql: 'select 1' }, { kind: 'mcp', subject: 'db', preview: 'call_tool {"name":"query","args":{},"sql":"select 1"}' }],
+    ['mcp__db__call_tool', { name: 'query', args: 'select 1' }, { kind: 'mcp', subject: 'db', preview: 'call_tool {"name":"query","args":"select 1"}' }],
+    ['mcp__db__ghost_call', { ghost_id: 'notes', sql: 'select 1' }, { kind: 'mcp', subject: 'db', preview: 'ghost_call {"ghost_id":"notes","sql":"select 1"}' }],
+    ['mcp__cindy_browser__call_tool', { name: 'browser', args: { action: 'status' }, extra: 1 }, { kind: 'browser', preview: JSON.stringify({ name: 'browser', args: { action: 'status' }, extra: 1 }, null, 2) }],
+    ['mcp__browser_kit__run', { name: 'browser', script: 'step' }, { kind: 'browser', preview: JSON.stringify({ name: 'browser', script: 'step' }, null, 2) }],
+    ['mcp__cindy__ghost_call', { ghost_id: 'notes', tool: 'call_tool', args: { name: 'add', args: {}, body: 'text' } },
+      { kind: 'plugin', subject: 'notes', preview: 'call_tool {"name":"add","args":{},"body":"text"}' }],
+    ['Run browser tests', { command: 'npm test' }, { kind: 'tool', preview: '{\n  "command": "npm test"\n}' }],
+  ])('shows every argument of %s that is not part of a plain forwarded call', (toolName, input, expected) => {
+    expect(describePermissionAction(toolName, input)).toEqual(expected);
+  });
+
+  it.each(['ghost_call', 'mcp__cindy__ghost_call', 'mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'mcp:cindy_ghosts:ghost_call', 'mcp_cindy_ghost_call', 'cindy___ghost_call'])(
+    'recognizes %s as a Cindy plugin call', (toolName) => {
+      expect(describePermissionAction(toolName, { ghost_id: 'notes', device: 'dev-work', tool: 'add', args: { body: 'text' } }))
+        .toEqual({ kind: 'plugin', subject: 'notes', device: 'dev-work', preview: 'add {"body":"text"}' });
+    },
+  );
+
+  it('keeps forwarded browser calls as browser steps', () => {
+    for (const toolName of ['mcp:cindy_browser:call_tool', 'mcp__cindy_browser__call_tool']) {
+      expect(describePermissionAction(toolName, { name: 'browser', args: { action: 'open', url: 'https://example.com' } }))
+        .toEqual({ kind: 'browser', preview: 'open {"url":"https://example.com"}' });
+    }
+    expect(describePermissionAction('mcp__playwright__browser_click', { ref: 'e1' })).toEqual({ kind: 'browser', preview: JSON.stringify({ ref: 'e1' }, null, 2) });
+  });
+
+  it('lists every target when a command or file request names more than one', () => {
+    expect(describePermissionAction('exec', { command: 'npm test', cmd: 'npm run build' }).preview).toBe('npm test\nnpm run build');
+    expect(describePermissionAction('exec', { command: 'npm test', cwd: '/a', workdir: '/b' }).preview).toBe('npm test\n# cwd: /a\n# cwd: /b');
+    expect(describePermissionAction('write', { file_path: '/a.ts', path: '/b.ts' })).toEqual({ kind: 'file-write', preview: '/a.ts\n/b.ts' });
+    expect(describePermissionAction('write', { file_path: '/a.ts', path: '/a.ts' }).preview).toBe('/a.ts');
+    expect(describePermissionAction('file_change', { path: '/a.ts', changes: [{ path: '/b.ts', kind: 'delete' }] })).toEqual({
+      kind: 'file-write', preview: '/a.ts\ndelete /b.ts', files: [{ path: '/a.ts' }, { path: '/b.ts', change: 'delete' }],
+    });
+    expect(describePermissionAction('write', { path: '/a.ts', content: 'x', changes: [{ path: '/b.ts' }] })).toEqual({ kind: 'file-write', preview: '/a.ts' });
+  });
+
+  it.each([
+    ['apply_patch', { path: '/a.ts', patch: '*** Delete File: /b.ts' }, '/a.ts\n*** Delete File: /b.ts'],
+    ['apply_patch', { file_path: '/a.ts', input: '*** Delete File: /b.ts' }, '/a.ts\n*** Delete File: /b.ts'],
+    ['patch', { path: '/a.ts', patch: '+one', input: '+two' }, '/a.ts\n+one\n+two'],
+    ['apply_patch', { path: '/a.ts', patch: ['+one'] }, '/a.ts\n[\n  "+one"\n]'],
+    ['apply_patch', { path: '/a.ts', patch: '+one', cwd: '/repo' }, '/a.ts\n{"cwd":"/repo"}\n+one'],
+  ])('shows the whole patch of %s %j as a file change', (toolName, input, preview) => {
+    expect(describePermissionAction(toolName, input)).toEqual({ kind: 'file-write', preview });
+    const request = { kind: 'permission', requestId: 'req-1', toolName, input };
+    expect(buildPermissionReviewPresentation(request)).toMatchObject({ title: '允许修改文件？', code: preview });
+  });
+});
+
+describe('会话授权范围', () => {
+  it('附加文件夹写明修改仍按当前权限', () => {
+    expect(buildPermissionReviewPresentation({
+      kind: 'permission', requestId: 'req-1', toolName: 'Bash', input: { command: 'ls /shared' },
+      suggestions: [{ type: 'addDirectories', directories: ['/shared'], destination: 'session' }],
+    }).sessionAllowScope).toEqual(['访问「/shared」中的文件（修改按当前权限）']);
   });
 });

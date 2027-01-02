@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import fs, { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { recordProjectRoot } from '../../../desktop/src/main/projectDirectoryStore.js';
+import { recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { deepseekAdapter } from '../../../desktop/src/main/session-import/sources/deepseek.js';
 import { geminiAdapter } from '../../../desktop/src/main/session-import/sources/gemini.js';
 import type { SourceAdapter } from '../../../desktop/src/main/session-import/types.js';
@@ -140,7 +141,7 @@ async function fixture(context: TestContext, sources: readonly SourceAdapter[] =
     });
     assert.equal((await post(list, { args: [] })).status, 403);
     assert.equal((await route.handle({ channel: list, caller: 'device', headers, body: { args: [], owner } })).status, 403);
-    for (const { channel } of entries.filter(e => e.channel.startsWith(prefix))) {
+    for (const { channel } of entries.filter(e => e.channel.startsWith(prefix) || e.channel.startsWith('desktop:remote-outbox:'))) {
       assert.equal((await post(channel, { args: [] })).status, 403);
       assert.equal((await route.handle({ channel, caller: 'device', headers, body: { args: [], owner } })).status, 403);
     }
@@ -159,13 +160,21 @@ async function fixture(context: TestContext, sources: readonly SourceAdapter[] =
     const opened = await post(lifetime, { operation: 'open', born: Date.now() });
     assert.equal(opened.status, 200);
     const ticket = (await opened.json()).result;
-    return { ticket, post, completed: completed.promise, call: (channel: string, args: unknown[], signal?: AbortSignal) =>
-      post(channel, { args, documentTicket: ticket }, signal),
+    async function pick(sessionId: string, directory: string) {
+      const scope = { instance: instanceId, document: doc, sessionId, owner };
+      const signal = new AbortController().signal;
+      await recordClientDirectorySelection(scope, signal, directory);
+      return takeClientDirectorySelections(scope, signal, [directory]);
+    }
+    return { ticket, doc, headers, pick, post, completed: completed.promise,
+      call: (channel: string, args: unknown[], signal?: AbortSignal) =>
+        post(channel, { args, documentTicket: ticket }, signal),
       retire: () => post(lifetime, { operation: 'retire', ticket }) };
   }
-  return { t, state, window, gate, entered, created, root, raw: db.db, client, release: occupancy.release,
+  return { t, state, route, window, gate, entered, created, root, raw: db.db, client, release: occupancy.release,
     grant: async (dir: string) => recordProjectRoot(await captureProjectRoot(dir), authority.assertWritable),
-    hold() { state.held = true; state.generation++; }, file: path.join(dir, 'composer-drafts.json') };
+    hold() { state.held = true; state.generation++; }, file: path.join(dir, 'composer-drafts.json'),
+    outbox: path.join(dir, 'desktop-remote-outbox.json') };
 }
 
 const edit = (text: string) => ({ op: 'setText', sessionKey: 'test-session', text, baseRevision: 0, updatedAt: Date.now() });
@@ -304,7 +313,7 @@ async function relocation(context: TestContext) {
     if (name === 'sessionImport.execute') { hooks.writes++; hooks.after?.(); }
     return receipt;
   }) as typeof f.client.tx;
-  return { ...f, a, workingDir, read, move, hooks };
+  return { ...f, a, sessionId, workingDir, read, move, hooks };
 }
 
 test('relocate requires an approved directory and delivers the committed change across hold', { timeout }, async t => {
@@ -317,6 +326,101 @@ test('relocate requires an approved directory and delivers the committed change 
   assert.equal(f.state.held, true);
   assert.equal(f.read(), normalizeWorkingDirForStorage(f.workingDir));
   assert.equal(f.hooks.writes, 1);
+});
+
+test('relocate accepts a fresh selection after a registered directory is recreated', { timeout }, async t => {
+  const f = await relocation(t);
+  await f.grant(f.workingDir);
+  await rename(f.workingDir, f.workingDir + '-old');
+  await mkdir(f.workingDir);
+  assert.notEqual((await f.move()).status, 200);
+  assert.equal(f.read(), 'old');
+  const writableSelections = await f.a.pick(f.sessionId, f.workingDir);
+  const body = { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],
+    documentTicket: f.a.ticket, writableSelections };
+  assert.deepEqual(await result(f.a.post(prefix + 'relocate', body)), { ok: true });
+  assert.equal(f.read(), normalizeWorkingDirForStorage(f.workingDir));
+  assert.notEqual((await f.a.post(prefix + 'relocate', body)).status, 200);
+  assert.equal(f.hooks.writes, 1);
+});
+
+test('relocate accepts the folder just picked in the original window and consumes the selection once', { timeout }, async t => {
+  const f = await relocation(t);
+  assert.equal(f.route.manifest().relocationSelections, true);
+  const [selection] = await f.a.pick(f.sessionId, f.workingDir);
+  assert.equal(selection?.root.path, f.workingDir);
+  const body = { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],
+    documentTicket: f.a.ticket, writableSelections: [selection] };
+  const other = await f.window();
+  assert.notEqual((await other.post(prefix + 'relocate', { ...body, documentTicket: other.ticket })).status, 200);
+  assert.equal(f.hooks.writes, 0);
+  assert.deepEqual(await result(f.a.post(prefix + 'relocate', body)), { ok: true });
+  assert.equal(f.read(), normalizeWorkingDirForStorage(f.workingDir));
+  assert.equal(f.hooks.writes, 1);
+  assert.notEqual((await f.a.post(prefix + 'relocate', body)).status, 200);
+  assert.equal(f.hooks.writes, 1);
+});
+
+test('relocate rejects a selection for another folder or another session', { timeout }, async t => {
+  const f = await relocation(t);
+  const otherDir = path.join(f.root, 'other-pick');
+  await mkdir(otherDir);
+  const [otherFolder] = await f.a.pick(f.sessionId, otherDir);
+  const [otherSession] = await f.a.pick('another-session', f.workingDir);
+  for (const selection of [otherFolder, otherSession]) {
+    const response = await f.a.post(prefix + 'relocate', { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],
+      documentTicket: f.a.ticket, writableSelections: [selection] });
+    assert.notEqual(response.status, 200);
+    assert.equal(f.read(), 'old');
+  }
+});
+
+for (const reason of ['replacement', 'release', 'account', 'hold', 'committed hold']) {
+  test('picked relocation checks the last write and delivery across ' + reason, { timeout }, async t => {
+    const f = await relocation(t);
+    const writableSelections = await f.a.pick(f.sessionId, f.workingDir);
+    let reached = false;
+    f.hooks.before = async () => {
+      if (reason === 'replacement') {
+        await rename(f.workingDir, f.workingDir + '-old');
+        await mkdir(f.workingDir);
+      }
+      if (reason === 'release') f.release();
+      if (reason === 'account') commitVolatileAppSession('cloud', 'successor', true);
+      if (reason === 'hold') f.hold();
+      reached = true;
+    };
+    if (reason === 'committed hold') f.hooks.after = f.hold;
+    const response = await f.a.post(prefix + 'relocate', { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],
+      documentTicket: f.a.ticket, writableSelections });
+    assert.ok(reached);
+    const committed = reason === 'committed hold';
+    assert.equal(response.status === 200, committed);
+    assert.equal(f.read(), committed ? normalizeWorkingDirForStorage(f.workingDir) : 'old');
+    assert.equal(f.hooks.writes, committed ? 1 : 0);
+  });
+}
+
+test('relocate rejects an expired selection', { timeout }, async t => {
+  const f = await relocation(t);
+  const [expired] = await f.a.pick(f.sessionId, f.workingDir);
+  expired.expiresAt = Date.now() - 1;
+  const body = { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],
+    documentTicket: f.a.ticket, writableSelections: [expired] };
+  assert.notEqual((await f.a.post(prefix + 'relocate', body)).status, 200);
+  assert.equal(f.read(), 'old');
+  assert.equal(f.hooks.writes, 0);
+});
+
+test('relocate rejects remote and non-native callers even with a valid selection', { timeout }, async t => {
+  const f = await relocation(t);
+  const [selection] = await f.a.pick(f.sessionId, f.workingDir);
+  const body = { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }], documentTicket: f.a.ticket,
+    writableSelections: [selection], owner: getActiveDataOwnerPushStamp() };
+  assert.equal((await f.route.handle({ channel: prefix + 'relocate', caller: 'device', headers: f.a.headers, body })).status, 403);
+  assert.equal((await f.route.handle({ channel: prefix + 'relocate', caller: 'local-api:host', trustedNativeClient: false,
+    headers: f.a.headers, body })).status, 403);
+  assert.equal(f.read(), 'old');
 });
 
 for (const reason of ['hold', 'replacement', 'symlink', 'navigation'] as const) {
@@ -404,4 +508,108 @@ test('mounted session import reads authorized source images and safely skips una
   const content = JSON.parse(String(rows[0]));
   assert.equal(content.text, 'IPC mixed message');
   assert.equal(content.images.length, 1);
+});
+
+const outboxChannel = (name: string) => 'desktop:remote-outbox:' + name;
+const DAY = 24 * 60 * 60 * 1000;
+
+function queued(sessionId: string, clientId: string, updatedAt = Date.now()) {
+  return { kind: 'message', deviceId: 'peer-device', sessionId, clientId, createdAt: updatedAt, updatedAt, localSeq: 0,
+    deliveryMode: 'queue', state: 'queued', queued: { clientId, content: 'synthetic ' + clientId, createdAt: new Date(updatedAt).toISOString() } };
+}
+
+async function outbox(context: TestContext) {
+  const f = await fixture(context);
+  const a = await f.window(), b = await f.window();
+  const stale = JSON.stringify({ version: 1, nextSeq: 2, records: [{ ...queued('old', 'stale', Date.now() - 31 * DAY), localSeq: 1 }] });
+  await writeFile(f.outbox, stale);
+  const rows = async () => JSON.parse(await readFile(f.outbox, 'utf8')).records.map((r: { clientId: string }) => r.clientId);
+  const hooks = { revision: undefined as undefined | (() => void) };
+  const rename = fs.renameSync;
+  fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to);
+    if (String(to).endsWith('.outbox-media-revision')) hooks.revision?.();
+  }) as typeof fs.renameSync;
+  f.t.after(() => { fs.renameSync = rename; });
+  return { ...f, a, b, stale, rows, hooks };
+}
+
+test('outbox writes, expiry prune and removals share the Host writer and reject foreign callers', { timeout }, async t => {
+  const f = await outbox(t);
+  const record = queued('session-1', 'client-1');
+  assert.equal((await f.b.post(outboxChannel('upsert'), { args: [record], documentTicket: f.a.ticket })).status, 403);
+  assert.equal(await readFile(f.outbox, 'utf8'), f.stale);
+  const saved = await result(f.a.call(outboxChannel('upsert'), [record]));
+  assert.equal(saved.localSeq, 2);
+  assert.deepEqual(await f.rows(), ['client-1']);
+  assert.deepEqual((await result(f.b.call(outboxChannel('list'), []))).map((r: { clientId: string }) => r.clientId), ['client-1']);
+  assert.equal(await result(f.a.call(outboxChannel('remove'), [{ sessionId: 'session-1', clientId: 'client-1', kind: 'creation' }])), false);
+  assert.equal(await result(f.a.call(outboxChannel('remove'), [{ sessionId: 'session-1', clientId: 'client-1', kind: 'message' }])), true);
+  await result(f.a.call(outboxChannel('upsert'), [queued('session-2', 'client-2')]));
+  await result(f.b.call(outboxChannel('upsert'), [queued('session-2', 'client-3')]));
+  assert.equal(await result(f.b.call(outboxChannel('remove-session'), ['session-2'])), 2);
+  assert.deepEqual(await f.rows(), []);
+  assert.notEqual((await f.a.call(outboxChannel('remove'), [{ sessionId: 'session-1', clientId: 'client-1', kind: 'draft' }])).status, 200);
+  assert.equal((await f.a.retire()).status, 200);
+  assert.notEqual((await f.a.call(outboxChannel('upsert'), [queued('session-3', 'client-4')])).status, 200);
+  assert.deepEqual(await f.rows(), []);
+});
+
+test('a held outbox list prunes nothing and the next list after release publishes the prune once', { timeout }, async t => {
+  const f = await outbox(t);
+  f.hold();
+  assert.notEqual((await f.a.call(outboxChannel('list'), [])).status, 200);
+  assert.equal(await readFile(f.outbox, 'utf8'), f.stale);
+  f.state.held = false;
+  assert.deepEqual(await result(f.a.call(outboxChannel('list'), [])), []);
+  assert.deepEqual(await f.rows(), []);
+});
+
+for (const reason of ['hold', 'account', 'generation'] as const) {
+  test('outbox upsert writes nothing when the last check observes ' + reason, { timeout }, async t => {
+    const f = await outbox(t);
+    let fired = 0;
+    f.hooks.revision = () => {
+      fired++;
+      if (reason === 'hold') f.hold();
+      if (reason === 'account') commitVolatileAppSession('cloud', 'successor', true);
+      if (reason === 'generation') commitVolatileAppSession('cloud', 'fixture', true);
+    };
+    assert.notEqual((await f.a.call(outboxChannel('upsert'), [queued('session-1', 'client-1')])).status, 200);
+    assert.equal(fired, 1);
+    assert.equal(await readFile(f.outbox, 'utf8'), f.stale);
+  });
+}
+
+for (const reason of ['hold', 'account', 'generation'] as const) {
+  test('a committed outbox upsert keeps one record when ' + reason + ' lands after commit', { timeout }, async t => {
+    const f = await outbox(t);
+    f.hooks.revision = () => queueMicrotask(() => {
+      if (reason === 'hold') f.hold();
+      if (reason === 'account') commitVolatileAppSession('cloud', 'successor', true);
+      if (reason === 'generation') commitVolatileAppSession('cloud', 'fixture', true);
+    });
+    const response = await f.a.call(outboxChannel('upsert'), [queued('session-1', 'client-1')]);
+    if (reason === 'hold') assert.equal(response.status, 200, await response.text());
+    else assert.notEqual(response.status, 200);
+    assert.deepEqual(await f.rows(), ['client-1']);
+    if (reason !== 'hold') {
+      commitVolatileAppSession('cloud', 'fixture', true);
+      assert.notEqual((await f.a.call(outboxChannel('list'), [])).status, 200);
+      assert.deepEqual(await f.rows(), ['client-1']);
+    }
+  });
+}
+
+test('original engine sessions answer through the Host contract and create nothing without a usable engine', { timeout }, async t => {
+  const { a, count } = await imported(t);
+  const providerId = 'acp-plugin:missing:main';
+  assert.deepEqual(await result(a.call(prefix + 'list-original', [{ providerId, cwd: '/work' }])), {
+    listable: false, canContinue: false, sessions: [], truncated: false, issue: 'engine-unavailable',
+  });
+  assert.deepEqual(await result(a.call(prefix + 'open-original', [{ providerId, id: 'native' }])), {
+    taskId: null, history: null, issue: 'engine-unavailable',
+  });
+  assert.equal((await a.call(prefix + 'open-original', [{ providerId }])).status, 400);
+  assert.equal(count(), 0);
 });

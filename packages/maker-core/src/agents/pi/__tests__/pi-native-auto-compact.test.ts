@@ -10,7 +10,12 @@ const knobs = vi.hoisted(() => ({
   spawnArgs: [] as string[],
   compactCalls: [] as Array<Record<string, unknown>>,
   compactHold: null as null | Promise<void>,
+  compactResult: { success: true, data: {} } as { success: boolean; data?: unknown; error?: string },
+  compactContextTokens: null as number | null,
+  compactClearsUsage: false,
+  outputLimited: undefined as boolean | undefined,
   rpcCalls: [] as Array<Record<string, unknown>>,
+  sentMessages: [] as Array<Record<string, unknown>>,
   switchSessionSuccess: true,
   bridgeAckSuccess: true,
   runtimeVersion: '1.0.0',
@@ -22,6 +27,8 @@ const knobs = vi.hoisted(() => ({
   runtimeContextWindow: 200_000,
   contextTokens: null as number | null,
   contextMessages: undefined as unknown,
+  contextTree: undefined as unknown,
+  contextStatsFailure: false,
   targetRuntimeContextWindow: 100_000,
   setModelReportsContextWindow: true,
   verifiedContextWindows: [] as number[],
@@ -69,9 +76,25 @@ vi.mock("../rpc-client.js", () => ({
     }> {
       knobs.rpcCalls.push(cmd);
       if (cmd.type === 'get_messages') return { success: true, data: { messages: knobs.contextMessages } };
+      if (cmd.type === 'get_tree') return { success: true, data: knobs.contextTree };
       if (cmd.type === 'get_commands') return { success: true, data: { commands: [
-        { name: 'cindy-native-provider-refresh', source: 'extension' },
+        { name: 'cindy-native-provider-refresh', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
+        { name: 'cindy-runtime-settings-reload', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
+        ...(knobs.outputLimited !== undefined ? [{ name: 'cindy-retry-history', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } }] : []),
       ] } };
+      if (cmd.type === 'prompt' && cmd.message === '/cindy-runtime-settings-reload') {
+        knobs.nativeSettings = JSON.parse(readFileSync(path.join(knobs.configHome, 'settings.json'), 'utf8')) as typeof knobs.nativeSettings;
+        return { success: true, data: {} };
+      }
+      if (cmd.type === 'prompt' && typeof cmd.message === 'string' && cmd.message.startsWith('/cindy-retry-history ')) {
+        const { nonce } = JSON.parse(decodeURIComponent(cmd.message.split(' ')[1]!));
+        knobs.onEvent?.({ type: 'extension_ui_request', method: 'notify',
+          message: `cindy:retry-history:${nonce}:${JSON.stringify({ leafId: null, branch: null,
+            outputLimited: knobs.outputLimited, contextUsage: {
+              tokens: knobs.contextTokens, contextWindow: knobs.runtimeContextWindow,
+            } })}` });
+        return { success: true };
+      }
       if (cmd.type === 'prompt' && typeof cmd.message === 'string' && cmd.message.startsWith('/cindy-native-provider-refresh ')) {
         const nonce = cmd.message.split(' ')[1];
         knobs.onEvent?.({ type: 'extension_ui_request', method: 'input',
@@ -88,6 +111,7 @@ vi.mock("../rpc-client.js", () => ({
         return { success: true, data: { models: Object.entries(config.providers).flatMap(
           ([provider, spec]) => (spec.models ?? []).map(model => ({ provider, id: model.id }))) } };
       }
+      if (cmd.type === 'get_session_stats' && knobs.contextStatsFailure) return { success: false, error: 'stats unavailable' };
       if (cmd.type === "get_session_stats" && knobs.contextTokens !== null) {
         return { success: true, data: { contextUsage: {
           tokens: knobs.contextTokens, contextWindow: knobs.runtimeContextWindow,
@@ -109,7 +133,9 @@ vi.mock("../rpc-client.js", () => ({
       if (cmd.type === "compact") {
         knobs.compactCalls.push(cmd);
         if (knobs.compactHold) await knobs.compactHold;
-        return { success: true, data: {} };
+        if (knobs.compactContextTokens !== null) knobs.contextTokens = knobs.compactContextTokens;
+        if (knobs.compactClearsUsage) knobs.contextTokens = null;
+        return knobs.compactResult;
       }
       if (cmd.type === "set_auto_compaction") {
         return knobs.autoCompactionSuccess
@@ -143,7 +169,9 @@ vi.mock("../rpc-client.js", () => ({
       }
       return { success: true, data: { entries: [] } };
     }
-    send(): void {}
+    send(msg: Record<string, unknown>): void {
+      knobs.sentMessages.push(msg);
+    }
     async close(): Promise<void> {
       knobs.closeCalls += 1;
       this.isClosed = true;
@@ -153,7 +181,7 @@ vi.mock("../rpc-client.js", () => ({
 
 import { buildPiSettingsJsonContent, PiAgent } from "../index.js";
 import type { AgentDeps, AgentSessionHandle } from "../../base-agent.js";
-import { AgentStartupStoppedError } from "../../base-agent.js";
+import { AgentStartupStoppedError, MODEL_REQUEST_CONTROL, TurnDispatchRejectedError } from "../../base-agent.js";
 import type { Logger } from "../../../interfaces/logger.js";
 
 const noopLogger: Logger = {
@@ -194,6 +222,19 @@ describe("Pi native settings", () => {
       compaction: { reserveTokens: 25_000 },
     });
     expect(JSON.parse(buildPiSettingsJsonContent(128_000))).toEqual({ transport: "sse", retry });
+    expect(JSON.parse(buildPiSettingsJsonContent(200_000))).toEqual({ transport: "sse", retry });
+    expect(JSON.parse(buildPiSettingsJsonContent(65_536)).compaction).toEqual({ reserveTokens: 6_554 });
+    expect(JSON.parse(buildPiSettingsJsonContent(32_768, 75)).compaction).toEqual({ reserveTokens: 8_192 });
+    expect(JSON.parse(buildPiSettingsJsonContent(8_192))).toEqual({
+      transport: "sse",
+      retry,
+      compaction: { reserveTokens: 820 },
+    });
+    expect(JSON.parse(buildPiSettingsJsonContent(16_384))).toEqual({
+      transport: "sse",
+      retry,
+      compaction: { reserveTokens: 1_639 },
+    });
   });
 });
 
@@ -205,7 +246,12 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.spawnArgs = [];
     knobs.compactCalls = [];
     knobs.compactHold = null;
+    knobs.compactResult = { success: true, data: {} };
+    knobs.compactContextTokens = null;
+    knobs.compactClearsUsage = false;
+    knobs.outputLimited = undefined;
     knobs.rpcCalls = [];
+    knobs.sentMessages = [];
     knobs.switchSessionSuccess = true;
     knobs.bridgeAckSuccess = true;
     knobs.runtimeVersion = '1.0.0';
@@ -216,6 +262,8 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.runtimeContextWindow = 200_000;
     knobs.contextTokens = null;
     knobs.contextMessages = undefined;
+    knobs.contextTree = undefined;
+    knobs.contextStatsFailure = false;
     knobs.targetRuntimeContextWindow = 100_000;
     knobs.setModelReportsContextWindow = true;
     knobs.verifiedContextWindows = [];
@@ -230,6 +278,108 @@ describe("PiAgent native auto-compaction ownership", () => {
     vi.restoreAllMocks();
     rmSync(agentHome, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it.each([
+    { historicalTokens: 180_000, expectedTokens: 180_000, errorMessage: undefined },
+    { historicalTokens: 33_375, expectedTokens: 47_011,
+      errorMessage: 'request (47011 tokens) exceeds the available context size (40960 tokens)' },
+  ])('restores $expectedTokens native usage before a failed resumed turn and recovers missing live stats', async ({ historicalTokens, expectedTokens, errorMessage }) => {
+    const resumeFile = path.join(cwd, 'resume.jsonl');
+    writeFileSync(resumeFile, '{}');
+    const failed = { entry: { id: 'failed', parentId: 'valid', type: 'message',
+      message: { role: 'assistant', stopReason: 'error', errorMessage, usage: { input: 0 } } }, children: [] };
+    knobs.contextTree = { leafId: 'failed', tree: [{ entry: { id: 'valid', parentId: null, type: 'message',
+      message: { role: 'assistant', usage: { input: historicalTokens } } }, children: [failed] }] };
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'recover-usage', workingDir: cwd, model: 'm', providerId: 'xd', resumeSessionId: resumeFile,
+    });
+    try {
+      expect(handle.getUsageSnapshot().contextTokens).toBe(expectedTokens);
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'error',
+        errorMessage: '410 Gone', content: [], usage: { input: 0, output: 0 } } });
+      knobs.onEvent?.({ type: 'agent_end', messages: [] });
+      expect(handle.getUsageSnapshot().contextTokens).toBe(expectedTokens);
+      expect((await handle.getContextUsage!()).totalTokens).toBe(expectedTokens);
+      expect(handle.getUsageSnapshot().contextTokens).toBe(expectedTokens);
+      knobs.contextStatsFailure = true;
+      expect((await handle.getContextUsage!()).totalTokens).toBe(expectedTokens);
+      knobs.contextStatsFailure = false;
+      knobs.contextTokens = 12_000;
+      expect((await handle.getContextUsage!()).totalTokens).toBe(12_000);
+      expect(handle.getUsageSnapshot().contextTokens).toBe(12_000);
+      knobs.contextTokens = 0;
+      expect((await handle.getContextUsage!()).totalTokens).toBe(0);
+    } finally { await handle.close(); }
+  });
+
+  it.each(['rejection', 'compaction'] as const)('keeps the newer %s measurement when native stats omit usage', async (measurement) => {
+    knobs.contextTree = { leafId: 'valid', tree: [{ entry: { id: 'valid', parentId: null, type: 'message',
+      message: { role: 'assistant', usage: { input: 33_375 } } }, children: [] }] };
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'newer-usage', workingDir: cwd, model: 'm', providerId: 'xd',
+    });
+    try {
+      expect((await handle.getContextUsage!()).totalTokens).toBe(33_375);
+      const measuredTokens = measurement === 'rejection' ? 47_011 : 12_000;
+      if (measurement === 'rejection') {
+        knobs.onEvent?.({ type: 'agent_start' });
+        knobs.onEvent?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'error', content: [],
+          errorMessage: 'request (47011 tokens) exceeds the available context size (40960 tokens)' } });
+        knobs.onEvent?.({ type: 'agent_settled' });
+      } else {
+        knobs.onEvent?.({ type: 'compaction_start', reason: 'manual' });
+        knobs.onEvent?.({ type: 'compaction_end', reason: 'manual', result: { estimatedTokensAfter: measuredTokens } });
+      }
+      expect(handle.getUsageSnapshot().contextTokens).toBe(measuredTokens);
+      knobs.rpcCalls = [];
+      expect((await handle.getContextUsage!()).totalTokens).toBe(measuredTokens);
+      expect(handle.getUsageSnapshot().contextTokens).toBe(measuredTokens);
+      expect(knobs.rpcCalls.some(call => call.type === 'get_tree')).toBe(false);
+      knobs.contextStatsFailure = true;
+      expect((await handle.getContextUsage!()).totalTokens).toBe(measuredTokens);
+    } finally { await handle.close(); }
+  });
+
+  it('diagnoses a send without model request control after a controlled turn', async () => {
+    const info = vi.fn();
+    const deps = buildDeps();
+    const handle = await new PiAgent({
+      ...deps,
+      logger: { ...noopLogger, info },
+    }).startSession({ sessionId: 'control-diagnostic', workingDir: cwd, model: 'm', providerId: 'xd' });
+    try {
+      knobs.rpcCalls.length = 0;
+      await handle.send(
+        { type: 'user', content: 'first prompt' },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) } as never,
+      );
+      const prompts = () => knobs.rpcCalls
+        .filter((call) => call.type === 'prompt')
+        .map((call) => String(call.message));
+      const firstPrompt = prompts().find((message) => message.includes('first prompt'));
+      expect(firstPrompt).toMatch(/^\[CINDY_MODEL_REQUEST\]:/);
+      info.mockClear();
+      knobs.rpcCalls.length = 0;
+      await handle.send({ type: 'user', content: 'continuation prompt' });
+      const continuationPrompt = prompts().find((message) => message.includes('continuation prompt'));
+      expect(continuationPrompt).toContain('continuation prompt');
+      expect(continuationPrompt).not.toContain('[CINDY_MODEL_REQUEST]');
+      expect(info).toHaveBeenCalledWith('model request plugin diagnostic', {
+        stage: 'send',
+        reason: 'request-control-not-attached',
+      });
+      const diagnostics = info.mock.calls.filter(([event]) => event === 'model request plugin diagnostic');
+      expect(diagnostics).toHaveLength(1);
+      expect(Object.keys(diagnostics[0]![1] as Record<string, unknown>)).toEqual(['stage', 'reason']);
+      expect(JSON.stringify(diagnostics)).not.toContain('control-diagnostic');
+      info.mockClear();
+      await handle.send({ type: 'user', content: 'another continuation' });
+      expect(info.mock.calls.filter(([event]) => event === 'model request plugin diagnostic')).toEqual([]);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('keeps the applied small budget until native settings are reloaded', async () => {
@@ -346,6 +496,13 @@ describe("PiAgent native auto-compaction ownership", () => {
             efforts: [],
             defaultEffort: null,
           },
+          {
+            id: "p",
+            displayName: "P",
+            contextWindow: 200_000,
+            efforts: [],
+            defaultEffort: null,
+          },
         ],
       },
       resolvePiGatewayModelApi: () => "openai-responses",
@@ -353,24 +510,177 @@ describe("PiAgent native auto-compaction ownership", () => {
     };
   }
 
-  async function start(): Promise<AgentSessionHandle> {
-    return new PiAgent(buildDeps()).startSession({
+  async function start(deps = buildDeps()): Promise<AgentSessionHandle> {
+    return new PiAgent(deps).startSession({
       sessionId: "s1",
       workingDir: cwd,
       model: "m",
     });
   }
 
-  function settleWithUsage(input: number): void {
+  function settleWithUsage(input: number, stopReason = 'stop'): void {
     knobs.onEvent?.({
       type: "message_end",
       message: {
         role: "assistant",
+        stopReason,
         usage: { input, cacheRead: 0, cacheWrite: 0, output: 8 },
       },
     });
     knobs.onEvent?.({ type: "agent_settled" });
   }
+
+  it('does not inspect retry history on a fresh ordinary send', async () => {
+    knobs.outputLimited = false;
+    const handle = await start();
+    try {
+      knobs.rpcCalls = [];
+      await handle.send({ type: 'user', content: 'Hello' });
+      expect(knobs.rpcCalls.map(call => call.type)).toEqual(['prompt']);
+    } finally { await handle.close(); }
+  });
+
+  it.each([16_384, 29_490, 29_491])('checks the default 32K output-limit retry threshold at %i tokens', async tokens => {
+    const deps = buildDeps();
+    deps.runtimeConfig = { ...deps.runtimeConfig, piAutoCompactThresholdPct: undefined };
+    deps.resolveModelContextLimit = () => 32_768;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: 'pi-local', sourceProviderId: 'local', name: 'Local', baseUrl: 'http://127.0.0.1:9',
+        api: 'openai-completions', models: [{ id: 'small', contextWindow: 16_384 }],
+      }],
+      env: {},
+    });
+    knobs.runtimeContextWindow = 32_768;
+    knobs.outputLimited = true;
+    knobs.contextTokens = tokens;
+    knobs.compactResult = { success: false, error: 'Nothing to compact' };
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'retry-32k', workingDir: cwd, model: 'small', providerId: 'local',
+    });
+    try {
+      settleWithUsage(tokens - 8, 'length');
+      const retry = handle.send({ type: 'user', content: 'Continue' });
+      const saturated = tokens === 29_491;
+      if (saturated) {
+        await expect(retry).rejects.toBeInstanceOf(TurnDispatchRejectedError);
+      } else {
+        await retry;
+      }
+      expect(knobs.compactCalls).toHaveLength(saturated ? 1 : 0);
+      expect(knobs.rpcCalls.filter(call => call.type === 'prompt' && call.message === 'Continue')).toHaveLength(saturated ? 0 : 1);
+      const compaction = readLatestPiSettings().compaction;
+      const expected = { reserveTokens: 3_277, keepRecentTokens: 14_745 };
+      expect(compaction?.reserveTokens).toBe(3_277);
+      expect(compaction?.modelOverrides?.['pi-local/small']).toEqual(expected);
+      expect(compaction?.modelOverrides?.['cindy-runtime-router/selected-task']).toEqual(expected);
+    } finally { await handle.close(); }
+  });
+
+  it.each([false, true])('compacts a saturated output-limit continuation before dispatch (restored=%s)', async (restored) => {
+    knobs.outputLimited = true;
+    knobs.contextTokens = 199_000;
+    knobs.compactContextTokens = 30_000;
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'saturated', workingDir: cwd, model: 'm', ...(restored ? { resumeSessionId: '/mock/s.jsonl' } : {}),
+    });
+    try {
+      if (!restored) settleWithUsage(199_000, 'length');
+      knobs.rpcCalls = [];
+      await handle.send({ type: 'user', content: 'Continue the incomplete task' });
+      expect(knobs.compactCalls).toHaveLength(1);
+      const compact = knobs.rpcCalls.findIndex(call => call.type === 'compact');
+      const prompt = knobs.rpcCalls.findIndex(call => call.type === 'prompt' && String(call.message).includes('Continue the incomplete task'));
+      expect(compact).toBeGreaterThan(-1);
+      expect(prompt).toBeGreaterThan(compact);
+      expect(knobs.rpcCalls.slice(compact + 1, prompt).some(call => call.type === 'get_session_stats')).toBe(true);
+      expect(knobs.rpcCalls.some(call => call.type === 'switch_session')).toBe(false);
+    } finally { await handle.close(); }
+  });
+
+  it.each([
+    ['normal output exhaustion', true, 20_000],
+    ['normal full context', false, 199_000],
+  ] as const)('preserves %s without a forced recovery compact', async (_label, limited, tokens) => {
+    knobs.outputLimited = limited;
+    knobs.contextTokens = tokens;
+    const handle = await start();
+    try {
+      settleWithUsage(tokens, limited ? 'length' : 'stop');
+      await handle.send({ type: 'user', content: 'Continue' });
+      expect(knobs.compactCalls).toEqual([]);
+      expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Continue')).toBe(true);
+    } finally { await handle.close(); }
+  });
+
+  it('uses the native post-compaction estimate until live usage is available', async () => {
+    knobs.outputLimited = true;
+    knobs.contextTokens = 199_000;
+    knobs.compactResult = { success: true, data: { tokensBefore: 199_000, estimatedTokensAfter: 30_000 } };
+    const handle = await start();
+    try {
+      settleWithUsage(199_000, 'length');
+      knobs.compactClearsUsage = true;
+      await handle.send({ type: 'user', content: 'Continue' });
+      expect(knobs.compactCalls).toHaveLength(1);
+      expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Continue')).toBe(true);
+    } finally { await handle.close(); }
+  });
+
+  it.each(['noop', 'failed', 'unchanged', 'still-full', 'unknown-before', 'unknown-after'])(
+    'does not resend saturated output-limit context when compaction is %s', async (mode) => {
+      knobs.outputLimited = true;
+      knobs.contextTokens = mode === 'unknown-before' ? null : 199_000;
+      if (mode === 'noop') knobs.compactResult = { success: false, error: 'Nothing to compact' };
+      if (mode === 'failed') knobs.compactResult = { success: false, error: 'compaction provider unavailable' };
+      if (mode === 'still-full') knobs.compactContextTokens = 195_000;
+      const handle = await start();
+      const warn = vi.spyOn(noopLogger, 'warn');
+      try {
+        settleWithUsage(199_000, 'length');
+        if (mode === 'unknown-after') {
+          knobs.compactClearsUsage = true;
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const error = await handle.send({ type: 'user', content: 'Retry' }).then(() => null, cause => cause);
+          expect(error).toMatchObject({
+            diagnostic: mode === 'noop' ? 'pi-retry-context-compaction-noop' : 'pi-retry-context-unavailable',
+          });
+          expect(error).not.toHaveProperty('cause');
+          expect(String(error)).not.toContain('compaction provider unavailable');
+        }
+        expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Retry')).toBe(false);
+        expect(knobs.rpcCalls.some(call => call.type === 'switch_session')).toBe(false);
+        expect(warn.mock.calls).toEqual(mode === 'failed' ? Array.from({ length: 2 }, () => [
+          'pi context retry recovery failed',
+          { operation: 'retry-context', stage: 'compact', diagnostic: 'pi-retry-context-unavailable' },
+        ]) : []);
+      } finally { await handle.close(); }
+    },
+  );
+
+  it.each([false, true])('does not dispatch a cancelled retry after native compaction finishes (failed=%s)', async (failed) => {
+    knobs.outputLimited = true;
+    knobs.contextTokens = 199_000;
+    knobs.compactContextTokens = 30_000;
+    let release!: () => void;
+    knobs.compactHold = new Promise<void>(resolve => { release = resolve; });
+    const handle = await start();
+    const controller = new AbortController();
+    const warn = vi.spyOn(noopLogger, 'warn');
+    if (failed) knobs.compactResult = { success: false, error: 'private compaction response' };
+    try {
+      settleWithUsage(199_000, 'length');
+      const send = handle.send({ type: 'user', content: 'Retry after compact' }, { signal: controller.signal })
+        .then(() => null, error => error);
+      await vi.waitFor(() => expect(knobs.compactCalls).toHaveLength(1));
+      controller.abort();
+      release();
+      expect(await send).toBeInstanceOf(Error);
+      expect(warn).not.toHaveBeenCalled();
+      expect(knobs.rpcCalls.some(call => call.type === 'prompt' && call.message === 'Retry after compact')).toBe(false);
+    } finally { release(); await handle.close(); }
+  });
 
   it.each(['ordinary', 'disabled', 'bot-allow', 'bot-deny', 'bot-failed', 'bot-disabled', 'bot-missing', 'bot-user-collision', 'bot-global-disabled'] as const)('loads managed skills through explicit paths: %s', async (mode) => {
     const skill = path.join(agentHome, 'managed', 'learn', 'SKILL.md');
@@ -526,6 +836,309 @@ describe("PiAgent native auto-compaction ownership", () => {
     await handle.close();
   });
 
+  it("reconciles a drifted live model after native compaction and restores the reselected model", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      expect(handle.model).toBe("p");
+      knobs.runtimeModel = "m";
+      knobs.rpcCalls = [];
+      knobs.onEvent?.({ type: "compaction_start", reason: "threshold" });
+      knobs.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        result: { tokensBefore: 200_000, estimatedTokensAfter: 20_000 },
+        aborted: false,
+      });
+      await vi.waitFor(() => expect(handle.model).toBe("m"));
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([]);
+      knobs.rpcCalls = [];
+      await handle.setModel!("p");
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([
+        { type: "set_model", provider: "cindy", modelId: "p" },
+      ]);
+      expect(handle.model).toBe("p");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("sends set_model when reselecting the current model while Pi runs a different model", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      knobs.runtimeModel = "m";
+      knobs.rpcCalls = [];
+      await handle.setModel!("p");
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([
+        { type: "set_model", provider: "cindy", modelId: "p" },
+      ]);
+      expect(handle.model).toBe("p");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("skips set_model when reselecting the current model and Pi already matches", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      knobs.rpcCalls = [];
+      await handle.setModel!("p");
+      expect(handle.model).toBe("p");
+      expect(knobs.rpcCalls.some((call) => call.type === "get_state")).toBe(true);
+      expect(knobs.rpcCalls.some((call) => call.type === "set_model")).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("reconciles a native wire model drift to its catalog model", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: "pi-native", sourceProviderId: "native-account", name: "Native",
+        baseUrl: "http://a.test", api: "openai-responses",
+        models: [
+          { id: "first-model", wireId: "first-wire", contextWindow: 200_000, api: "openai-responses" },
+          { id: "second-model", wireId: "second-wire", contextWindow: 200_000, api: "openai-responses" },
+        ],
+      }],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native";
+    knobs.runtimeModel = "first-wire";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "native-model-drift", workingDir: cwd, model: "first-model", providerId: "native-account",
+    });
+    try {
+      await handle.setModel!("second-model");
+      expect(handle.model).toBe("second-model");
+      knobs.runtimeModel = "first-wire";
+      knobs.rpcCalls = [];
+      knobs.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        result: { tokensBefore: 200_000, estimatedTokensAfter: 20_000 },
+        aborted: false,
+      });
+      await vi.waitFor(() => expect(handle.model).toBe("first-model"));
+      knobs.rpcCalls = [];
+      await handle.setModel!("second-model");
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([
+        { type: "set_model", provider: "pi-native", modelId: "second-wire" },
+      ]);
+      expect(handle.model).toBe("second-model");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("reconciles the model from an assistant message carrying the real model", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      knobs.onEvent?.({ type: "message_start", message: { role: "assistant", provider: "cindy", model: "m" } });
+      expect(handle.model).toBe("m");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("reports a route listener failure without exposing messages or skipping later listeners", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      const warn = vi.spyOn(noopLogger, "warn");
+      const next = vi.fn();
+      handle.onModelRouteReconciled!(() => {
+        const cause = Object.assign(new Error("private cause"), { code: "EIO", errno: -5 });
+        const branch = Object.assign(new Error("private branch"), { code: "invalid code" });
+        throw new AggregateError([branch], "private message", { cause });
+      });
+      handle.onModelRouteReconciled!(next);
+      knobs.onEvent?.({ type: "message_start", message: { role: "assistant", provider: "cindy", model: "m" } });
+
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ model: "m" }));
+      expect(warn.mock.calls.filter(([message]) => message === "pi: model route reconciliation listener failed"))
+        .toEqual([["pi: model route reconciliation listener failed", {
+          errorName: "AggregateError",
+          causeChain: [{ name: "Error", code: "EIO", errno: -5 }],
+          aggregateErrors: [{ name: "Error", code: "UNKNOWN" }],
+        }]]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("atomically reconciles model and providerId across providers without leaking stale BYOM providerId", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [
+        {
+          id: "pi-native-a",
+          sourceProviderId: "account-a",
+          name: "Native A",
+          baseUrl: "http://a.test",
+          api: "openai-responses",
+          models: [{ id: "model-a", wireId: "wire-a", contextWindow: 200_000, api: "openai-responses" }],
+        },
+        {
+          id: "pi-native-b",
+          sourceProviderId: "account-b",
+          name: "Native B",
+          baseUrl: "http://b.test",
+          api: "openai-responses",
+          models: [{ id: "model-b", wireId: "wire-b", contextWindow: 200_000, api: "openai-responses" }],
+        },
+      ],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native-b";
+    knobs.runtimeModel = "wire-b";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "cross-provider-reconcile",
+      workingDir: cwd,
+      model: "model-b",
+      providerId: "account-b",
+    });
+    try {
+      const updates: Array<{ model: string; providerId: string | null }> = [];
+      const dispose = handle.onModelRouteReconciled?.((route) => {
+        updates.push(route);
+      });
+      expect(dispose).toBeTypeOf("function");
+      expect(handle.getProviderId?.()).toBe("account-b");
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "pi-native-a", model: "wire-a" },
+      });
+      expect(handle.model).toBe("model-a");
+      expect(handle.getProviderId?.()).toBe("account-a");
+      expect(updates).toEqual([{ model: "model-a", providerId: "account-a" }]);
+
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider: "cindy", model: "m" },
+      });
+      expect(handle.model).toBe("m");
+      expect(handle.getProviderId?.()).toBeNull();
+      expect(updates.at(-1)).toEqual({ model: "m", providerId: null });
+
+      knobs.runtimeProvider = "pi-native-b";
+      knobs.runtimeModel = "wire-b";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      knobs.runtimeProvider = "pi-native-a";
+      knobs.runtimeModel = "wire-a";
+      await handle.setModel!("model-b", { providerId: "account-b" });
+      expect(handle.model).toBe("model-b");
+      expect(handle.getProviderId?.()).toBe("account-b");
+      expect(updates.at(-1)).toEqual({ model: "model-b", providerId: "account-b" });
+      dispose?.();
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("refreshes model limits on message-only reconciliation instead of reusing the prior 32k context window", async () => {
+    const collectTurnError = async (
+      handle: AgentSessionHandle,
+      provider: string,
+      driftedModel: string,
+    ): Promise<unknown> => {
+      const eventsPromise = (async () => {
+        const collected: Array<{ type: string; data?: unknown }> = [];
+        for await (const event of handle.events()) {
+          collected.push(event);
+          if (event.type === "done") return collected;
+        }
+        return collected;
+      })();
+      knobs.onEvent?.({ type: "agent_start" });
+      knobs.onEvent?.({
+        type: "message_start",
+        message: { role: "assistant", provider, model: driftedModel, api: "openai-completions" },
+      });
+      knobs.onEvent?.({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          provider,
+          model: driftedModel,
+          api: "openai-completions",
+          stopReason: "length",
+          content: [{ type: "text", text: "partial drifted reply" }],
+          usage: { input: 32_256, output: 1_024, reasoning: 0 },
+        },
+      });
+      knobs.onEvent?.({ type: "agent_settled" });
+      const events = await eventsPromise;
+      return events.find((event) => event.type === "error")?.data;
+    };
+
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: "pi-drift",
+        sourceProviderId: "drift-account",
+        name: "Drift",
+        baseUrl: "http://a.test",
+        api: "openai-completions",
+        inheritModels: true,
+        models: [
+          { id: "small-32k", contextWindow: 32_768, maxTokens: 8_192, api: "openai-completions" },
+          { id: "large-128k-1k", contextWindow: 128_000, maxTokens: 1_024, api: "openai-completions" },
+        ],
+      }],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-drift";
+    knobs.runtimeModel = "small-32k";
+    knobs.runtimeContextWindow = 32_768;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "message-only-reconcile-limits-known",
+      workingDir: cwd,
+      model: "small-32k",
+      providerId: "drift-account",
+    });
+    try {
+      const knownError = await collectTurnError(handle, "pi-drift", "large-128k-1k");
+      expect(handle.model).toBe("large-128k-1k");
+      expect(knownError).toMatchObject({
+        reason: "output-limit",
+        isTerminal: true,
+        outputLimit: { outputTokens: 1_024, reasoningTokens: 0 },
+      });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(128_000);
+    } finally {
+      await handle.close();
+    }
+
+    knobs.runtimeProvider = "pi-drift";
+    knobs.runtimeModel = "small-32k";
+    knobs.runtimeContextWindow = 32_768;
+    const unknownHandle = await new PiAgent(deps).startSession({
+      sessionId: "message-only-reconcile-limits-unknown",
+      workingDir: cwd,
+      model: "small-32k",
+      providerId: "drift-account",
+    });
+    try {
+      const unknownError = await collectTurnError(unknownHandle, "pi-drift", "inherited-unlisted-model");
+      expect(unknownHandle.model).toBe("inherited-unlisted-model");
+      expect(unknownError).toMatchObject({
+        reason: "output-limit",
+        isTerminal: true,
+        outputLimit: { outputTokens: 1_024, reasoningTokens: 0 },
+      });
+    } finally {
+      await unknownHandle.close();
+    }
+  });
+
   it.each(["threshold", "overflow"])(
     "latches a deterministic native %s compaction failure for local rollover",
     async (reason) => {
@@ -583,7 +1196,7 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("keeps manual compact serialized before model controls", async () => {
     const handle = await start();
     const { release, compactDone } = await startHeldManualCompact(handle);
-    const setModelDone = handle.setModel!("n");
+    const setModelDone = handle.setModel!("p");
     await Promise.resolve();
     expect(knobs.rpcCalls.some((call) => call.type === "set_model")).toBe(
       false,
@@ -672,27 +1285,39 @@ describe("PiAgent native auto-compaction ownership", () => {
     await handle.close();
   });
 
-  it("rewrites native reserve tokens when the model window changes", async () => {
+  it("keeps a cross-window router switch hot and reloads live compaction settings before the routed turn", async () => {
     const handle = await start();
-    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
-    await handle.setModel!("n");
-    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(25_000);
-    const switchIndex = knobs.rpcCalls.findIndex((call) => call.type === "switch_session");
-    const setModelIndexes = knobs.rpcCalls
-      .map((call, index) => (call.type === "set_model" ? index : -1))
-      .filter((index) => index >= 0);
-    const verifyIndex = knobs.rpcCalls.findLastIndex((call) => call.type === "get_state");
-    expect(setModelIndexes).toHaveLength(1);
-    expect(switchIndex).toBe(-1);
-    expect(verifyIndex).toBeGreaterThan(setModelIndexes[0]!);
-    expect(knobs.rpcCalls.some((call) => call.type === "set_compaction_reserve_tokens")).toBe(false);
-    expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
-      'cindy/m': { reserveTokens: 50_000 }, 'cindy/n': { reserveTokens: 25_000 },
-    });
-    expect(knobs.runtimeProvider).toBe("cindy");
-    expect(knobs.runtimeModel).toBe("n");
-    expect(handle.getUsageSnapshot().contextWindow).toBe(100_000);
-    await handle.close();
+    try {
+      expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(50_000);
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        'cindy/m': { reserveTokens: 50_000 }, 'cindy/n': { reserveTokens: 25_000 },
+        'cindy-runtime-router/selected-task': { reserveTokens: 50_000 },
+      });
+      expect(await handle.previewModelSwitch!("n")).toMatchObject({ action: "hot" });
+      expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(false);
+      expect(await handle.requiresModelSwitchRebuild?.("p")).toBe(false);
+      await handle.setModel!("n");
+      expect(handle.getUsageSnapshot().contextWindow).toBe(100_000);
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(25_000);
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        'cindy-runtime-router/selected-task': { reserveTokens: 50_000 },
+      });
+      knobs.rpcCalls = [];
+      await handle.send(
+        { type: "user", content: "Hello" },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) } as never,
+      );
+      const commands = knobs.rpcCalls.filter((call) => call.type === "prompt").map((call) => call.message);
+      expect(commands.indexOf("/cindy-runtime-settings-reload"))
+        .toBeLessThan(commands.findIndex((message) => String(message).includes("Hello")));
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        'cindy-runtime-router/selected-task': { reserveTokens: 25_000 },
+      });
+      expect(knobs.rpcCalls.some((call) => call.type === "switch_session")).toBe(false);
+    } finally {
+      await handle.close();
+    }
   });
 
   it("never depends on the non-official reserve RPC when a task budget changes", async () => {
@@ -702,6 +1327,44 @@ describe("PiAgent native auto-compaction ownership", () => {
     expect(knobs.rpcCalls.some((call) => call.type === "set_compaction_reserve_tokens")).toBe(false);
     expect(knobs.rpcCalls.some((call) => call.type === "refresh_models")).toBe(false);
     await handle.close();
+  });
+
+  it("treats null and xd gateway provider aliases as the same verified route in previewModelSwitch", async () => {
+    const defaultGateway = await new PiAgent(buildDeps()).startSession({
+      sessionId: "gw-null",
+      workingDir: cwd,
+      model: "m",
+    });
+    try {
+      expect(await defaultGateway.previewModelSwitch!("m", { providerId: "xd" })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 200_000,
+        windowVerified: true,
+      });
+      expect(await defaultGateway.previewModelSwitch!("n", { providerId: "xd" })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 100_000,
+        windowVerified: false,
+      });
+    } finally {
+      await defaultGateway.close();
+    }
+
+    const explicitGateway = await new PiAgent(buildDeps()).startSession({
+      sessionId: "gw-xd",
+      workingDir: cwd,
+      model: "m",
+      providerId: "xd",
+    });
+    try {
+      expect(await explicitGateway.previewModelSwitch!("m", { providerId: null })).toMatchObject({
+        action: "hot",
+        targetContextWindow: 200_000,
+        windowVerified: true,
+      });
+    } finally {
+      await explicitGateway.close();
+    }
   });
 
   const budgetReserve = (window: number, budget: number): number =>
@@ -733,12 +1396,29 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
+  it("bounds keepRecentTokens to half the compaction threshold when threshold is between 20k and 40k", async () => {
+    const deps = buildDeps();
+    deps.resolveModelContextLimit = (_provider, model) => model === 'm' ? 30_000 : null;
+    deps.resolveModelCompactionPct = (_provider, model) => model === 'm' ? 90 : null;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'local-30k-budget', workingDir: cwd, model: 'm',
+    });
+    try {
+      const overrides = readLatestPiSettings().compaction?.modelOverrides;
+      expect(overrides?.['cindy/m']).toEqual({ reserveTokens: 173_000, keepRecentTokens: 13_500 });
+      expect(overrides?.['cindy/n']).toEqual({ reserveTokens: 25_000 });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it("writes the task budget into every selectable model's reserve at startup", async () => {
     const handle = await startWithBudget(50_000);
     try {
       expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
         "cindy/m": { reserveTokens: budgetReserve(200_000, 50_000) },
         "cindy/n": { reserveTokens: budgetReserve(100_000, 50_000) },
+        "cindy-runtime-router/selected-task": { reserveTokens: budgetReserve(200_000, 50_000) },
       });
       expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(200_000, 50_000));
     } finally {
@@ -746,17 +1426,70 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
-  it("keeps the task budget hot-switching across models instead of demanding a rebuild", async () => {
+  it("keeps a task-budgeted cross-window switch hot and reloads its routed reserve", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      const preview = await handle.previewModelSwitch?.("n");
-      expect(["hot", "refresh"]).toContain(preview?.action);
+      expect(await handle.previewModelSwitch?.("n")).toMatchObject({ action: "hot" });
+      expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(false);
       await handle.setModel!("n");
       expect(handle.getUsageSnapshot().contextWindow).toBe(50_000);
-      expect(await handle.getContextUsage!()).toMatchObject({ maxTokens: 50_000 });
       expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(100_000, 50_000));
-      expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(false);
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens)
+        .toBe(budgetReserve(100_000, 50_000));
+      knobs.rpcCalls = [];
+      await handle.send(
+        { type: "user", content: "Hello" },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) } as never,
+      );
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        "cindy-runtime-router/selected-task": { reserveTokens: budgetReserve(100_000, 50_000) },
+      });
       expect(knobs.rpcCalls.some((call) => call.type === "switch_session")).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("persists the verified router reserve before reloading runtime settings", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: "pi-native", sourceProviderId: "native-account", name: "Inherited",
+        baseUrl: "http://a.test", inheritModels: true, api: "openai-completions",
+        models: [{ id: "inherited-model", wireId: "inherited-wire" }],
+      }],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native";
+    knobs.runtimeModel = "inherited-wire";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "inherited-router-reserve",
+      workingDir: cwd,
+      model: "inherited-model",
+      providerId: "native-account",
+    });
+    try {
+      expect(readLatestPiSettings().compaction?.modelOverrides).not.toHaveProperty("pi-native/inherited-wire");
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens)
+        .toBe(32_000);
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        "cindy-runtime-router/selected-task": { reserveTokens: 32_000 },
+      });
+      knobs.rpcCalls = [];
+      await handle.send(
+        { type: "user", content: "Hello" },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) } as never,
+      );
+      expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens)
+        .toBe(50_000);
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        "cindy-runtime-router/selected-task": { reserveTokens: 50_000 },
+      });
+      const commands = knobs.rpcCalls.filter((call) => call.type === "prompt").map((call) => call.message);
+      expect(commands.indexOf("/cindy-runtime-settings-reload"))
+        .toBeLessThan(commands.findIndex((message) => String(message).includes("Hello")));
     } finally {
       await handle.close();
     }
@@ -765,10 +1498,10 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("keeps a second same-budget switch hot after the post-switch settings write", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      await handle.setModel!("n");
+      await handle.setModel!("p");
       expect(readLatestPiSettings().compaction?.modelOverrides).toMatchObject({
         "cindy/m": { reserveTokens: budgetReserve(200_000, 50_000) },
-        "cindy/n": { reserveTokens: budgetReserve(100_000, 50_000) },
+        "cindy/p": { reserveTokens: budgetReserve(200_000, 50_000) },
       });
       const second = await handle.previewModelSwitch?.("m");
       expect(["hot", "refresh"]).toContain(second?.action);
@@ -801,12 +1534,13 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("previews a rebuild when the task budget changes mid-session", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      expect(await handle.previewModelSwitch?.("n")).toMatchObject({ action: expect.any(String) });
-      expect(["hot", "refresh"]).toContain((await handle.previewModelSwitch?.("n"))?.action);
+      expect(await handle.previewModelSwitch?.("p")).toMatchObject({ action: expect.any(String) });
+      expect(["hot", "refresh"]).toContain((await handle.previewModelSwitch?.("p"))?.action);
       await expect(
-        handle.setModel!("n", { contextWindowBudget: 10_000 }),
+        handle.setModel!("p", { contextWindowBudget: 10_000 }),
       ).rejects.toThrow(/native compaction settings/);
       expect(knobs.rpcCalls.some((call) => call.type === "set_model")).toBe(false);
+      expect(["hot", "refresh"]).toContain((await handle.previewModelSwitch?.("p"))?.action);
     } finally {
       await handle.close();
     }
@@ -826,10 +1560,10 @@ describe("PiAgent native auto-compaction ownership", () => {
     });
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(20_000);
 
-    knobs.targetRuntimeContextWindow = 1_000_000;
+    knobs.verifiedContextWindows = [1_000_000];
     knobs.setModelReportsContextWindow = false;
     knobs.rpcCalls = [];
-    await expect(handle.setModel!("n")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
+    await expect(handle.setModel!("p")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(20_000);
     expect(knobs.rpcCalls.filter((call) => call.type === "switch_session")).toHaveLength(0);
     expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toHaveLength(1);
@@ -870,11 +1604,10 @@ describe("PiAgent native auto-compaction ownership", () => {
 
   it("does not fake a live native reserve change after a window mismatch", async () => {
     const handle = await start();
-    knobs.targetRuntimeContextWindow = 1_000_000;
     knobs.setModelReportsContextWindow = false;
     knobs.verifiedContextWindows = [1_000_000];
 
-    await expect(handle.setModel!("n")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
+    await expect(handle.setModel!("p")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     expect(knobs.closeCalls).toBe(1);
     await handle.close();
@@ -883,7 +1616,7 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("terminates the session when native Pi does not confirm the target model", async () => {
     const handle = await start();
     knobs.stateModelOverride = "m";
-    await expect(handle.setModel!("n")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
+    await expect(handle.setModel!("p")).rejects.toThrow(/PI_CATALOG_RELOAD_UNCONFIRMED/);
     await handle.close();
   });
 
@@ -930,13 +1663,13 @@ describe("PiAgent native auto-compaction ownership", () => {
       settingsPath,
       JSON.stringify({ ...current, shellPath: "C:/cygwin64/bin/bash.exe" }, null, 2),
     );
-    await handle.setModel!("n");
+    await handle.setModel!("p");
     const rewritten = JSON.parse(readFileSync(settingsPath, "utf8")) as {
       shellPath?: string;
       compaction?: { reserveTokens?: number };
     };
     expect(rewritten.shellPath).toBe("C:/cygwin64/bin/bash.exe");
-    expect(rewritten.compaction?.reserveTokens).toBe(25_000);
+    expect(rewritten.compaction?.reserveTokens).toBe(50_000);
     await handle.close();
   });
 
@@ -970,10 +1703,9 @@ describe("PiAgent native auto-compaction ownership", () => {
         renameSync(a, `${a}-moved`);
         symlinkSync(b, a, process.platform === "win32" ? "junction" : "dir");
       }
-      knobs.targetRuntimeContextWindow = 100_000;
       knobs.setModelReportsContextWindow = false;
       knobs.rpcCalls = [];
-      await handle.setModel!("n");
+      await handle.setModel!("p");
       const rewritten = readLatestPiSettings();
       expect(knobs.rpcCalls.filter((call) => call.type === "switch_session")).toHaveLength(0);
       expect(rewritten.packages?.[0]?.source).toBe(cwd);
@@ -1032,9 +1764,287 @@ describe("PiAgent native auto-compaction ownership", () => {
     });
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     runtimeConfig.piAutoCompactThresholdPct = 50;
-    await handle.setModel!("n");
-    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(25_000);
+    await handle.setModel!("p");
+    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
     await handle.close();
+  });
+
+  it.each([
+    { aborted: false, result: null, errorMessage: 'compaction failed', expectedSuccess: false },
+    { aborted: true, result: null, errorMessage: undefined, expectedSuccess: false },
+    { aborted: false, result: { tokensBefore: 200_000, estimatedTokensAfter: 20_000 }, errorMessage: undefined, expectedSuccess: true },
+  ])('publishes compaction_end success=$expectedSuccess to nativeRecoveryObserver (aborted=$aborted)', async ({ aborted, result, errorMessage, expectedSuccess }) => {
+    const published: Array<{ engine: string; type: string; data: Record<string, unknown> }> = [];
+    const deps = buildDeps();
+    deps.nativeRecoveryObserver = () => ({
+      publish(engine, type, data) {
+        published.push({ engine, type, data });
+      },
+    });
+    const handle = await start(deps);
+    try {
+      knobs.onEvent?.({ type: 'compaction_end', aborted, result, ...(errorMessage ? { errorMessage } : {}) });
+      expect(published).toContainEqual({
+        engine: 'pi',
+        type: 'compaction_end',
+        data: { aborted, success: expectedSuccess },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each(['block', 'error'] as const)('reports %s rejections from model request control over the bridge', async (kind) => {
+    const handle = await start();
+    try {
+      await handle.send(
+        { type: 'user', content: 'Hello' },
+        {
+          [MODEL_REQUEST_CONTROL]: async () => {
+            if (kind === 'block') {
+              throw Object.assign(new Error('private block reason'), { action: 'block' });
+            }
+            throw new Error('private failure');
+          },
+        },
+      );
+      knobs.sentMessages = [];
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-1',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm' }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-1')).toBe(true);
+      });
+      const response = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-1');
+      expect(JSON.parse(String(response?.value))).toEqual(
+        kind === 'block'
+          ? { blocked: true, error: 'Model request blocked by task plugin' }
+          : { error: 'Model request control failed' },
+      );
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('settles a fresh blocked payload as failed with the generic control error', async () => {
+    const handle = await start();
+    try {
+      const done = (async () => { for await (const event of handle.events()) {
+        if (event.type === 'done') return event as { type: string; data?: { status?: string } };
+      } })();
+      await handle.send(
+        { type: 'user', content: 'Turn' },
+        {
+          [MODEL_REQUEST_CONTROL]: async () => {
+            throw Object.assign(new Error('private block reason'), { action: 'block' });
+          },
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-blocked',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm', request: { max_tokens: 1_000 } }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-blocked')).toBe(true);
+      });
+      const blockedResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-blocked');
+      expect(JSON.parse(String(blockedResponse?.value))).toEqual({
+        blocked: true,
+        error: 'Model request blocked by task plugin',
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      const settled = await done;
+      expect(settled?.data).toMatchObject({ status: 'failed' });
+      expect(JSON.stringify(knobs.sentMessages)).not.toContain('private block reason');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps a concurrent host stop classified as cancelled even when the payload control blocks', async () => {
+    const handle = await start();
+    try {
+      const done = (async () => { for await (const event of handle.events()) {
+        if (event.type === 'done') return event as { type: string; data?: { status?: string } };
+      } })();
+      await handle.send(
+        { type: 'user', content: 'Concurrent stop' },
+        {
+          [MODEL_REQUEST_CONTROL]: async () => {
+            await handle.abort();
+            throw Object.assign(new Error('blocked after stop'), { action: 'block' });
+          },
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-stop-blocked',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm', request: { max_tokens: 1_000 } }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stop-blocked')).toBe(true);
+      });
+      const blockedResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stop-blocked');
+      expect(JSON.parse(String(blockedResponse?.value))).toEqual({
+        blocked: true,
+        error: 'Model request blocked by task plugin',
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      const settled = await done;
+      expect(settled?.data).toMatchObject({ status: 'cancelled' });
+      expect(JSON.stringify(knobs.sentMessages)).not.toContain('blocked after stop');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('classifies a payload block as failed when a cache-recovery resend made the pending identity ambiguous', async () => {
+    const handle = await start();
+    const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+    const draining = (async () => {
+      for await (const event of handle.events()) {
+        events.push(event as { type: string; data?: Record<string, unknown> });
+        if (event.type === 'done') break;
+      }
+    })();
+    try {
+      let payloadControls = 0;
+      await handle.send(
+        { type: 'user', content: 'Resend' },
+        {
+          [MODEL_REQUEST_CONTROL]: async ({ phase, request }) => {
+            if (phase === 'select') return {};
+            payloadControls += 1;
+            if (payloadControls === 1) return { request };
+            throw Object.assign(new Error('blocked after resend'), { action: 'block' });
+          },
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      const payloadControl = (id: string) => ({
+        type: 'extension_ui_request',
+        method: 'input',
+        id,
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'payload', provider: 'cindy', model: 'm', request: { max_tokens: 1_000 } }),
+      });
+      knobs.onEvent?.(payloadControl('mrc-resent-first'));
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-resent-first')).toBe(true);
+      });
+      knobs.onEvent?.(payloadControl('mrc-resent-second'));
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-resent-second')).toBe(true);
+      });
+      const blockedResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-resent-second');
+      expect(JSON.parse(String(blockedResponse?.value))).toEqual({
+        blocked: true,
+        error: 'Model request blocked by task plugin',
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      await draining;
+      expect(events.find((event) => event.type === 'done')?.data).toMatchObject({ status: 'failed' });
+      expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+        message: 'Model request blocked by task plugin',
+      });
+      expect(JSON.stringify(knobs.sentMessages)).not.toContain('blocked after resend');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('ignores stale blocked control rejections after a newer turn installs its own control and payload limits', async () => {
+    const handle = await start();
+    try {
+      let rejectStale!: (reason: Error) => void;
+      await handle.send(
+        { type: 'user', content: 'Turn 1' },
+        {
+          [MODEL_REQUEST_CONTROL]: () => new Promise((_, reject) => {
+            rejectStale = reject;
+          }),
+        },
+      );
+      knobs.sentMessages = [];
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-stale',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({ phase: 'select', provider: 'cindy', model: 'm' }),
+      });
+      await vi.waitFor(() => expect(rejectStale).toBeTypeOf('function'));
+
+      await handle.send(
+        { type: 'user', content: 'Turn 2' },
+        {
+          [MODEL_REQUEST_CONTROL]: async ({ request }) => ({ request }),
+        },
+      );
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({
+        type: 'extension_ui_request',
+        method: 'input',
+        id: 'mrc-fresh',
+        title: 'cindy:model-request-control',
+        placeholder: JSON.stringify({
+          phase: 'payload',
+          provider: 'cindy',
+          model: 'm',
+          request: { max_tokens: 1_000 },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-fresh')).toBe(true);
+      });
+
+      rejectStale(Object.assign(new Error('stale block'), { action: 'block' }));
+      await vi.waitFor(() => {
+        expect(knobs.sentMessages.some((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stale')).toBe(true);
+      });
+      const staleResponse = knobs.sentMessages.find((msg) => msg.type === 'extension_ui_response' && msg.id === 'mrc-stale');
+      expect(JSON.parse(String(staleResponse?.value))).toEqual({ error: 'Model request control failed' });
+
+      knobs.onEvent?.({
+        type: 'message_start',
+        message: { role: 'assistant', provider: 'cindy', model: 'm', api: 'openai-completions' },
+      });
+      knobs.onEvent?.({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          provider: 'cindy',
+          model: 'm',
+          api: 'openai-completions',
+          stopReason: 'length',
+          content: [],
+          usage: { input: 199_000, output: 1_000, reasoning: 0 },
+        },
+      });
+      knobs.onEvent?.({ type: 'agent_settled' });
+      const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+      for await (const event of handle.events()) {
+        events.push(event as { type: string; data?: Record<string, unknown> });
+        if (event.type === 'done') break;
+      }
+      expect(events.find((event) => event.type === 'error')?.data).toMatchObject({
+        reason: 'output-limit',
+        outputLimit: { outputTokens: 1_000, reasoningTokens: 0 },
+      });
+    } finally {
+      await handle.close();
+    }
   });
 });
 

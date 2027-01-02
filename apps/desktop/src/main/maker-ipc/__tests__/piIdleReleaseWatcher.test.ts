@@ -1,19 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { and, eq, sql } from 'drizzle-orm';
 import os from 'node:os';
 import path from 'node:path';
 import { Maker, type AgentSessionHandle, type BaseAgent, type SessionMeta, type SessionStorage, type StartSessionOptions } from '@cindy/maker-core';
 import { createRehydrateCloseSuppression, shouldSkipOnCloseSideEffects } from '../../maker-host/rehydrateCloseSuppression';
-import { sessions } from '../../localDb/schema.js';
+import * as schema from '../../localDb/schema.js';
 
 import {
   createPiIdleReleaseWatcher,
   createPiIdleReleaseClose,
   createPiIdleReleaseCandidateQueries,
-  piIdleReleaseCandidateWhere,
-  piIdleReleaseIdleSince,
   type PiIdleReleaseCandidate,
   type PiIdleReleaseWatcherDeps,
 } from '../piIdleReleaseWatcher';
@@ -154,10 +151,19 @@ describe('createPiIdleReleaseWatcher', () => {
       insert.run('idle', 'pi', 'active', 'desktop', null, null, null, null, 0, 10, 0);
       insert.run('recent', 'pi', 'active', 'desktop', null, null, null, null, 0, 90_000, 0);
       insert.run('codex', 'codex', 'active', 'desktop', null, null, null, null, 0, 0, 0);
-      const queries = createPiIdleReleaseCandidateQueries(() => ({ drizzle: drizzle(sqlite) }));
+      insert.run('closed', 'pi', 'archived', 'desktop', null, null, null, null, 0, 0, 0);
+      const live = ['idle', 'recent', 'codex'].map(id => ({ id, agentKind: 'pi' as const }));
+      const getDb = vi.fn(() => ({ drizzle: drizzle(sqlite, { schema }) }));
+      const queries = createPiIdleReleaseCandidateQueries(getDb, () => live);
       await expect(queries.listCandidates(60_000)).resolves.toEqual([{ id: 'idle', idleSinceMs: 10 }]);
       await expect(queries.readIdleSinceMs('idle')).resolves.toBe(10);
       await expect(queries.readIdleSinceMs('codex')).resolves.toBeNull();
+      live.length = 0;
+      getDb.mockClear();
+      await expect(queries.listCandidates(60_000)).resolves.toEqual([]);
+      expect(getDb).not.toHaveBeenCalled();
+      live.push({ id: 'closed', agentKind: 'pi' });
+      await expect(queries.listCandidates(60_000)).resolves.toEqual([{ id: 'closed', idleSinceMs: 0 }]);
     } finally {
       sqlite.close();
     }
@@ -194,14 +200,10 @@ describe('createPiIdleReleaseWatcher', () => {
       insert.run('codex', 'codex', status, 'plugin', null, 1, null, null, 0, 0, 0);
       insert.run('deleted', 'pi', 'deleted', 'plugin', null, 1, null, null, 0, 0, 0);
       insert.run('recent', 'pi', status, 'plugin', null, 1, null, null, 0, 90_000, 0);
-      const db = drizzle(sqlite);
-      const idleSince = piIdleReleaseIdleSince();
-      const { deps, session, watcher } = createDeps({
-        listCandidates: async before => db.select({ id: sessions.id, idleSinceMs: idleSince }).from(sessions)
-          .where(and(piIdleReleaseCandidateWhere(), sql`${idleSince} < ${before}`)).all(),
-        readIdleSinceMs: async id => db.select({ idleSinceMs: idleSince }).from(sessions)
-          .where(and(eq(sessions.id, id), piIdleReleaseCandidateWhere())).get()?.idleSinceMs ?? null,
-      });
+      const live = sqlite.prepare<[], { id: string }>('SELECT id FROM sessions').all()
+        .map(({ id }) => ({ id, agentKind: 'pi' as const }));
+      const db = { drizzle: drizzle(sqlite, { schema }) };
+      const { deps, session, watcher } = createDeps(createPiIdleReleaseCandidateQueries(() => db, () => live));
       await watcher.scanNow();
       expect(vi.mocked(deps.getSession).mock.calls.map(([id]) => id).sort()).toEqual([
         'bot', 'desktop', 'hidden-bot', 'hidden-scheduler', 'plugin', 'scheduler',
@@ -401,6 +403,69 @@ describe('createPiIdleReleaseWatcher', () => {
     await Promise.all([first, second]);
 
     expect(listCandidates).toHaveBeenCalledOnce();
+  });
+
+  it('does not close a session after the watcher stops during candidate lookup', async () => {
+    let releaseCandidates!: () => void;
+    const candidatesReady = new Promise<void>(resolve => { releaseCandidates = resolve; });
+    const { deps, session, watcher } = createDeps({
+      listCandidates: vi.fn(async () => {
+        await candidatesReady;
+        return [createCandidate()];
+      }),
+    });
+
+    const scan = watcher.scanNow();
+    watcher.stop();
+    releaseCandidates();
+    await scan;
+
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
+  });
+
+  it('does not close a session after the watcher restarts during the session lock', async () => {
+    vi.useFakeTimers();
+    let lockStarted!: () => void;
+    let releaseLock!: () => void;
+    const lockReady = new Promise<void>(resolve => { lockStarted = resolve; });
+    const lockReleased = new Promise<void>(resolve => { releaseLock = resolve; });
+    const { deps, session, watcher } = createDeps({
+      withSessionLock: vi.fn(async (_sessionId, task) => {
+        lockStarted();
+        await lockReleased;
+        return task();
+      }),
+    });
+
+    const scan = watcher.scanNow();
+    await lockReady;
+    watcher.stop();
+    watcher.start();
+    releaseLock();
+    await scan;
+    watcher.stop();
+
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
+    expect(deps.log.info).toHaveBeenCalledWith('piIdleWatcher started');
+  });
+
+  it('does not close a session after idle release is disabled during the idle read', async () => {
+    let releaseIdleRead!: () => void;
+    const idleReadReady = new Promise<void>(resolve => { releaseIdleRead = resolve; });
+    const { deps, session, watcher } = createDeps({
+      readIdleReleaseMinutes: vi.fn().mockReturnValueOnce(1).mockReturnValue(0),
+      readIdleSinceMs: vi.fn(async () => {
+        await idleReadReady;
+        return 0;
+      }),
+    });
+
+    const scan = watcher.scanNow();
+    releaseIdleRead();
+    await scan;
+
+    expect(session.closeIfIdle).not.toHaveBeenCalled();
+    expect(deps.readIdleReleaseMinutes).toHaveBeenCalledTimes(2);
   });
 
   it('uses the injected interval and stops future scans', async () => {

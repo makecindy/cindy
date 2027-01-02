@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { toClaudeSdkContent } from '../../../../../packages/maker-core/src/agents/claude-code/index';
 import type { UserMessage } from '../../../../../packages/maker-core/src/types/common';
+import { buildMakerUserMessage } from '../../shared/agentInputQueue';
 
 describe('Claude Code SDK input', () => {
   const tempDirs: string[] = [];
@@ -18,6 +19,48 @@ describe('Claude Code SDK input', () => {
 
   afterEach(async () => {
     await Promise.all(tempDirs.splice(0).map((tempDir) => fs.rm(tempDir, { recursive: true })));
+  });
+
+  it.each([0, 1])('preserves original image numbers and region mappings when attachment %s is corrupt', async corruptIndex => {
+    const tempDir = await createTempDir();
+    const signature = Buffer.from('89504e470d0a1a0a', 'hex');
+    const bytes = [0, 1, 2].map((_, index) => index === corruptIndex ? signature : Buffer.concat([signature, Buffer.from([index])]));
+    const paths = bytes.map((_, index) => path.join(tempDir, `image-${index + 1}.png`));
+    await Promise.all(paths.map((file, index) => fs.writeFile(file, bytes[index])));
+    const request = 'Edit original image 2 and export original image 3';
+    const message = buildMakerUserMessage({
+      clientId: 'images', text: request, persistedContent: request,
+      model: 'fixture', effort: 'medium', permissionMode: 'ask', workingDir: tempDir,
+      chatMessage: { clientId: 'images', role: 'user', content: request, createdAt: '2026-12-16T00:00:00Z' },
+      createOpts: { agentKind: 'claude-code', workingDir: tempDir, model: 'fixture' },
+      files: paths.map((file, index) => ({ id: String(index), name: path.basename(file), path: file,
+        ext: '.png', size: bytes[index].length, category: 'image', mimeType: 'image/png',
+        annotated: true, annotationRegions: [{ x0: index / 10, y0: 0.2, x1: 0.8, y1: 0.9 }] })),
+    });
+    const managedUrls = paths.map((_, index) => `cindy-media://blobs/image-${index + 1}.png`);
+    if (typeof message === 'string') throw new Error('expected image and region content');
+    let imageIndex = 0;
+    const content = (message.content as Exclude<UserMessage['content'], string>).map(block =>
+      block.type === 'image' ? { ...block, managedUrl: managedUrls[imageIndex++] } : block);
+    const original = JSON.stringify(content);
+    const result = await toClaudeSdkContent(content, {
+      process: async input => input,
+      validateBuffer: async data => data.length > signature.length,
+    });
+    expect(Array.isArray(result)).toBe(true);
+    const blocks = result as Exclude<typeof result, string>;
+    const retained = [0, 1, 2].filter(index => index !== corruptIndex);
+    const text = blocks.filter(block => block.type === 'text').map(block => block.text).join('\n');
+    for (const [inlineIndex, originalIndex] of retained.entries()) {
+      expect(text).toContain(JSON.stringify({ image: originalIndex + 1, uri: managedUrls[originalIndex] }));
+      expect(text).toContain(`image ${originalIndex + 1}:`);
+      expect(blocks[inlineIndex * 2]).toEqual({ type: 'text', text: `[Original image ${originalIndex + 1}]` });
+      expect(blocks[inlineIndex * 2 + 1]).toMatchObject({ type: 'image', source: { data: bytes[originalIndex].toString('base64') } });
+    }
+    expect(text).not.toContain(managedUrls[corruptIndex]);
+    expect(text).toContain(request);
+    expect(text).toContain('failed image validation');
+    expect(JSON.stringify(content)).toBe(original);
   });
 
   it('inlines an original image while keeping file attachments as path refs', async () => {

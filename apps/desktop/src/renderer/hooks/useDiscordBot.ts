@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 
 const log = createLogger('useDiscordBot');
@@ -15,6 +16,9 @@ interface DiscordBotCache {
 }
 
 let cachedState: DiscordBotCache | null = null;
+subscribeDataOwnerGeneration(() => {
+  cachedState = null;
+});
 
 export interface UseDiscordBotReturn {
   token: string;

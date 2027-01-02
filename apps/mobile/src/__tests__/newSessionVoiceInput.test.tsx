@@ -3,6 +3,7 @@ import { act, createElement, createRef, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { TextInputProps, TextStyle } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ComposerVoiceShortcutEvent } from '@/session/composerKeyboardVoice';
 import { MobileComposerInputRow } from '@/session/MobileComposerInputRow';
 import {
   changeNewSessionVoiceSelection, changeNewSessionVoiceText, finishNewSessionVoiceRecording,
@@ -16,6 +17,17 @@ const native = vi.hoisted(() => ({
   platform: 'android',
   mode: 'light' as 'light' | 'dark',
   props: {} as TextInputProps,
+  shortcut: undefined as undefined | ((event: { nativeEvent: ComposerVoiceShortcutEvent }) => void),
+}));
+vi.mock('expo', () => ({
+  requireOptionalNativeModule: () => ({}),
+  requireNativeView: () => ({ children, onVoiceShortcut }: {
+    children: ReactNode;
+    onVoiceShortcut: typeof native.shortcut;
+  }) => {
+    native.shortcut = onVoiceShortcut;
+    return createElement('div', null, children);
+  },
 }));
 vi.mock('react-native', () => ({
   Platform: { get OS() { return native.platform; } },
@@ -28,13 +40,16 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('@/components/AppText', async () => {
   const { forwardRef } = await import('react');
-  return { TextInput: forwardRef<HTMLTextAreaElement, TextInputProps>((props, ref) => {
-    native.props = props;
-    return createElement('textarea', {
-      ref, value: props.value, readOnly: true,
-      onMouseDown: () => props.onPressIn?.({} as never),
-    });
-  }) };
+  return {
+    Text: ({ children }: { children?: ReactNode }) => createElement('span', null, children),
+    TextInput: forwardRef<HTMLTextAreaElement, TextInputProps>((props, ref) => {
+      native.props = props;
+      return createElement('textarea', {
+        ref, value: props.value, readOnly: true,
+        onMouseDown: () => props.onPressIn?.({} as never),
+      });
+    }),
+  };
 });
 vi.mock('react-native-reanimated', () => ({
   default: { View: ({ children }: { children: ReactNode }) => createElement('div', null, children) },
@@ -277,19 +292,21 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-function mountInput() {
+function mountInput(onKeyboardVoice?: (event: ComposerVoiceShortcutEvent) => void) {
   const container = document.createElement('div');
   const ref = createRef<HTMLTextAreaElement>();
   const finishVoiceRecording = vi.fn();
   root = createRoot(container);
-  function render(listening: boolean, draft: string, selection = { start: draft.length, end: draft.length }) {
+  function render(listening: boolean, draft: string, selection = { start: draft.length, end: draft.length }, draftMovedToBubble = false) {
     const colors = palettes[native.mode];
     act(() => root!.render(createElement(MobileComposerInputRow, {
+      onKeyboardVoice, keyboardVoiceEnabled: true,
       accessibilityLabel: 'Draft', inputTestID: 'draft', inputRef: ref,
       placeholderTextColor: colors.textTertiary,
       onChangeText: vi.fn(), onPasteImages: vi.fn(),
       ...newSessionVoiceComposerProps({ platform: native.platform, voiceIsListening: listening,
         firstMessage: draft, firstMessageSelection: selection,
+        draftMovedToBubble,
         finishVoiceRecording, composerPlaceholder: 'Draft',
         voiceStopGestureSelectionGuardRef: { current: false },
         voicePendingSelectionEchoesRef: { current: [] } }),
@@ -302,6 +319,18 @@ function mountInput() {
   };
   return { container, ref, render, inputStyle, finishVoiceRecording };
 }
+
+it('routes external keyboard releases while retaining the focused input during recording', () => {
+  const onKeyboardVoice = vi.fn();
+  const input = mountInput(onKeyboardVoice);
+  input.render(false, 'draft');
+  const original = input.ref.current;
+  native.shortcut!({ nativeEvent: { phase: 'down' } });
+  input.render(true, 'draft');
+  native.shortcut!({ nativeEvent: { phase: 'up', duration: 450 } });
+  expect(input.ref.current).toBe(original);
+  expect(onKeyboardVoice.mock.calls).toEqual([[{ phase: 'down' }], [{ phase: 'up', duration: 450 }]]);
+});
 
 describe.each(['light', 'dark'] as const)('new-session dictation input (%s)', (mode) => {
   it('hides Android native drawing while keeping streamed drafts and the same mounted input', () => {
@@ -359,5 +388,19 @@ describe.each(['light', 'dark'] as const)('new-session dictation input (%s)', (m
     expect(native.props.selection).toEqual({ start: 4, end: 4 });
     input.render(false, '甲新词乙', { start: 4, end: 4 });
     expect(native.props.selection).toEqual({ start: 4, end: 4 });
+  });
+
+  it('hides draft text and disables editing while the voice send bubble owns the message', () => {
+    native.platform = 'ios';
+    native.mode = mode;
+    const input = mountInput();
+    input.render(false, '整理周报并附上结果', { start: 9, end: 9 }, true);
+    expect(native.props.value).toBe('');
+    expect(native.props.editable).toBe(false);
+    expect(native.props.selection).toBeUndefined();
+    input.render(false, '整理周报并附上结果', { start: 9, end: 9 }, false);
+    expect(native.props.value).toBe('整理周报并附上结果');
+    expect(native.props.editable).toBe(true);
+    expect(native.props.selection).toEqual({ start: 9, end: 9 });
   });
 });

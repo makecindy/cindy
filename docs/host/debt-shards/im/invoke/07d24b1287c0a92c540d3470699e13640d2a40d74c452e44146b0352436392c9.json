@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "botImConnection:update-imessage-config",
+  "row": "| `botImConnection:update-imessage-config` | invoke | contract | — | 0 | `im/shared/botImConnectionRuntime.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

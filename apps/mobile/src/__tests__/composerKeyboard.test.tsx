@@ -210,18 +210,43 @@ function padding() {
   return (container.firstElementChild as HTMLElement).style.paddingBottom;
 }
 
-it('lifts the composer by the window-local keyboard overlap in Duo Split View', () => {
+it.each([664, 700])('lifts the composer by the window-local overlap with screenY=%s in Duo Split View', (screenY) => {
   native.viewport = { width: 466, height: 678, scale: 3, fontScale: 1 };
   const geometry = { width: 466, height: 678, keyboardOverlap: 278 } as any;
   act(() => root.render(<Harness adaptive={geometry} />));
-  const originalEvent = keyboardEvent(664, 278);
+  const originalEvent = keyboardEvent(screenY, 278);
   const event = { ...originalEvent, endCoordinates: { ...originalEvent.endCoordinates, width: 942 } };
   emit('keyboardWillShow', event);
   expect(height()).toBe(278);
   expect(padding()).toBe('278px');
+  emit('keyboardDidShow', event);
+  expect(height()).toBe(278);
   act(() => root.render(<Harness adaptive={{ ...geometry, keyboardOverlap: 310 }} />));
   expect(height()).toBe(310);
   emit('keyboardWillHide', event);
+  expect(height()).toBe(0);
+});
+
+it.each([false, true])('retains split-window frames until native overlap arrives (isPad=%s)', (isPad) => {
+  native.platform.isPad = isPad;
+  native.viewport = { width: 466, height: 678, scale: 3, fontScale: 1 };
+  const geometry = { width: 466, height: 678, keyboardOverlap: 0 } as WindowGeometry;
+  const originalEvent = keyboardEvent(700, 278);
+  const event = { ...originalEvent, endCoordinates: { ...originalEvent.endCoordinates, width: 942 } };
+  render({ adaptive: geometry });
+  emit('keyboardWillShow', event);
+  emit('keyboardDidShow', event);
+  expect(height()).toBe(0);
+  render({ adaptive: { ...geometry, keyboardOverlap: 278 } });
+  expect(height()).toBe(278);
+  expect(padding()).toBe('278px');
+  render({ adaptive: geometry });
+  expect(height()).toBe(0);
+  render({ adaptive: { ...geometry, keyboardOverlap: 310 } });
+  expect(height()).toBe(310);
+  emit('keyboardWillHide', event);
+  emit('keyboardDidHide', event);
+  render({ adaptive: { ...geometry, keyboardOverlap: 278 } });
   expect(height()).toBe(0);
 });
 
@@ -740,6 +765,16 @@ describe('composer keyboard geometry and motion', () => {
     );
   });
 
+  it('leaves the page height free on Android while keyboard avoidance is off', () => {
+    native.platform.OS = 'android';
+    const behaviorOf = (enabled: boolean) => {
+      act(() => root.render(<ComposerKeyboardAvoidingView
+        keyboard={{ height: 0, visible: false } as never} behavior="height" enabled={enabled} />));
+      return container.querySelector('[data-container="kav"]')?.getAttribute('data-behavior');
+    };
+    expect([behaviorOf(true), behaviorOf(false), behaviorOf(true)]).toEqual(['height', null, 'height']);
+  });
+
   it('mounts on web without native keyboard snapshot APIs or extra avoidance', () => {
     native.platform.OS = 'web';
     render({ inset: 34 });
@@ -796,6 +831,14 @@ describe('composer keyboard geometry and motion', () => {
     emit('keyboardWillChangeFrame', foreign(444, 400));
     emit('keyboardDidChangeFrame', foreign(444, 400));
     expect(height()).toBe(300);
+    emit('keyboardWillHide', foreign(844, 0));
+    expect(height()).toBe(300);
+    emit('keyboardDidHide', foreign(844, 0));
+    expect(height()).toBe(300);
+    emit('keyboardDidChangeFrame', keyboardEvent(564, 280));
+    expect(height()).toBe(280);
+    emit('keyboardWillHide');
+    expect(height()).toBe(0);
   });
 
   it('ignores a stale keyboardDidShow arriving after keyboardWillHide', () => {

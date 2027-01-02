@@ -3,6 +3,9 @@ package com.cindy.windowlayout
 import android.content.Context
 import android.util.Log
 import android.view.ViewTreeObserver
+import android.view.WindowInsets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import expo.modules.kotlin.AppContext
@@ -71,11 +74,19 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
     super.onDetachedFromWindow()
   }
 
+  override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+    val result = super.onApplyWindowInsets(insets)
+    publishGeometry()
+    return result
+  }
+
   private fun publishGeometry() {
     if (!isAttachedToWindow || width <= 0 || height <= 0) return
     val density = resources.displayMetrics.density
     val origin = IntArray(2)
     getLocationInWindow(origin)
+    val gestureLeft = ViewCompat.getRootWindowInsets(this)
+      ?.getInsets(WindowInsetsCompat.Type.systemGestures())?.left ?: 0
     val regions = folds.map { fold ->
       val bounds = fold.bounds
       mapOf(
@@ -89,6 +100,7 @@ class CindyWindowLayoutView(context: Context, appContext: AppContext) : ExpoView
     val geometry: Map<String, Any> = mapOf(
       "width" to width / density,
       "height" to height / density,
+      "systemGestureLeft" to (gestureLeft - origin[0]).coerceAtLeast(0) / density,
       "regions" to regions,
       "reservedRegionsSupported" to true,
     )

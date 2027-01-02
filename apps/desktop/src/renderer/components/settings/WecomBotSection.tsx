@@ -566,7 +566,7 @@ export function WecomBotSettings() {
       toCompanion={toCompanion}
       receive={<ImReplyTargetField target={replyTarget} setting="wecom" />}
       defaults={<ImBotDefaultsCard channel="wecom" appName={name} settingId={imBotSettings.wecom.id} />}
-      chats={<ImChatSettingsCard channel="wecom" />}
+      chats={<ImChatSettingsCard channel="wecom" companionId={replyTarget.companionBotId} />}
       more={(
         <>
           <SettingsRow

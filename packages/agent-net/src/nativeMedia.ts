@@ -52,9 +52,10 @@ export async function uploadNativeMedia(api: NativeMediaApi, engine: NativeEngin
         throw error;
       }
     };
-    const flush = async () => {
+    const flush = async (plaintextEnd: number) => {
       await drainInFlight();
       check(options, engine);
+      if (!queued && size) options.onProgress?.(0, size);
       const body = concatBytes(batch);
       const offset = queued;
       queued += batchBytes;
@@ -64,6 +65,7 @@ export async function uploadNativeMedia(api: NativeMediaApi, engine: NativeEngin
         check(options, engine);
         written += body.length;
         if (response.received !== written) throw new Error('MEDIA_OFFSET_MISMATCH');
+        if (plaintextEnd) options.onProgress?.(plaintextEnd, size);
       })();
       inFlight = pending.catch((error) => { inFlightError = error; });
     };
@@ -80,11 +82,10 @@ export async function uploadNativeMedia(api: NativeMediaApi, engine: NativeEngin
         const limit = api.directUploadChunkLimit
           ? api.directUploadChunkLimit(id, created.chunkBytes, session.encryptedSize, queued)
           : created.chunkBytes;
-        if (batchBytes + cipher.length > limit) await flush();
+        if (batchBytes + cipher.length > limit) await flush(offset);
         batch.push(cipher); batchBytes += cipher.length;
-        options.onProgress?.(Math.min(size, offset + plain.length), size);
       }
-      if (batchBytes) await flush();
+      if (batchBytes) await flush(size);
       await drainInFlight();
     } catch (error) {
       const pending = inFlight as Promise<void> | null;

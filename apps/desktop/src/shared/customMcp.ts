@@ -2,7 +2,18 @@ import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { BotModelRoute } from './botModelChain.js';
 
 export const MCP_TRANSPORTS = ['http', 'sse'] as const;
+export const MCP_TOOL_SCHEMA_INVALID = 'MCP_TOOL_SCHEMA_INVALID';
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
+
+export class McpToolSchemaError extends Error {
+  constructor() {
+    super(MCP_TOOL_SCHEMA_INVALID);
+  }
+}
+
+export function hasAuthorizationHeader(headers: Record<string, string> = {}): boolean {
+  return Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
+}
 
 export interface CustomMcpConfig {
   id: string;
@@ -10,6 +21,7 @@ export interface CustomMcpConfig {
   transport: McpTransport;
   url: string;
   headers: Record<string, string>;
+  headersUnreadable?: boolean;
 }
 
 export interface CustomMcpListContext {
@@ -18,7 +30,15 @@ export interface CustomMcpListContext {
   modelChain?: BotModelRoute[];
 }
 
+export interface CustomMcpInitializeIssue {
+  category: 'oauth' | 'unauthorized' | 'server' | 'network';
+  httpStatus?: number;
+}
+
+export type CustomMcpOAuthState = 'available' | 'connected' | 'needs_relogin';
+
 export interface CustomMcpListEntry extends CustomMcpConfig {
+  initializeIssue?: CustomMcpInitializeIssue;
   available?: boolean;
 }
 

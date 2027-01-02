@@ -82,49 +82,27 @@
       "invalidSession": "This session is unavailable or does not support voice calls."
     },
     "settings": {
-      "title": "Voice Call Settings",
       "open": "Open voice call settings",
-      "refresh": "Refresh voice models",
-      "close": "Close voice call settings",
       "cindyProvider": "Cindy AI",
       "cindyStandard": "Realtime Voice · Cindy AI",
       "cindyPro": "Realtime Voice Pro · Cindy AI",
-      "cindyStandardHint": "Standard tier · ~{{price}}/min (fast response, billed by usage)",
-      "cindyProHint": "Pro tier · ~{{price}}/min (stronger understanding, higher rate billed by usage)",
-      "byokBadge": "Bring Your Own Key (BYOK)",
-      "modelSection": "Realtime Voice Model",
-      "protocolSection": "Realtime API Protocol",
-      "voiceSection": "Call Voice",
       "followDefault": "Use computer default",
       "followDefaultHint": "Defaults to {{model}}",
       "defaultNone": "No available model",
-      "modelUnavailable": "The saved model is currently unavailable. Choose another one.",
       "noModelsHint": "Enable Cindy AI or add a BYOK provider (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM) in Settings on “{{device}}”.",
-      "byokDesktopHint": "Supports Cindy AI and local BYOK providers; add new API keys in Model Providers on “{{device}}”.",
-      "customVoiceActive": "Active custom voice",
-      "manualVoice": "Enter voice ID manually",
-      "manualVoicePlaceholder": "Enter a voice ID, e.g. marin",
-      "applyVoice": "Save",
-      "scopeFootnote": "Model and voice are saved for this buddy and sync between mobile and desktop.",
       "nextCallHint": "Changes take effect on your next voice call without interrupting the current one.",
       "offline": "“{{device}}” is offline. Reconnect to change voice settings.",
       "hostUpgrade": "Cindy on “{{device}}” does not support remote voice settings yet. Update the desktop app and try again.",
       "loadFailed": "Could not load voice settings. Try again.",
       "saveFailed": "Could not save voice settings. Try again.",
       "retry": "Retry",
-      "globalCurrentSection": "Current global voice settings",
-      "editGlobalVoice": "Edit global voice settings",
       "voiceFallbackNotice": "The saved buddy voice does not match the current global model and fell back to the global voice.",
-      "companionModeSection": "Buddy conversation mode",
-      "companionVoiceSection": "Buddy voice",
       "followGlobal": "Follow global",
       "modeRealtime": "Realtime voice",
-      "modeRealtimeShort": "Low-latency full-duplex audio",
       "modeSpeech": "Speech synthesis",
-      "modeSpeechShort": "Uses the session chat model with TTS",
       "restoreFollowGlobal": "Restore follow global",
-      "companionOverrideFootnote": "Only mode and voice overrides are saved for this buddy. Models, speed, and sentence playback live in global Voice settings.",
-      "estimatedPerMinute": "About {{price}} / min, billed by usage"
+      "companionOverrideFootnote": "Model, speed, and sentence playback are set globally and shared by all buddies and sessions.",
+      "globalVoice": "Global voice settings"
     }
   },
   "piSubagentControl": {
@@ -156,6 +134,13 @@
     "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
   },
   "renderer": {
+    "sourcePeer": "From {{name}}'s Cindy",
+    "sourcePeerUnnamed": "A Cindy message",
+    "turnChanges": {
+      "title": "Changed files ({{count}})",
+      "single": "Changed {{name}}",
+      "partial": "Only the changes captured exactly are shown"
+    },
     "sourceLocalApp": "Sent by local app “{{name}}”",
     "sourceLocalAppId": "App ID: {{id}}",
     "failedSamplingAttempt": "This reply did not complete. Its content is for reference only.",
@@ -165,6 +150,8 @@
     "jumpToBottom": "Jump to bottom",
     "openForkOrigin": "Open fork source message",
     "viewForkOrigin": "View fork source",
+    "historyGapLoading": "Loading messages in between",
+    "historyGapLoad": "Load messages in between",
     "emptyMessages": "No messages yet",
     "historyNotCached": "No history cached on this phone. Connect to the computer to sync.",
     "syncing": "Syncing",
@@ -212,6 +199,7 @@
       "wechat": "WeChat",
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "Copying",
@@ -233,8 +221,13 @@
     "statusCompleted": "Completed",
     "statusFailed": "Failed",
     "statusStopped": "Stopped",
+    "statusBackgroundTaskFailed": "Background command failed",
     "toolUseCount": "{{n}} tool calls",
+    "backgroundCommand": "Background command",
+    "workflow": "Workflow",
     "subagentTaskTitle": "Subagent task",
+    "subagentRequestedCount_one": "{{count}} item requested",
+    "subagentRequestedCount_other": "{{count}} items requested",
     "subagentStarted": "Subagent {{name}} started",
     "recentTool": "Latest tool: {{name}}",
     "outputFile": "Output: {{file}}",
@@ -371,11 +364,14 @@
     "saveImage": "Save image",
     "imageSaved": "Image saved",
     "saveFailed": "Couldn’t save the image. Try again.",
+    "cachedOriginal": "Showing a cached copy. It may be out of date.",
     "originalUnavailable": "Original image unavailable",
     "retryOriginal": "Retry Original Image",
     "loadingOriginal": "Loading original image…",
     "sourceMissing": "The source image is missing on this computer. Import the original file again.",
     "deviceOffline": "The computer is disconnected. Reconnect and try again.",
+    "agentNetUnavailable": "Make sure Agent-Net is on for both your phone and computer, then reconnect and try again.",
+    "checkAgentNet": "Check Agent-Net settings",
     "cancelAnnotation": "Cancel annotation",
     "cancel": "Cancel",
     "undoLastStroke": "Undo last stroke",
@@ -398,13 +394,14 @@
     "annotateImageUnavailable": "Annotate image (unavailable)"
   },
   "queue": {
+    "savingLocally": "Saving…",
     "continueSystemInstruction": "Continue the unfinished session (system instruction)",
     "systemInstruction": "System instruction",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Retry Send",
     "clearError": "Clear Error",
-    "usageLimitAutoContinueAt": "Continues automatically at {{time}}",
-    "usageLimitAutoContinueCancel": "Cancel Auto-Continue",
+    "usageLimitAutoContinueAt": "Auto-retry · {{time}}",
+    "usageLimitAutoContinueCancel": "Cancel Auto-Retry",
     "networkRecoveryAutoContinue": "Continues automatically when network returns",
     "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
     "noRetryContent": "No content is available to resend. Clear the error and enter your input again.",
@@ -412,6 +409,13 @@
     "piImageInputUnsupported": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi session.",
     "modelImageInputUnsupported": "Image input is not enabled for the current model. Switch to a model that supports images, or enable “Supports image input” in model settings and retry.",
     "codexResumeNotReady": "Codex can't resume this session right now. Try again in a little while.",
+    "targetModelWindowUnverified": "Cindy couldn’t verify the target model’s context window. Select the previous model or one with a verified context window, then retry sending.",
+    "remoteModelCatalogStale": "The remote model catalog is out of date. Select the previous model or wait for the catalog to refresh, then retry sending.",
+    "remoteModelVersions": "The session host runs Cindy {{host}} and the computer providing the model runs Cindy {{supplier}}.",
+    "remoteModelCatalogUnchecked": "Cindy couldn’t check the remote model catalog. Select the previous model or one with a verified context window, then retry sending.",
+    "acpModelNotOffered": "The plugin engine didn’t offer the selected model. The session owner can try choosing another model next to the message box, then retry. If no models are available, check the engine’s connection.",
+    "workdirMissing": "This session’s working directory no longer exists, so your message wasn’t sent. Restore the directory and retry, or start a new session.",
+    "workdirMissingStatus": "Not sent – working directory missing",
     "credentialSwitchWait": "Waiting for another Codex session to finish; it will send automatically once done",
     "aborting": "Stopping; queued messages will stay here",
     "paused": "Queue paused; queued messages won't send automatically",
@@ -421,6 +425,7 @@
     "attachmentMessage": "Attachment message",
     "steeringLabel": "Interjecting: {{text}}",
     "queuedMessageLabel": "Queued message {{index}}: {{text}}",
+    "letterSending": "Sending…",
     "editingInComposer": "Editing in the input box below…",
     "cancel": "Cancel",
     "edit": "Edit",
@@ -430,6 +435,10 @@
     "moveUp": "Move earlier",
     "moveDown": "Move later",
     "cancelSend": "Cancel send",
+    "hold": "Pause sending",
+    "releaseHold": "Resume sending",
+    "held": "Paused",
+    "heldCount": "{{n}} paused · tap “Paused” under a message to resume",
     "collapseQueued": "Collapse queued messages",
     "expandRemainingQueued": "Expand {{n}} more queued messages",
     "collapse": "Collapse",
@@ -457,11 +466,11 @@
   },
   "systemCard": {
     "pluginModelRoute": {
-      "routed": "{{plugin}} chose {{model}} for this session",
+      "routed": "{{plugin}} chose {{model}}",
       "kept": {
-        "no-opinion": "{{plugin}} kept your choice for this session: {{model}}",
-        "failed": "{{plugin}} didn’t answer in time, so this session uses {{model}}",
-        "unavailable-route": "{{plugin}} chose a model you can’t use, so this session uses {{model}}"
+        "no-opinion": "{{plugin}} kept {{model}}",
+        "failed": "{{plugin}} didn’t reply in time; using {{model}}",
+        "unavailable-route": "{{plugin}} chose an unavailable model; using {{model}}"
       }
     },
     "contextRebuild": {
@@ -500,6 +509,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} hit its usage limit; continued on {{to}}",
         "auth": "{{from}} is signed out; continued on {{to}}",
+        "source-unavailable": "{{from}} is unavailable; continued on {{to}}",
         "unavailable": "Couldn’t reach {{from}}; continued on {{to}}",
         "overload": "{{from}} was overloaded; continued on {{to}}",
         "failed": "{{from}} ran into a problem; continued on {{to}}"
@@ -528,6 +538,8 @@
     "taskMove": {
       "moved": "Moved from {{from}} to {{to}}",
       "modelChanged": "{{from}} isn’t available here, so it continues on {{to}}",
+      "modelHost": "The model still runs on {{host}}. Keep that computer on and online.",
+      "needsModel": "No model for this session is available here. Choose a model to continue.",
       "anotherComputer": "another computer"
     }
   },
@@ -564,7 +576,8 @@
       "syntheticHint": "This instruction was generated by the system. You can cancel it, but not edit it or send it as an interjection.",
       "steeringHint": "The interjection is being sent to the current turn, so it can't be edited or moved yet.",
       "editHint": "This message is being edited, and automatic desktop sending is paused.",
-      "interactionHint": "The queue is being reordered or used by another operation, so this message can't be edited yet."
+      "interactionHint": "The queue is being reordered or used by another operation, so this message can't be edited yet.",
+      "heldSteerDisabled": "This message is paused. Resume it before steering."
     }
   },
   "payloadPresentation": {
@@ -646,6 +659,7 @@
     "sendTextUnavailable": "Could not prepare the message to send.",
     "sendFailed": "The message was not submitted. Your entries are still here.",
     "playVideo": "Play video",
+    "switchToOriginalVideo": "Preview · Play original",
     "downloadVideo": "Download video",
     "openVideoSource": "Open original video",
     "calculationUnavailable": "Unable to calculate this value.",
@@ -734,6 +748,9 @@
     "redo": "Redo",
     "wrap": "Wrap lines",
     "lineNumbers": "Line numbers",
+    "copyCurrentPage": "Copy current page",
+    "copyCurrentPageDone": "Copied current page ({{page}} of {{count}})",
+    "findFailed": "Search failed",
     "rendered": "View document"
   },
   "modelMismatch": {

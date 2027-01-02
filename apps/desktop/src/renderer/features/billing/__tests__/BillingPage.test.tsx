@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import type { ProviderView } from '@cindy/model-providers';
+import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
@@ -93,8 +96,9 @@ vi.mock('react-i18next', async (importOriginal) => ({
           'billing.providers.wechat_pay',
           'billing.settings.supportHint',
           'billing.usage.promotionalDetails.rolloverName',
-          'billing.orders.invoice.personalInvoicePolicy',
           'billing.orders.invoice.invoiceTitleHint',
+          'billing.orders.invoice.overseasTitleHint',
+          'billing.orders.invoice.personalApplication',
           'billing.orders.invoice.emailSubject',
           'billing.orders.invoice.emailBody',
           'billing.orders.refund.emailSubject',
@@ -182,6 +186,40 @@ async function selectSubscriptionManagementAction(action: string) {
 }
 
 describe('BillingPage remote catalog rendering', () => {
+
+  it('renders MiniMax in a separate third-party quota section without invoking checkout', async () => {
+    const token = beginProvidersRefresh();
+    commitProvidersSnapshot(token, {
+      dataOwnerId: getDataOwnerGeneration().dataOwnerId,
+      ownerGeneration: 1,
+      providerOrder: ['mini-test', 'mini-other', 'mini-metered'],
+      providers: [['mini-test', 'MiniMax Work'], ['mini-other', 'MiniMax Personal'], ['mini-metered', 'MiniMax Metered']].map(([id, name]) => ({
+        id, name, source: 'user', connected: true, auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://api.minimax.io/v1', authStrategy: 'api-key-header' } },
+      } as ProviderView)),
+    });
+    const fetchProviderAccountUsage = vi.fn(async ({ providerId }: { providerId: string }) => providerId === 'mini-metered'
+      ? { status: 'unsupported' }
+      : { status: 'ready', stale: false, snapshot: { kind: 'minimax-plan-quota', fetchedAt: Date.now(),
+          windows: [{ id: 'weekly', remainingPercent: providerId === 'mini-test' ? 46 : 73, resetsAt: null, durationMs: null }] },
+        });
+    Object.defineProperty(window.electronAPI, 'maker', { value: { fetchProviderAccountUsage }, configurable: true });
+    try {
+      render(<BillingPage />);
+      const quota = (await screen.findByText('providerAccountUsage.minimax.thirdPartyTitle')).closest('section')!;
+      const work = (await within(quota).findByText('MiniMax Work')).closest('[data-slot=provider-account-usage]') as HTMLElement;
+      const personal = (await within(quota).findByText('MiniMax Personal')).closest('[data-slot=provider-account-usage]') as HTMLElement;
+      expect(await within(work).findByText('46%')).toBeTruthy();
+      expect(await within(personal).findByText('73%')).toBeTruthy();
+      expect(within(quota).queryByText('MiniMax Metered')).toBeNull();
+      expect(within(quota).queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull();
+      const balance = (await screen.findByText('billing.balance.title')).closest('section')!;
+      expect(within(balance).queryByText('46%')).toBeNull();
+      expect(checkout.startTopup).not.toHaveBeenCalled();
+      expect(checkout.startSubscription).not.toHaveBeenCalled();
+    } finally { invalidateProvidersSnapshot(); }
+  });
+
   beforeEach(() => {
     Object.assign(checkout.state, {
       open: false,
@@ -1673,6 +1711,25 @@ describe('BillingPage remote catalog rendering', () => {
       'disabled',
       false,
     );
+  });
+
+  it.each([
+    [undefined, '10', /¥10[.]00$/],
+    ['0.000000000', '0', /^[^-]*¥0[.]00$/],
+    ['0', '15', /^[^-]*¥15[.]00$/],
+    ['5', '20', /^[^-]*¥20[.]00$/],
+    ['25', '20', /^[^-]*¥20[.]00$/],
+    ['5', '0.000000000', /^-.*¥5[.]00$/],
+    ['5', '0', /^-.*¥5[.]00$/],
+    ['0.000000001', '0', /^-\(<.*¥0[.]01\)$/],
+  ] as const)('shows debt %s only when available balance %s is zero', async (debtCredits, available, amount) => {
+    vi.mocked(window.electronAPI.billing.getBalance).mockResolvedValue({
+      available, promotionalCredits: available, purchasedCredits: '0', planCredits: '0',
+      debtCredits, scale: 9, observedAt: '2026-07-23T12:00:00.000Z',
+    });
+    render(<BillingPage />);
+    const section = screen.getByText('billing.balance.title').closest('section')!;
+    expect(await within(section).findByText(amount)).toBeTruthy();
   });
 
   it('深链 ?intent=topup 直接打开充值弹窗，并把参数摘掉防返回/刷新重复弹', async () => {
@@ -4088,6 +4145,7 @@ describe('BillingPage order history', () => {
           listPurchasedGiftCards: vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false })),
           openPaymentRedirect: vi.fn(async () => ({ success: true })),
           createRefundRequest: vi.fn(async () => ({ ok: false, reason: 'UNSUPPORTED' })),
+          createTaxInvoice: vi.fn(async () => ({ ok: false, reason: 'UNSUPPORTED' })),
           cancelRefundRequest: vi.fn(),
         },
         maker: {
@@ -4438,7 +4496,7 @@ describe('BillingPage order history', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { finishPage = resolve; }));
     render(<BillingPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.history.next' }));
-    await openBillingRequest('invoice');
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
     const title = screen.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
     fireEvent.change(title, { target: { value: 'Draft invoice title' } });
 
@@ -4585,7 +4643,11 @@ describe('BillingPage order history', () => {
     const [firstAction] = await screen.findAllByRole('button', { name: 'billing.orders.invoice.action' });
     fireEvent.click(firstAction);
     const dialog = within(screen.getByRole('dialog'));
-    const title = dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
+    fireEvent.click(dialog.getByRole('radio', { name: 'billing.orders.invoice.selfService.companyTab' }));
+    const title = dialog.getByLabelText('billing.orders.invoice.selfService.companyName');
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.fields.taxId'), {
+      target: { value: '91310000MA1K4ABC2X' },
+    });
     fireEvent.change(title, { target: { value: 'Draft invoice title' } });
     fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
       target: { value: 'draft@example.com' },
@@ -4596,7 +4658,7 @@ describe('BillingPage order history', () => {
       fireEvent.click(dialog.getByRole('button', { name: submitLabel }));
     });
     expect(title).toHaveProperty('value', 'Draft invoice title');
-    expect(dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle')).toBe(title);
+    expect(dialog.getByLabelText('billing.orders.invoice.selfService.companyName')).toBe(title);
     expect(history).toHaveBeenCalledTimes(2);
 
     if (matchesOrder) {
@@ -4829,56 +4891,35 @@ describe('BillingPage order history', () => {
   );
 
   it.each(Object.entries(invoiceLocales))(
-    'shows the policy in the dialog and places title instructions beside the email field for %s',
+    'identifies the personal edition and includes company address instructions in overseas mail for %s',
     async (locale, resources) => {
       await i18n.changeLanguage(locale);
-      install([order({ orderId: 'o-company-reimbursement' })]);
+      install([order({ orderId: 'o-company-reimbursement', currency: 'usd' })]);
       const openExternal = vi.mocked(window.electronAPI.openExternal);
       openExternal
         .mockResolvedValueOnce({ success: false })
         .mockResolvedValueOnce({ success: true });
       uiMocks.confirm.mockResolvedValueOnce(true);
-      const policy = resources.billing.orders.invoice.personalInvoicePolicy.replace(
-        /<\/?strong>/g,
-        '',
-      );
-      if (locale === 'zh-CN') {
-        expect(policy).toBe(
-          'Cindy 个人版充值默认开具个人抬头发票，抬头可填写姓名或“个人”。如需开具企业抬头发票用于公司报销，请提供加盖公司公章的报销说明，并在说明中注明开票抬头。',
-        );
-      }
-
+      const { fields, personalApplication, overseasTitleHint, invoiceTitleHint } = resources.billing.orders.invoice;
       render(<BillingPage />);
       fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
-      const dialog = await screen.findByRole('alertdialog');
-      const policyParagraph = within(dialog).getByText(
-        (_, element) => element?.tagName === 'P' && element.textContent === policy,
-      );
-      expect(policyParagraph.querySelectorAll('strong')).toHaveLength(2);
-      if (locale === 'zh-CN') {
-        expect(
-          Array.from(policyParagraph.querySelectorAll('strong'), (node) => node.textContent),
-        ).toEqual(['个人抬头发票', '加盖公司公章的报销说明']);
-      }
-      fireEvent.click(screen.getByRole('button', { name: 'billing.orders.invoice.sendAction' }));
+      const dialog = within(await screen.findByRole('alertdialog'));
+      expect(dialog.getByText(overseasTitleHint)).toBeTruthy();
+      expect(dialog.getByText(personalApplication)).toBeTruthy();
+      fireEvent.click(dialog.getByRole('button', { name: 'billing.orders.invoice.sendAction' }));
 
       await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(2));
       const mailto = new URL(openExternal.mock.calls[0][0] as string);
       const gmail = new URL(openExternal.mock.calls[1][0] as string);
       const body = mailto.searchParams.get('body');
-      const { fields, invoiceTitleHint } = resources.billing.orders.invoice;
-      expect(body).toContain(`\n${invoiceTitleHint}\n\n`);
-      expect(body).not.toContain(policy);
+      expect(body).toContain(personalApplication);
+      expect(body).toContain(`\n${overseasTitleHint}\n\n`);
+      expect(body).not.toContain(invoiceTitleHint);
       const titlePosition = body!.indexOf(fields.invoiceTitle);
-      const hintPosition = body!.indexOf(invoiceTitleHint);
+      const hintPosition = body!.indexOf(overseasTitleHint);
       expect(titlePosition).toBeGreaterThan(body!.indexOf('o-company-reimbursement'));
       expect(hintPosition).toBeGreaterThan(titlePosition);
       expect(hintPosition).toBeLessThan(body!.indexOf(fields.contact));
-      if (locale === 'zh-CN') {
-        expect(body).toContain(
-          '发票抬头：\n填写说明：个人抬头请填写姓名或“个人”；如需企业抬头用于公司报销，请随邮件附上加盖公司公章、注明开票抬头的报销说明。',
-        );
-      }
       expect(body).toContain('o-company-reimbursement');
       expect(body).not.toContain('{{');
       expect(body).not.toContain('<strong>');
@@ -4889,6 +4930,34 @@ describe('BillingPage order history', () => {
       expect(gmail.searchParams.get('su')).toBe(subject);
     },
   );
+
+  it('returns a company top-up to the legacy mail dialog when the create route is unavailable', async () => {
+    const history = install([order()]);
+    const [record] = (await history()).records;
+    history.mockResolvedValueOnce({ records: [{ ...record, taxInvoice: null }], nextCursor: null, taxInvoiceSupported: true });
+    const submit = vi.fn().mockResolvedValue({ ok: false, reason: 'UNSUPPORTED' });
+    window.electronAPI.billing.createTaxInvoice = submit;
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('radio', { name: 'billing.orders.invoice.selfService.companyTab' }));
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.companyName'), {
+      target: { value: 'Example Test Company' },
+    });
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.fields.taxId'), {
+      target: { value: '91310000MA1K4ABC2X' },
+    });
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
+      target: { value: 'invoice@example.com' },
+    });
+    fireEvent.click(dialog.getByRole('button', { name: 'billing.orders.invoice.selfService.submitAction' }));
+
+    const fallback = within(await screen.findByRole('alertdialog'));
+    expect(fallback.getByText(i18n.t('billing.orders.invoice.personalApplication'))).toBeTruthy();
+    expect(fallback.getByText(i18n.t('billing.orders.invoice.invoiceTitleHint'))).toBeTruthy();
+    expect(window.electronAPI.openExternal).not.toHaveBeenCalled();
+  });
 
   it('opens a prefilled Gmail compose page when the mail app cannot be opened', async () => {
     install([order({ orderId: 'o-gmail-fallback' })]);

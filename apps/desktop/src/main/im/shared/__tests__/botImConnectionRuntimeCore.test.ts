@@ -1,8 +1,11 @@
+import { AsyncResource } from 'node:async_hooks';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { activeOwnerScopeKey, commitVolatileAppSession } from '../../../appSessionState.js';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../../device-link/invoke-context.js';
+import { admitTaskAction, assertTaskActionCurrent, TaskActionAuthorizationError } from '../../../maker-ipc/taskActionAuthorization.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { addBotImConnectionRecord, secretKeyPrefixFor } from '../botImConnectionStore.js';
 import { createTeammateImRuntime, type BotImRuntimePorts, type BotImTransportInstance } from '../botImConnectionRuntimeCore.js';
@@ -106,4 +109,94 @@ it('drains a pending WeChat binding and rejects its saved commit after switching
   await drain;
   expect(ports.writeWechatBinding).not.toHaveBeenCalled();
   expect(stopped).toHaveBeenCalledOnce();
+});
+
+it('creates transports and starts them outside task action and device invocation contexts', async () => {
+  const { runtime } = fixture();
+  const resources: AsyncResource[] = [];
+  const im = () => ({
+    dispose: vi.fn(async () => {}),
+    getOwnerOpenId: () => null,
+    getStatus: () => ({ kind: 'connected' }),
+    onStatusChange: (_listener: (status: IMStatus) => void) => {
+      resources.push(new AsyncResource('synthetic-status-listener'));
+      return () => {};
+    },
+    saveCredentials: async () => {
+      resources.push(new AsyncResource('synthetic-feishu-connect'));
+      return { verdict: 'connected' };
+    },
+    init: async () => {
+      resources.push(new AsyncResource('synthetic-feishu-init'));
+    },
+  });
+  runtime.configureBotImConnectionRuntime({
+    removeWechatCompanionBinding: async () => {},
+    create: () => {
+      resources.push(new AsyncResource('synthetic-feishu-transport'));
+      return { kind: 'feishu', im: im() as never, orchestrator: { unregister: vi.fn() } as never };
+    },
+    settingsIdentity: () => ({ telegramToken: null, feishuAppId: null, wecomBotId: null, dingtalkAppKey: null, discordToken: null }),
+    listKnownGroups: async () => [],
+  });
+  await addBotImConnectionRecord({ botId: 'fixture', channel: 'feishu' });
+  let current = true;
+  const assertCurrentSync = () => { if (!current) throw new TaskActionAuthorizationError(); };
+  const call = {
+    sessionId: 'setup', server: 'cindy_helper' as const, tool: 'manage_teammate_channels',
+    args: { teammate_id: 'companion', operation: { action: 'adopt_personal_bot', channel: 'feishu' } },
+  };
+  const decision = await admitTaskAction(call, {
+    key: 'adoption', ownerInput: true, delegated: true,
+    assertCurrent: async () => assertCurrentSync(), assertCurrentSync,
+  });
+  if (!decision.ok || !decision.run) throw new Error('expected guarded adoption');
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'test', channel: 'adopt' }, () => decision.run!(async () => {
+    await runtime.startBotImConnections();
+    await runtime.addBotImConnection({
+      botId: 'fixture', channel: 'feishu', service: 'feishu', appId: 'app', appSecret: 'secret',
+    });
+  }));
+  current = false;
+  expect(resources.length).toBeGreaterThanOrEqual(4);
+  for (const resource of resources) {
+    expect(resource.runInAsyncScope(() => getDeviceLinkInvokeContext())).toBeNull();
+    await expect(resource.runInAsyncScope(() => assertTaskActionCurrent())).resolves.toBeUndefined();
+    resource.emitDestroy();
+  }
+  const expired = await admitTaskAction(call, {
+    key: 'adoption', ownerInput: true, delegated: true,
+    assertCurrent: async () => assertCurrentSync(), assertCurrentSync,
+  });
+  expect(expired).toMatchObject({ ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED' });
+  await runtime.stopBotImConnections(true);
+});
+
+it('keeps live instance registered until close settles on default release, and detaches first only on bestEffort', async () => {
+  const { runtime, dispose } = fixture();
+  const row = await addBotImConnectionRecord({ botId: 'fixture', channel: 'feishu' });
+  const live = runtime.instantiate(row, () => {});
+  const pending = Promise.withResolvers<void>();
+  dispose.mockImplementationOnce(() => pending.promise);
+  const stopping = runtime.stopBotImConnections(false);
+  expect(runtime.live(row.id)).toBe(live);
+  pending.resolve();
+  await stopping;
+  expect(runtime.live(row.id)).toBeUndefined();
+
+  const second = runtime.instantiate(row, () => {});
+  dispose.mockRejectedValueOnce(new Error('close failed'));
+  await expect(runtime.stopBotImConnections(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  expect(runtime.live(row.id)).toBe(second);
+  await runtime.stopBotImConnections(true);
+  expect(runtime.live(row.id)).toBeUndefined();
+
+  const third = runtime.instantiate(row, () => {});
+  const hung = Promise.withResolvers<void>();
+  dispose.mockImplementationOnce(() => hung.promise);
+  const releasing = runtime.releaseInstance(row.id, third, true);
+  expect(runtime.live(row.id)).toBeUndefined();
+  expect(third.orchestrator.unregister).toHaveBeenCalledTimes(1);
+  hung.resolve();
+  await releasing;
 });

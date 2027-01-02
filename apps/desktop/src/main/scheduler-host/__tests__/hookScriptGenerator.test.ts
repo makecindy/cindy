@@ -5,14 +5,16 @@
  * @vitest-environment node
  */
 
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, realpathSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, readdirSync, realpathSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
 
-import { isCwdIndependentPrGateCommand, shellQuotePath } from '../hookCommandCore';
+import { SchedulerToolRegistry } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerToolRegistry';
+import { registerScheduleSetPreRunHookTool } from '../../../../../../packages/lizi-mcps/src/scheduler/setPreRunHook';
+import { isCwdIndependentPrGateCommand, rebindPreRunHookScript, shellQuotePath } from '../hookCommandCore';
 import { pinHookDirectory } from '../hookScriptFiles';
 
 import {
@@ -37,6 +39,128 @@ const utilitySuccess = (text: string) => ({
   providerId: 'test-provider',
   model: 'test-model',
   transport: 'codex-responses' as const,
+});
+
+describe('schedule script binding', () => {
+  it.runIf(process.platform !== 'win32').each([
+    ["./job.sh '100%'", true, './job.sh', true, true],
+    ['./job.sh "100%"', true, './job.sh', true, true],
+    ['./job.sh 100%', true, './job.sh', false, true],
+    ["./job.sh '100%' > ./out", true, './job.sh', false, true],
+    ['./job.sh "$value%"', true, './job.sh', false, true],
+    ["./job.sh '100%' && ./other", true, './job.sh', false, true],
+    ["'./job%.sh' arg", true, './job%.sh', false, true],
+    ["./job.sh '100%'", false, './job.sh', false, false],
+    ["node --no-warnings ./job.cjs '100%'", true, './job.cjs', false, false],
+  ] as const)('limits literal percent acceptance in %s', (command, scriptMode, operand, canRewrite, executable) => {
+    const rebind = vi.fn((file: string) => file);
+    expect(rebindPreRunHookScript(command, rebind, scriptMode)).toBe(command);
+    expect(rebind).toHaveBeenCalledExactlyOnceWith(operand, canRewrite, executable);
+  });
+
+  it('selects the script operand after supported Node options and leaves arguments untouched', () => {
+    const operand = './job fixture.cjs';
+    const destination = './adopted fixture.cjs';
+    const suffix = `  ${shellQuotePath(operand)} "two words"`;
+    const command = `node --no-warnings -- ${shellQuotePath(operand)}${suffix}`;
+    const rebind = vi.fn(() => destination);
+    expect(rebindPreRunHookScript(command, rebind)).toBe(`node --no-warnings -- ${shellQuotePath(destination)}${suffix}`);
+    expect(rebind).toHaveBeenCalledExactlyOnceWith(operand, true, false);
+
+    const preload = `node --require ${shellQuotePath(operand)} ordinary.cjs`;
+    const retain = vi.fn((file: string) => file);
+    expect(rebindPreRunHookScript(preload, retain)).toBe(preload);
+    expect(retain.mock.calls).toEqual([[operand, false, false], ['ordinary.cjs', true, false]]);
+    retain.mockClear();
+    const optionWithValue = `node --conditions development ${shellQuotePath(operand)}`;
+    expect(rebindPreRunHookScript(optionWithValue, retain)).toBe(optionWithValue);
+    expect(retain).toHaveBeenCalledExactlyOnceWith(operand, true, false);
+  });
+
+  it.each(['-r', '--require', '--require='])('keeps the %s value and only rebinds the main script', (flag) => {
+    const preload = './shared module.cjs';
+    const main = './job fixture.cjs';
+    const argumentsText = `  ${shellQuotePath(main)} "two words"`;
+    const option = flag.endsWith('=') ? shellQuotePath(flag + preload) : flag + ' ' + shellQuotePath(preload);
+    const prefix = `node --no-warnings ${option} -- `;
+    const rebind = vi.fn((file: string) => file === main ? './account.cjs' : file);
+    expect(rebindPreRunHookScript(prefix + shellQuotePath(main) + argumentsText, rebind))
+      .toBe(prefix + shellQuotePath('./account.cjs') + argumentsText);
+    expect(rebind.mock.calls).toEqual([[preload, false, false], [main, true, false]]);
+  });
+
+  it('still checks explicit guest paths after an external operand of an unknown option', () => {
+    const external = './external.cjs';
+    const main = './guest.cjs';
+    const command = `node --future-option ${shellQuotePath(external)} ${shellQuotePath(main)}`;
+    const rebind = vi.fn((file: string) => {
+      if (file === main) throw new Error('Unavailable workspace content');
+      return file;
+    });
+    expect(() => rebindPreRunHookScript(command, rebind)).toThrow('Unavailable workspace content');
+    expect(rebind.mock.calls).toEqual([[external, false, false], [main, false, false]]);
+  });
+
+  it.each(['--conditions ./condition.json', '--conditions=development', '-C development'])(
+    'keeps the condition value and all arguments beyond the main script for %s', (option) => {
+      const main = './job fixture.cjs';
+      const destination = './account.cjs';
+      const suffix = ' ' + shellQuotePath('./guest data.json');
+      const prefix = 'node ' + option + ' ';
+      const rebind = vi.fn(() => destination);
+      expect(rebindPreRunHookScript(prefix + shellQuotePath(main) + suffix, rebind))
+        .toBe(prefix + shellQuotePath(destination) + suffix);
+      expect(rebind).toHaveBeenCalledExactlyOnceWith(main, true, false);
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')('checks only the relative executable operand in script mode', () => {
+    const rebind = vi.fn((file: string) => file);
+    const bare = 'job "./arg"';
+    const direct = './job "original arg"';
+    const interpreter = 'bash ../check.sh "original arg"';
+    expect(rebindPreRunHookScript(bare, rebind, true)).toBe(bare);
+    expect(rebindPreRunHookScript(direct, rebind)).toBe(direct);
+    expect(rebind).not.toHaveBeenCalled();
+
+    expect(rebindPreRunHookScript(interpreter, rebind)).toBe(interpreter);
+    expect(rebind).toHaveBeenLastCalledWith('../check.sh', true, false);
+    expect(rebindPreRunHookScript(direct, rebind, true)).toBe(direct);
+    expect(rebind).toHaveBeenLastCalledWith('./job', true, true);
+
+    const withSuffix = './job.sh "original arg"';
+    expect(rebindPreRunHookScript(withSuffix, rebind)).toBe(withSuffix);
+    expect(rebind).toHaveBeenLastCalledWith('./job.sh', false, false);
+    expect(rebindPreRunHookScript(withSuffix, rebind, true)).toBe(withSuffix);
+    expect(rebind).toHaveBeenLastCalledWith('./job.sh', true, true);
+
+    const glob = './job*.sh "original arg"';
+    expect(rebindPreRunHookScript(glob, rebind, true)).toBe(glob);
+    expect(rebind).toHaveBeenLastCalledWith('./job*.sh', false, true);
+
+    const compound = './job && ./check';
+    expect(rebindPreRunHookScript(compound, rebind, true)).toBe(compound);
+    expect(rebind).toHaveBeenLastCalledWith('./job', false, true);
+    expect(rebind).toHaveBeenCalledTimes(6);
+  });
+
+  it.runIf(process.platform !== 'win32').each([
+    ['./job,local "space arg"', './job,local', true],
+    ['./任务-📁.sh "space arg"', './任务-📁.sh', true],
+    ["'./job*.sh' argument", './job*.sh', true],
+    ['./job*.sh argument', './job*.sh', false],
+    ['./job?.sh argument', './job?.sh', false],
+    ['./job[1].sh argument', './job[1].sh', false],
+    ['./job{1,2}.sh argument', './job{1,2}.sh', false],
+    ['~/job.sh argument', '~/job.sh', false],
+    ['#./job.sh argument', '#./job.sh', false],
+    ['JOB=./job.sh argument', 'JOB=./job.sh', false],
+    ['./job,local "$HOME"', './job,local', false],
+  ] as const)('preserves only literal direct executable operands in %s', (command, operand, literal) => {
+    const rebind = vi.fn((file: string) => file);
+    expect(rebindPreRunHookScript(command, rebind, true)).toBe(command);
+    expect(rebind).toHaveBeenCalledExactlyOnceWith(operand, literal, true);
+  });
 });
 
 describe('extractScriptFromResponse', () => {
@@ -569,6 +693,20 @@ describe('installHookScript(统一安装通道:script/description 双模式 + �
     expect(result.test.exitCode).toBe(2);
   });
 
+  it('installHookScript honors explicit timeoutMs during self-test', async () => {
+    const result = await installHookScript(
+      { maker: null, fallbackDir: path.join(dir, 'fb'), hasSystemNode: async () => true },
+      {
+        script: 'setTimeout(() => process.exit(0), 2000);',
+        scheduleName: 'Slow Hook',
+        workingDir: dir,
+        timeoutMs: 120,
+      },
+    );
+    expect(result.test.timedOut).toBe(true);
+    expect(result.test.decision).toBe('block');
+  });
+
   it('description 模式:走生成器(stub)+ 自测返回 run(exit 0)', async () => {
     const result = await installHookScript(
       {
@@ -639,15 +777,35 @@ describe('运行时探测:缺少 Node 时保留原脚本', () => {
     expect(existsSync(fallbackDir)).toBe(false);
   });
 
-  it('script 模式:hasSystemNode=true → 维持 node 前缀', async () => {
+  it('script 模式:hasSystemNode=true → 维持 node 前缀并透传 workingDir', async () => {
+    const hasSystemNode = vi.fn(async () => true);
     const result = await installHookScript(
       {
         maker: null,
         fallbackDir: path.join(dir, 'fb'),
-        hasSystemNode: async () => true,
+        hasSystemNode,
       },
       { script: 'process.exit(0)', workingDir: dir, scheduleName: 'Plain' },
     );
+    expect(hasSystemNode).toHaveBeenCalledWith({ forceProbe: true, cwd: dir });
+    expect(result.command).toBe(`node ${shellQuote(result.filePath)}`);
+  });
+
+  it('description 模式透传 workingDir 给运行时探测并保留末尾空白', async () => {
+    const spacedDir = process.platform === 'win32' ? dir : path.join(dir, 'spaced ');
+    if (spacedDir !== dir) mkdirSync(spacedDir, { recursive: true });
+    const hasSystemNode = vi.fn(async () => true);
+    const result = await generateHookScript(
+      {
+        maker: fakeMaker,
+        fallbackDir: path.join(dir, 'fb'),
+        hasSystemNode,
+        requestText: async () => utilitySuccess('```js\nprocess.exit(0)\n```'),
+      },
+      { description: 'always run', workingDir: spacedDir, scheduleName: 'Plain' },
+    );
+    expect(hasSystemNode).toHaveBeenCalledWith({ forceProbe: true, cwd: spacedDir });
+    expect(result.filePath).toBe(path.join(spacedDir, 'scripts', 'schedule-checks', 'plain.mjs'));
     expect(result.command).toBe(`node ${shellQuote(result.filePath)}`);
   });
 
@@ -795,6 +953,34 @@ describe('hook installation ownership and admission', () => {
   beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), 'hook-ownership-')); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it.runIf(process.platform === 'darwin')('rejects a linked ancestor instead of reporting a missing or occupied hook file', async () => {
+    const directory = path.join(root, 'physical', 'project');
+    mkdirSync(directory, { recursive: true });
+    const alias = path.join(root, 'alias');
+    symlinkSync(path.dirname(directory), alias, 'dir');
+    const pinned = pinHookDirectory(path.join(alias, 'project'));
+    try {
+      await expect(pinned.access('check.mjs', 'create', 'fixture')).rejects.toThrow('Unsafe or unavailable hook script');
+      await expect(pinned.access('check.mjs', 'read')).rejects.toThrow('Unsafe or unavailable hook script');
+      await expect(pinned.access('check.mjs', 'replace', 'fixture')).rejects.toThrow('Unsafe or unavailable hook script');
+      expect(existsSync(path.join(directory, 'check.mjs'))).toBe(false);
+    } finally {
+      pinned.close();
+    }
+  });
+
+  it.runIf(process.platform === 'darwin')('distinguishes missing reads and actual name collisions on a pinned directory', async () => {
+    const pinned = pinHookDirectory(root);
+    try {
+      expect(await pinned.access('check.mjs', 'read')).toBeNull();
+      expect(await pinned.access('check.mjs', 'create', 'original')).toBe('');
+      expect(await pinned.access('check.mjs', 'create', 'duplicate')).toBeNull();
+      expect(await pinned.access('check.mjs', 'read')).toBe('original');
+    } finally {
+      pinned.close();
+    }
+  });
+
   it.runIf(process.platform === 'win32')('uses Windows path casing for pinned hook reads, replacements and creates', { timeout: 30_000 }, async () => {
     const directory = path.join(root, 'Project');
     mkdirSync(directory);
@@ -884,6 +1070,92 @@ describe('hook installation ownership and admission', () => {
     expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
     expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
     expect(requestText).toHaveBeenCalledTimes(1);
+  });
+
+  describe('updating the script a schedule already runs', () => {
+    const setup = (previousDir: string) => {
+      const workingDir = path.join(root, 'session');
+      mkdirSync(workingDir, { recursive: true });
+      mkdirSync(previousDir, { recursive: true });
+      const previous = path.join(previousDir, 'check.mjs');
+      writeFileSync(previous, 'process.exit(2)\n');
+      const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+      return {
+        workingDir, previous, requestText,
+        deps: { maker: fakeMaker, fallbackDir: path.join(root, 'fallback'), hasSystemNode: async () => true, requestText },
+        input: { workingDir, currentCommand: buildHookCommand(previous), keepCurrentLocation: true },
+      };
+    };
+
+    it.each([
+      ['another project', 'script', ['other', 'scripts', 'schedule-checks']],
+      ['another project', 'description', ['other', 'scripts', 'schedule-checks']],
+      ['a nested checkout', 'script', ['session', 'nested', 'scripts', 'schedule-checks']],
+      ['an unmanaged folder', 'script', ['tools']],
+    ] as const)('stops before writing when it lives in %s (%s)', async (_place, mode, location) => {
+      const f = setup(path.join(root, ...location));
+      const before = readdirSync(f.workingDir);
+
+      await expect(installHookScript(f.deps, {
+        ...f.input, ...(mode === 'script' ? { script: 'process.exit(0)' } : { description: 'Edit the check' }),
+      })).rejects.toThrow('[INVALID_PARAMS] This schedule already runs ' + f.previous);
+
+      expect(readdirSync(f.workingDir)).toEqual(before);
+      expect(readFileSync(f.previous, 'utf8')).toBe('process.exit(2)\n');
+      expect(f.requestText).not.toHaveBeenCalled();
+    });
+
+    it('leaves the session project and the schedule alone until the tool call names a directory', async () => {
+      const f = setup(path.join(root, 'other', 'scripts', 'schedule-checks'));
+      const owner = path.join(root, 'other');
+      const schedule = { id: 'fixture', name: 'check', targetSessionId: 'bound', preRunHook: { command: f.input.currentCommand } };
+      const update = vi.fn(async (_id: string, patch: object) => Object.assign(schedule, patch));
+      const registry = new SchedulerToolRegistry();
+      registerScheduleSetPreRunHookTool(registry, {
+        getScheduler: () => ({ get: async () => schedule, update }) as never,
+        hookScript: { resolveSessionWorkDir: async () => f.workingDir, install: input => installHookScript(f.deps, input) },
+      });
+      const call = async (args: object) => {
+        const result = await registry.call('schedule_set_pre_run_hook', { scheduleId: 'fixture', script: 'process.exit(0)', ...args });
+        return JSON.parse((result.content[0] as { text: string }).text);
+      };
+
+      const stopped = await call({});
+      expect(stopped).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+      expect(stopped.message).toContain('workingDir "' + owner + '"');
+      expect(update).not.toHaveBeenCalled();
+
+      expect(await call({ workingDir: owner })).toMatchObject({ ok: true, data: { attached: true, filePath: f.previous } });
+      expect(schedule.preRunHook.command).toBe(f.input.currentCommand);
+      expect(readFileSync(f.previous, 'utf8')).toBe('process.exit(0)\n');
+      expect(readdirSync(f.workingDir)).toEqual([]);
+    });
+
+    it.each(['script', 'description'] as const)('keeps a %s update in the app data directory and tests it from the project', async mode => {
+      const f = setup(path.join(root, 'fallback'));
+      const source = "process.exit(process.cwd().endsWith('session') ? 0 : 2)";
+      f.requestText.mockResolvedValue(utilitySuccess('```js\n' + source + '\n```'));
+
+      const result = await installHookScript(f.deps, { ...f.input, ...(mode === 'script' ? { script: source } : { description: 'Edit the check' }) });
+
+      expect(result.command).toBe(f.input.currentCommand);
+      expect(readFileSync(f.previous, 'utf8')).toBe(source + '\n');
+      expect(result.test.exitCode).toBe(0);
+      expect(readdirSync(f.workingDir)).toEqual([]);
+    });
+
+    it.each([
+      ['another project', ['other', 'scripts', 'schedule-checks']],
+      ['the app data directory', ['fallback']],
+    ] as const)('recreates a script deleted from %s in the project', async (_place, location) => {
+      const f = setup(path.join(root, ...location));
+      unlinkSync(f.previous);
+
+      const result = await installHookScript(f.deps, { ...f.input, scheduleName: 'check', script: 'process.exit(0)' });
+
+      expect(result.filePath).toBe(path.join(f.workingDir, 'scripts', 'schedule-checks', 'check.mjs'));
+      expect(result.test.exitCode).toBe(0);
+    });
   });
 
   it('still edits a script in place inside the project hooks directory', async () => {

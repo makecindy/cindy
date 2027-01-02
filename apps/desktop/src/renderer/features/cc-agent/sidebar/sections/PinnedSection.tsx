@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import {
   AlignJustify,
   ChevronDown,
@@ -18,6 +18,7 @@ import { SortableList } from '@/components/sidebar/SortableList';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -54,6 +55,7 @@ import {
   useSessionAttentionKinds,
 } from '@/lib/sessionAttentionStore';
 import { sessionRowKey } from '../sessionRowKey';
+import { SidebarSessionLocationContext } from '../useSidebarSessionLocator';
 import { remoteLampOf } from '../../lib/sessionLampAggregation';
 import { useRemoteSessionActivityRevision } from '@/features/device-link/remoteSessionActivityStore';
 import { absorbSessionStarting } from '@/lib/sessionStartingStore';
@@ -103,52 +105,62 @@ function ViewStyleMenu({
 }) {
   const { t } = useTranslation();
   const OPTIONS = VIEW_STYLE_OPTIONS;
+  const sortHeadingId = useId();
+  const displayHeadingId = useId();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent side="bottom" align="end" sideOffset={4} className="min-w-[128px]">
-        <DropdownMenuLabel>{t('ccAgent.sidebar.filterSortByHeading')}</DropdownMenuLabel>
-        {(
-          [
-            {
-              value: 'manual',
-              labelKey: 'ccAgent.sidebar.filterSortBy.manual',
-              Icon: GripVertical,
-            },
-            { value: 'recency', labelKey: 'ccAgent.sidebar.filterSortBy.activity', Icon: Clock },
-          ] as const
-        ).map((opt) => (
-          <DropdownMenuItem
-            key={opt.value}
-            onSelect={() => setSortBy(opt.value)}
-            className={MENU_ITEM_CLASS}
-          >
-            <opt.Icon
-              size={15}
-              strokeWidth={1.75}
-              className="shrink-0 text-[var(--cmd-palette-item-meta)]"
-            />
-            <span className="truncate">{t(opt.labelKey)}</span>
-            {sortBy === opt.value && <Check size={15} className="ml-auto shrink-0" />}
-          </DropdownMenuItem>
-        ))}
+        <DropdownMenuGroup aria-labelledby={sortHeadingId}>
+          <DropdownMenuLabel id={sortHeadingId}>{t('ccAgent.sidebar.filterSortByHeading')}</DropdownMenuLabel>
+          {(
+            [
+              {
+                value: 'manual',
+                labelKey: 'ccAgent.sidebar.filterSortBy.manual',
+                Icon: GripVertical,
+              },
+              { value: 'recency', labelKey: 'ccAgent.sidebar.filterSortBy.activity', Icon: Clock },
+            ] as const
+          ).map((opt) => (
+            <DropdownMenuItem
+              key={opt.value}
+              role="menuitemradio"
+              aria-checked={sortBy === opt.value}
+              onSelect={() => setSortBy(opt.value)}
+              className={MENU_ITEM_CLASS}
+            >
+              <opt.Icon
+                size={15}
+                strokeWidth={1.75}
+                className="shrink-0 text-[var(--cmd-palette-item-meta)]"
+              />
+              <span className="truncate">{t(opt.labelKey)}</span>
+              {sortBy === opt.value && <Check size={15} className="ml-auto shrink-0" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel>{t('ccAgent.sidebar.displayHeading')}</DropdownMenuLabel>
-        {OPTIONS.map((opt) => (
-          <DropdownMenuItem
-            key={opt.value}
-            onSelect={() => setMode(opt.value)}
-            className={MENU_ITEM_CLASS}
-          >
-            <opt.Icon
-              size={15}
-              strokeWidth={1.75}
-              className="shrink-0 text-[var(--cmd-palette-item-meta)]"
-            />
-            <span className="truncate">{t(opt.labelKey)}</span>
-            {mode === opt.value && <Check size={15} className="ml-auto shrink-0" />}
-          </DropdownMenuItem>
-        ))}
+        <DropdownMenuGroup aria-labelledby={displayHeadingId}>
+          <DropdownMenuLabel id={displayHeadingId}>{t('ccAgent.sidebar.displayHeading')}</DropdownMenuLabel>
+          {OPTIONS.map((opt) => (
+            <DropdownMenuItem
+              key={opt.value}
+              role="menuitemradio"
+              aria-checked={mode === opt.value}
+              onSelect={() => setMode(opt.value)}
+              className={MENU_ITEM_CLASS}
+            >
+              <opt.Icon
+                size={15}
+                strokeWidth={1.75}
+                className="shrink-0 text-[var(--cmd-palette-item-meta)]"
+              />
+              <span className="truncate">{t(opt.labelKey)}</span>
+              {mode === opt.value && <Check size={15} className="ml-auto shrink-0" />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -235,6 +247,11 @@ export function PinnedSection({
     return displaySessions.map(session => ({ kind: 'session' as const, id: session.id, session }));
   }) : entries;
   const pendingFocus = usePendingProjectFocus();
+  const locating = useContext(SidebarSessionLocationContext);
+  if (collapsed && locating?.pinned) {
+    setInstantReveal(true);
+    setCollapsed(false);
+  }
   const selfDeviceId = useOptionalAuthDeviceId();
   const [revealNonce, setRevealNonce] = useState<number | null>(null);
   if (collapsed && pendingFocus && pendingFocus.nonce !== revealNonce) {

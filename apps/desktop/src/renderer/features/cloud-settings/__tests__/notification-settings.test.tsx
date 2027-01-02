@@ -236,7 +236,7 @@ it('drops the webhook input when the target goes offline', async () => {
 it('reports a failed WeCom save and keeps the webhook unconfigured', async () => {
   const client = createTrialCloudSettingsClient();
   const original = client.manage!;
-  vi.spyOn(client, 'manage').mockImplementation(async (command) =>
+  const manage = vi.spyOn(client, 'manage').mockImplementation(async (command) =>
     command.operation === 'run'
       ? { kind: 'operation', operationId: command.operationId, phase: 'failed' }
       : original(command),
@@ -266,10 +266,12 @@ it('reports a failed WeCom save and keeps the webhook unconfigured', async () =>
   );
   expect(toast.success).not.toHaveBeenCalled();
   expect(prefs.refresh).not.toHaveBeenCalled();
-  const typed = within(section).getByLabelText('settings.notifications.wecomGroupLabel');
-  await waitFor(() =>
-    expect(live('wecom').getByLabelText('settings.notifications.wecomGroupLabel')).not.toBe(typed),
-  );
+  await waitFor(() => {
+    expect(manage.mock.calls.filter(([command]) => command.operation === 'list')).toHaveLength(2);
+    expect(
+      live('wecom').getByLabelText('settings.notifications.wecomGroupLabel').matches(':disabled'),
+    ).toBe(false);
+  });
   expect(
     (live('wecom').getByLabelText('settings.notifications.wecomGroupLabel') as HTMLInputElement)
       .value,

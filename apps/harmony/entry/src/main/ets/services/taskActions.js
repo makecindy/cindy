@@ -1,5 +1,5 @@
 import { openControllerLink } from './controllerLink';
-import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJIS, parseHostProjectAliasesSnapshot,
+import { HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED, resolveProjectNotificationsMuted, PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJIS, parseHostProjectAliasesSnapshot,
   taskTagNameKey, zhTagNames, enTagNames, readOrcaCollabPolicy, isTeammateProjectPath, projectAliasComparisonKey, resolveProjectIcon, resolveProjectDirectories, parseProjectDirectories, validProjectIcon,
   buildTaskDeepLink, SHARED_TASK_HOST_CHANNEL, patchSessionWithDeleteTarget, buildSharedTaskInvitationLink, deviceLinkApiBaseUrl, isSharedTaskPeer,
   parseOrcaWorkerRoles, sessionPrUrl, parseSessionPrUrl, prNumberLabel, groupUsageCostRows, normalizeUsageCostRows, createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH,
@@ -7,6 +7,7 @@ import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJ
 import { TASK_TAG_COLORS, canUseLocalCodexRateLimitControl, summarizeCodexRateLimitReset, parseOrcaTeamWorkers,
   ORCA_EXECUTION_DEVICES_CHANNEL, INDEFINITE_SNOOZE_UNTIL, taskSnoozeOptions, formatTaskSnoozeTime, parseMobilePiSessionTree, projectDirectoryName, dbToMakerEngineKind } from './protocol.generated';
 import { TaskInputActions } from './taskInputActions';
+import { pluginEnginePermissionModes } from './unifiedModelPicker';
 import { homeTask } from './homeList';
 import { projectMark } from './taskTools';
 import { feedbackError } from './interfaceFeedback';
@@ -57,6 +58,9 @@ export class TaskActions extends TaskInputActions {
     if (!this.task || ws.state.device !== this.host || !ws.state.linked ||
         isSharedTaskPeer(this.host) || isSharedTaskPeer(this.row.canonicalDeviceId)) throw unavailable();
     if (ws.state.task !== this.task || !ws.state.taskTools || ws.botSession) throw unavailable();
+  }
+  active() {
+    try { this.guard(); return true; } catch { return false; }
   }
   async call(channel, args) {
     this.guard();
@@ -304,7 +308,7 @@ export class TaskActions extends TaskInputActions {
         id: String(p.id || p.name),
         name: String(p.name || p.title || p.id),
         version: String(p.version || ''),
-        enabled: p.enabled !== false,
+        enabled: (p.effectiveEnabled ?? p.enabled) !== false,
         description: String(p.description || ''),
         toolCount: Array.isArray(p.tools) ? p.tools.length : Number(p.toolCount || 0),
       }));
@@ -337,18 +341,22 @@ export class TaskActions extends TaskInputActions {
   async project() {
     const path = this.row.workspaceKind === 'dialogue' ? '' : homeTask(this.row).project;
     this.projectEditor = new ProjectSettings(path, this.row.remoteHostId, this.ws.session?.id,
-      (ch, args) => this.call(ch, args), async key => {
+      (ch, args) => this.call(ch, args), async (key, snapshot, changedMark) => {
+        this.guard();
+        const home = this.ws.home;
+        const peer = home?.peers?.get(this.host);
+        if (peer) await home.applyProjectSnapshot(peer, snapshot);
+        if (!changedMark) return;
         const mark = await projectMark((ch,args) => this.call(ch,args),key,this.ws.session.id,projectDirectoryName(path));
         this.guard();
         this.ws.show({ taskMark:mark });
-        this.ws.home?.peers?.get(this.host)?.refreshProjects?.();
       });
     return this.projectEditor.project();
   }
-  async saveProject(name, icon, directories) {
+  async saveProject(name, icon, directories, notificationsMuted) {
     this.guard();
     if (!this.projectEditor) throw unavailable();
-    return this.projectEditor.saveProject(name, icon, directories);
+    return this.projectEditor.saveProject(name, icon, directories, notificationsMuted);
   }
   async modes() {
     const caps = await this.capabilities();
@@ -361,8 +369,26 @@ export class TaskActions extends TaskInputActions {
     }
     return {plan,collab};
   }
-  async capabilities() { return this.call('maker:get-capabilities', [this.ws.state.agent]); }
+  async capabilities() {
+    if (this.ws.state.agent !== 'acp') return this.call('maker:get-capabilities', [this.ws.state.agent]);
+    const optionalList = err => {
+      if (!['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'NOT_FOUND'].includes(err?.code)) throw err;
+      return [];
+    };
+    const probe = rowsOf(await this.call('maker:list-available-agents', []).catch(optionalList)).find(id => ['claude-code', 'codex', 'pi'].includes(id)) || 'claude-code';
+    const [hostCaps, engines] = await Promise.all([this.call('maker:get-capabilities', [probe]), this.call('maker:list-plugin-engines', []).catch(optionalList)]);
+    return { supportsOrcaWorkerPermissionMode: !!hostCaps?.supportsOrcaWorkerPermissionMode, planMode: { supported: false }, permissionModes: pluginEnginePermissionModes(engines, this.ws.state.provider || this.row.providerId) };
+  }
   async plan(on) {
+    const ws = this.ws, { planEnabled, permission } = ws.state;
+    ws.show({planEnabled:on});
+    try { await this.writePlan(on,permission); }
+    catch (error) {
+      if (this.active()) ws.show({planEnabled,permission});
+      throw error;
+    }
+  }
+  async writePlan(on,previous) {
     const caps = await this.capabilities();
     if (caps?.planMode?.supported === true) {
       await this.call('maker:set-plan-mode',[this.task,on]);
@@ -373,7 +399,6 @@ export class TaskActions extends TaskInputActions {
     const choices = rowsOf(caps?.permissionModes).map(p => p.id);
     if (!choices.includes('plan')) throw unavailable();
     const fallback = choices.find(id => id && id !== 'plan') || 'ask';
-    const previous = this.ws.state.permission;
     const mode = on ? 'plan' : this.ws.legacyPlan?.previous || fallback;
     const reply = await this.call('maker:set-permission-mode',[this.task,mode]);
     if (reply?.ok === false || reply?.superseded || reply?.deferred) throw unavailable();
@@ -536,13 +561,24 @@ export class TaskActions extends TaskInputActions {
     const row = await this.call('local-db:sessions:get',[this.task]);
     if (row?.id === this.task) { this.ws.taskRow = this.row = row; this.ws.show({collabActive:row.orcaRole === 'lead'}); }
   }
+  goalAfter(goal, action) {
+    if (action === 'clear') return {...goal,title:'',state:''};
+    return {...goal,state:action === 'pause' ? 'paused' : 'active',reason:''};
+  }
   async goal(action, objective, limits) {
     const read = () => this.call('maker:goal:get-status',[this.task]);
     if (action === 'set') {
       if (!objective.trim() || await read()) throw unavailable();
       await this.call('maker:goal:set',[{ sessionId:this.task, objective:objective.trim(), ...(limits ? {limits} : {}) }]);
     } else if (['pause','resume','clear'].includes(action)) {
-      await this.call('maker:goal:' + action,[this.task]);
+      const { ws } = this, { goalTitle, goalStatus } = ws.state, epoch = ws.goalEpoch;
+      const next = this.goalAfter({title:goalTitle,state:goalStatus},action);
+      ws.show({goalTitle:next.title,goalStatus:next.state});
+      try { await this.call('maker:goal:' + action,[this.task]); }
+      catch (error) {
+        if (this.active() && ws.goalEpoch === epoch) ws.show({goalTitle,goalStatus});
+        throw error;
+      }
     }
     const epoch = this.ws.goalEpoch, query = (this.ws.goalRead || 0)+1;
     this.ws.goalRead = query;
@@ -649,6 +685,10 @@ export class TaskActions extends TaskInputActions {
   }
 }
 
+export function supportsProjectMute(snap) {
+  return snap?.settingsSupported === true && snap.settingsVersion >= HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
+}
+
 export class ProjectSettings {
   constructor(path, remote, owner, call, changed) {
     this.path = path;
@@ -666,23 +706,39 @@ export class ProjectSettings {
     const name = snap.aliases.find(row => projectAliasComparisonKey(row.projectKey, snap.platform) === comparison)?.alias || '';
     const icon = resolveProjectIcon(snap,key) || '';
     const directories = resolveProjectDirectories(snap,key) || [];
-    this.projectInfo = { key, snap, name, icon, directories };
-    return { name, icon, defaultName:project.split(/[\\/]/).filter(Boolean).pop() || project, directories,
+    const notificationsMuted = resolveProjectNotificationsMuted(snap, key);
+    this.projectInfo = { key, snap, name, icon, directories, notificationsMuted };
+    return { name, icon, notificationsMuted, allowMute: supportsProjectMute(snap), defaultName:project.split(/[\\/]/).filter(Boolean).pop() || project, directories,
       icons:PROJECT_EMOJIS, allowDirectories:(snap.settingsVersion || 0) >= 2, allowAddDirectory:(snap.settingsVersion || 0) >= 6 };
   }
-  async saveProject(name, icon, directories) {
+  async setNotificationsMuted(muted) {
+    const profile = await this.project();
+    if (!profile.allowMute) throw unavailable();
+    if (profile.notificationsMuted === muted) return this.changed(this.key, this.projectInfo.snap, false);
+    await this.saveProject(profile.name, profile.icon, profile.directories, muted);
+  }
+  async saveProject(name, icon, directories, notificationsMuted) {
     const info = this.projectInfo;
     if (!info || (icon && icon !== info.icon && !validProjectIcon(icon))) throw unavailable();
     const value = {};
     if (name.trim() !== info.name) value.name = name.trim();
     if (icon !== info.icon) value.icon = icon || null;
+    if (notificationsMuted !== undefined && notificationsMuted !== info.notificationsMuted) {
+      if (typeof notificationsMuted !== 'boolean' || !supportsProjectMute(info.snap)) throw unavailable();
+      value.notificationsMuted = notificationsMuted;
+    }
     if (JSON.stringify(info.directories) !== JSON.stringify(directories)) {
       if ((info.snap.settingsVersion || 0) < 6 && directories.some(d => !info.directories.some(old => old.path === d.path))) throw unavailable();
       value.directories = parseProjectDirectories(directories);
       if (!value.directories) throw unavailable();
     }
     if (!Object.keys(value).length) return;
-    await this.call(PROJECT_SETTINGS_SET_CHANNEL, [{ projectKey:info.key, field:'profile', value, ...info.snap.ownerStamp }]);
-    await this.changed(info.key);
+    const saved = await this.call(PROJECT_SETTINGS_SET_CHANNEL, [{ projectKey:info.key, field:'profile', value, ...info.snap.ownerStamp }]);
+    const snapshot = parseHostProjectAliasesSnapshot(saved) ||
+      parseHostProjectAliasesSnapshot(await this.call(PROJECT_ALIASES_GET_CHANNEL, []));
+    if (snapshot?.ownerStamp?.dataOwnerId !== this.owner || snapshot.ownerStamp.ownerGeneration !== info.snap.ownerStamp.ownerGeneration ||
+        (value.notificationsMuted !== undefined && (!supportsProjectMute(snapshot) ||
+          resolveProjectNotificationsMuted(snapshot, info.key) !== value.notificationsMuted))) throw unavailable();
+    await this.changed(info.key, snapshot, 'icon' in value || 'name' in value);
   }
 }

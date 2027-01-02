@@ -10,6 +10,7 @@ import { deviceName } from '../device-link/deviceName.js';
 import { getResolvedMainLocale, rawMainString } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
+import { stringifyWellFormedJson } from '../utils/nativeJson.js';
 import type { QuotaOverviewBuild, QuotaOverviewService } from './service.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
 
@@ -68,12 +69,14 @@ function contentKey(store: DesktopWidgetStore): string {
   const state = store.states[LOCAL_ID];
   if (!state) return 'empty';
   const { generatedAtMs: _generated, updatedAtMs: _updated, ...snapshot } = state.snapshot;
+  const readings = (sources: MobileUsageWidgetSnapshot['sources']) => sources.map(({ when, ...source }) =>
+    source.kind === 'subscription' && source.resetsAtMs === null && !source.stale
+      ? { ...source, when } : source);
   return JSON.stringify({
     name: state.deviceName,
     ...snapshot,
-    sources: snapshot.sources.map(({ when, ...source }) =>
-      source.kind === 'subscription' && source.resetsAtMs === null && !source.stale
-        ? { ...source, when } : source),
+    sources: readings(snapshot.sources),
+    routing: snapshot.routing?.scopes.map(scope => ({ id: scope.id, sources: readings(scope.sources) })),
   });
 }
 
@@ -149,7 +152,7 @@ export class DesktopWidgets {
   private publishSnapshot(snapshot: MobileUsageWidgetSnapshot | null): void {
     const now = this.deps.now();
     const store = buildDesktopWidgetStore(snapshot, this.deps.deviceName(), now);
-    const contents = JSON.stringify(store);
+    const contents = stringifyWellFormedJson(store);
     if (contents !== this.written) {
       try {
         this.deps.write(path.join(this.deps.dataDir, STORE_FILE), contents);

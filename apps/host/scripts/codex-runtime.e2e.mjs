@@ -115,7 +115,7 @@ const { openOwnerDatabase } = await import('../../desktop/src/main/localDb/start
 const { createDbClientForHandle } = await import('../../desktop/src/main/localDb/client/createDbClientForHandle.ts');
 const { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } = await import('../../desktop/src/main/localDb/client/current.ts');
 const { OwnerSessionStorage } = await import('../../desktop/src/main/localDb/sessionStorageAdapter.ts');
-const { createAvailabilityPolicy } = await import('../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts');
+const { createHostGroupStorage } = await import('../src/assembly/provider-group-storage.ts');
 const { createCustomProvider } = await import('../../desktop/src/main/maker-host/custom-provider-store.ts');
 const { setSessionProvider, clearSessionProvider } = await import('../../desktop/src/main/maker-host/session-provider-store.ts');
 const { customProviderSecretStorageKey } = await import('../../desktop/src/shared/providerSecrets.ts');
@@ -179,8 +179,8 @@ try {
   memory = createHostMemoryManager({ userDataDir: profile, ownerId });
   if (memory.isEnabled()) await memory.enable({ skipAgentSync: true });
   mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
-  runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: binary, config, modelAccess, mcp,
-    availabilityPolicy: createAvailabilityPolicy(async () => { throw new Error('Unexpected share mutation'); }), publish: () => {},
+  runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: () => binary, config, modelAccess, mcp,
+    groupStorage: createHostGroupStorage(() => null), publish: () => {},
   });
   const realPrepare = runtime.deps.prepareCodexExtraSpawnConfig;
   runtime.deps.prepareCodexExtraSpawnConfig = async (...args) => {
@@ -204,7 +204,7 @@ try {
     threadRegistrations.push(args);
   };
   graph = createHostAgentGraph({ userDataDir: profile, providerConfig: config, gateway: modelAccess.gateway,
-    codexBinaryPath: binary, codexRuntime: runtime, mcpRuntime: mcp, makerMemory: memory,
+    codexBinaryPath: () => binary, codexRuntime: runtime, mcpRuntime: mcp, makerMemory: memory,
     mcpProviders: createHostMemoryMcpProviders(memory, { readsAccountHistory: async () => false, deviceId: () => '' }),
     storage: new OwnerSessionStorage({ db: () => database }),
   });

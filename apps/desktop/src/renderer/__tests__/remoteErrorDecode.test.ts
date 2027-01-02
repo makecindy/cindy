@@ -1,12 +1,45 @@
 import { describe, expect, it, vi } from 'vitest';
-import { pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
+import { parseAgentErrorCode, pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
 
 import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, makerChatStore } from '@/lib/makerChatStore';
 import { sharedTaskRecoveryError, sharedTaskRecoveryFor } from '../../shared/sharedTaskRecovery';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
+import { chatRemoteErrorGuidanceKey } from '@/lib/autoReviewUnavailableGuidance';
+import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { i18n } from '@/i18n';
 
 describe('decodeRemoteErrorMessage', () => {
+  it.each(['', "Error invoking remote method 'maker:input:enqueue': Error: [IPC_ERROR] LAZY_CREATE_FAILED: "])(
+    'keeps an owner limit on the refused send and accepts one manual send after recovery (%s)', async prefix => {
+      const raw = prefix + '[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.';
+      const id = prefix ? 'owner-limit-wrapped' : 'owner-limit-direct';
+      const enqueue = vi.fn().mockRejectedValueOnce(new Error(raw));
+      vi.stubGlobal('window', { dispatchEvent: vi.fn(), electronAPI: { maker: { input: { enqueue },
+        autoTitle: vi.fn().mockResolvedValue({ applied: true, done: true }) } } });
+      try {
+        const send = () => makerChatStore.sendMessage(id, 'hello', 'test-model', 'medium', 'auto', '/test');
+        expect(await send()).toBe(false);
+        expect(makerChatStore.getSnapshot(id).error).toBe(raw);
+        expect(decodeRemoteErrorMessage(raw)).toBe(i18n.t('chat.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED'));
+        expect(sharedTaskRecoveryFor(raw, 'share:provider')).toBeUndefined();
+        expect(enqueue).toHaveBeenCalledOnce();
+        enqueue.mockResolvedValueOnce({ sessionId: id, pendingQueue: [], queuePaused: false, error: null });
+        expect(await send()).toBe(true);
+        expect(makerChatStore.getSnapshot(id).error).toBeFalsy();
+        expect(enqueue).toHaveBeenCalledTimes(2);
+      } finally { vi.unstubAllGlobals(); }
+    },
+  );
+
+  it('keeps the member token pause distinct from provider quota recovery', () => {
+    const raw = '[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.';
+    const banner = remoteErrorMessageForBanner(new Error(raw));
+    expect(sharedTaskRecoveryFor(banner, 'share:provider')).toBeUndefined();
+    expect(banner).toBe(raw);
+    expect(sharedTaskRecoveryFor('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] Provider usage limit reached', 'share:provider')).toBeUndefined();
+    expect(sharedTaskRecoveryFor('Provider usage limit reached', 'share:provider')).toBe('budget');
+  });
+
   it.each(['TIMEOUT', 'LINK_BUSY', 'UNRESPONSIVE'])('retains remote %s through an enqueue rejection without replay', async cause => {
     const code = `REMOTE_AGENT_${cause}`;
     const raw = `LAZY_CREATE_FAILED: [${code}] transport diagnostic`;
@@ -132,7 +165,7 @@ describe('decodeRemoteErrorMessage', () => {
 });
 
 describe('remote session limit guidance', () => {
-  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('decodes %s inside lazy-create failures', reason => {
+  it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT', 'MEMBER_RELAY_RATE'])('decodes %s inside lazy-create failures', reason => {
     const message = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_BUSY] [' + reason + '] limit reached';
     expect(decodeRemoteErrorMessage(message)).toBe(i18n.t('chat.remoteError.REMOTE_AGENT_' + reason));
     expect(remoteErrorMessageForBanner(message)).toBe(message);
@@ -195,5 +228,30 @@ describe('a send refused while a desktop app uses the Host data', () => {
     'plain failure text',
   ])('passes other errors through as before: %s', raw => {
     expect(remoteErrorMessageForBanner(raw)).toBe(raw);
+  });
+});
+
+describe('a computer whose Cindy is not running', () => {
+  const DIRECT = '这台电脑上的 Cindy 没有运行，请在那台电脑上打开。';
+  const AGENT = '运行 Agent 的电脑上的 Cindy 没有运行，请在那台电脑上打开。';
+  it.each([
+    ['CINDY_UPSTREAM_DISCONNECTED', DIRECT],
+    ['[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED', DIRECT],
+    ["Error invoking remote method 'device-link:invoke': Error: CINDY_UPSTREAM_DISCONNECTED", DIRECT],
+    ['[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=abc; channel=maker:remote-agent:v1', AGENT],
+  ])('explains %s', async (raw, text) => {
+    await i18n.changeLanguage('zh-CN');
+    expect(decodeRemoteErrorMessage(raw)).toBe(text);
+    expect(i18n.t(mapIpcErrorToI18nKey(new Error(raw), { namespace: 'settings.any', fallback: 'settings.any.failed' }))).toBe(text);
+    expect(i18n.t(chatRemoteErrorGuidanceKey(parseAgentErrorCode(raw)?.code, null, raw)!)).toBe(text);
+  });
+
+  it.each([
+    'CINDY_APP_UPGRADING',
+    "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_DEVICE_OFFLINE] offline",
+    "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_TIMEOUT] timed out",
+  ])('does not claim so for %s', (raw) => {
+    expect(decodeRemoteErrorMessage(raw)).not.toContain('没有运行');
+    expect(mapIpcErrorToI18nKey(new Error(raw), { fallback: 'x' })).not.toContain('NotRunning');
   });
 });

@@ -8,6 +8,7 @@ export function capAppend(current: string, chunk: string, cap: number): string {
 
 const WIN32_TASKKILL_MAX_ATTEMPTS = 3;
 const WIN32_TASKKILL_RETRY_DELAY_MS = 150;
+const WIN32_TASKKILL_ATTEMPT_TIMEOUT_MS = 2_000;
 
 export interface KillProcessTreeOptions {
   requireWindowsIdentityBoundTermination?: boolean;
@@ -35,9 +36,29 @@ function killWindowsTreeBestEffort(
     return;
   }
   try {
-    const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true });
+    const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    killer.unref?.();
     let attemptFinished = false;
+    const clearAttemptTimeout = (): void => {
+      clearTimeout(attemptTimer);
+    };
+    const onTimeout = (): void => {
+      if (attemptFinished) return;
+      attemptFinished = true;
+      try {
+        killer.kill?.('SIGKILL');
+      } catch {
+      }
+      if (!childExited(child)) killDirectChild(child);
+      onSettled?.(false);
+    };
+    const attemptTimer = setTimeout(onTimeout, WIN32_TASKKILL_ATTEMPT_TIMEOUT_MS);
+    attemptTimer.unref?.();
     const onFailure = (): void => {
+      clearAttemptTimeout();
       if (attemptFinished) return;
       attemptFinished = true;
       if (childExited(child)) {
@@ -55,6 +76,7 @@ function killWindowsTreeBestEffort(
       }
     };
     killer.on('exit', (code) => {
+      clearAttemptTimeout();
       if (code !== 0) {
         onFailure();
         return;

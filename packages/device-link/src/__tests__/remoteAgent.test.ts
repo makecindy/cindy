@@ -1,5 +1,7 @@
+import { isBestEffortTeardownInvoke } from '../invokePolicy.js';
 import { describe, expect, it } from 'vitest';
 import {
+  bypassInvokeScheduling,
   PROVIDER_GROUP_REMOTE_CHANNEL,
   REMOTE_AGENT_CHANNEL,
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
@@ -27,6 +29,12 @@ it.each([true, false, undefined, 'false'])('parses the optional live capacity hi
     .toBe(typeof value === 'boolean' ? value : undefined);
 });
 
+it.each([true, false, undefined, 'true', 1])('accepts shared workspace support only for literal true (%s)', value => {
+  const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+  expect(parseRemoteAgentCaps({ ...caps, deviceShareWorkspace: value }).deviceShareWorkspace)
+    .toBe(value === true ? true : undefined);
+});
+
 describe('shared image request', () => {
   const request = {
     op: 'shared-image', action: 'start', requestId: runId, providerId: 'openai',
@@ -47,6 +55,51 @@ describe('shared image request', () => {
     expect(parseRemoteAgentRequest(read)).toEqual(read);
     expect(() => parseRemoteAgentRequest({ ...read, offset: -1 })).toThrow('REMOTE_AGENT_INVALID');
     expect(() => parseRemoteAgentRequest({ ...read, requestId: '../owner' })).toThrow('REMOTE_AGENT_INVALID');
+  });
+});
+
+describe('remote utility text request', () => {
+  const start = {
+    op: 'utility-text', action: 'start', requestId: runId, providerId: 'openai', agentKind: 'codex',
+    model: 'gpt-6-luna', prompt: 'Name this chat',
+  };
+  const relay = 'a'.repeat(32);
+
+  it('round-trips every action and drops unknown fields', () => {
+    const full = {
+      ...start, systemPrompt: 'Be brief', responseInstructions: 'One line', maxTokens: 32, timeoutMs: 12_000,
+      reasoningEffort: 'minimal', disableReasoning: true, relay, reshareKey: 'b'.repeat(32),
+    };
+    expect(parseRemoteAgentRequest({ ...start, extraField: 'ignored' })).toEqual(start);
+    expect(parseRemoteAgentRequest(full)).toEqual(full);
+    for (const request of [
+      { op: 'utility-text', action: 'list' },
+      { op: 'utility-text', action: 'list', relay, reshareKey: 'b'.repeat(32) },
+      { op: 'utility-text', action: 'read', requestId: runId },
+      { op: 'utility-text', action: 'release', requestId: runId, relay },
+    ]) expect(parseRemoteAgentRequest(request)).toEqual(request);
+  });
+
+  it.each([
+    ['an unknown agent', { agentKind: 'other' }],
+    ['an empty prompt', { prompt: '' }],
+    ['an oversized prompt', { prompt: 'x'.repeat(200_001) }],
+    ['oversized instructions', { systemPrompt: 'x'.repeat(32_769) }],
+    ['a zero token limit', { maxTokens: 0 }],
+    ['an excessive timeout', { timeoutMs: 60_001 }],
+    ['an unknown effort', { reasoningEffort: 'xhigh' }],
+    ['a non-boolean reasoning flag', { disableReasoning: 'yes' }],
+    ['a malformed relay', { relay: '../bad' }],
+    ['a reshare key without a relay', { reshareKey: relay }],
+  ])('rejects %s', (_label, change) => {
+    expect(() => parseRemoteAgentRequest({ ...start, ...change })).toThrow('REMOTE_AGENT_INVALID');
+  });
+
+  it('parses the optional capability', () => {
+    const caps = { version: 1, maxRuns: 10, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+    expect(parseRemoteAgentCaps(caps).utilityText).toBeUndefined();
+    expect(parseRemoteAgentCaps({ ...caps, utilityText: true }).utilityText).toBe(true);
+    expect(parseRemoteAgentCaps({ ...caps, utilityText: 'true' }).utilityText).toBeUndefined();
   });
 });
 
@@ -478,6 +531,58 @@ describe('remote agent channel', () => {
       .toThrow('REMOTE_AGENT_INVALID');
   });
 
+  it('keeps only bounded cooling details for model failures from newer hosts', () => {
+    const code = 'REMOTE_AGENT_MODEL_UNAVAILABLE';
+    const model = 'test/model';
+    const message = 'model temporarily unavailable';
+    const resetAtMs = 1_900_000_000_000;
+    const read = (providerGroupCooling: unknown, failureCode = code) => {
+      const error = { code: failureCode, message, providerGroupCooling };
+      const result = parseRemoteAgentStreamItem(JSON.stringify({ t: 'start-failed', error }));
+      if (result?.t !== 'start-failed') throw new Error('expected a startup failure');
+      return result.error;
+    };
+    expect(read({ model, resetAtMs, extra: 'discard' })).toEqual({ code, message, providerGroupCooling: { model, resetAtMs } });
+    for (const invalid of [
+      undefined, null, [], { model: {}, resetAtMs }, { model: '   ', resetAtMs },
+      { model: 'x'.repeat(513), resetAtMs }, { model: 'x\nmodel=y', resetAtMs },
+      { model, resetAtMs: '12' }, { model, resetAtMs: 0 }, { model, resetAtMs: 1.1 },
+      { model, resetAtMs: Number.MAX_SAFE_INTEGER },
+    ]) expect(read(invalid)).toEqual({ code, message });
+    expect(read({ model, resetAtMs }, 'OTHER')).toEqual({ code: 'OTHER', message });
+  });
+
+  it('keeps only allowlisted dispatch diagnostics for call rejections', () => {
+    const parse = (t: 'result' | 'start-failed', error: Record<string, unknown>) => parseRemoteAgentStreamItem(JSON.stringify(
+      t === 'result' ? { t, callId: otherId, ok: false, error } : { t, error },
+    ));
+    expect(parse('result', {
+      code: 'TURN_DISPATCH_REJECTED',
+      message: 'test refusal',
+      dispatchDiagnostic: 'acp-image-prompt-too-large',
+      upstreamStatus: 418,
+      privateDetail: 'example',
+    })).toEqual({
+      t: 'result',
+      callId: otherId,
+      ok: false,
+      error: { code: 'TURN_DISPATCH_REJECTED', message: 'test refusal', dispatchDiagnostic: 'acp-image-prompt-too-large' },
+    });
+    for (const [frameType, code, dispatchDiagnostic] of [
+      ['result', 'TURN_DISPATCH_REJECTED', undefined],
+      ['result', 'TURN_DISPATCH_REJECTED', 'future-diagnostic'],
+      ['result', 'TURN_DISPATCH_REJECTED', 'arbitrary peer text'],
+      ['result', 'AGENT_ERROR', 'acp-image-prompt-too-large'],
+      ['start-failed', 'TURN_DISPATCH_REJECTED', 'acp-image-prompt-too-large'],
+    ] as const) {
+      expect(parse(frameType, {
+        code, message: 'test refusal', dispatchDiagnostic, upstreamStatus: 418, privateDetail: 'example',
+      })).toEqual(frameType === 'result'
+        ? { t: 'result', callId: otherId, ok: false, error: { code, message: 'test refusal' } }
+        : { t: 'start-failed', error: { code, message: 'test refusal' } });
+    }
+  });
+
   it('validates host replies and read results', () => {
     expect(parseRemoteAgentReply({ type: 'http', status: 200, headers: [], body: 'YQ==' })).toEqual({ type: 'http', status: 200, headers: [], body: 'YQ==' });
     expect(() => parseRemoteAgentReply({ type: 'http', status: 42, headers: [] })).toThrow();
@@ -487,6 +592,30 @@ describe('remote agent channel', () => {
     expect(parseRemoteAgentCaps({ version: 1, agents: [{ kind: 'pi', available: true }, { kind: 'x' }], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 10 }))
       .toEqual({ version: 1, agents: [{ kind: 'pi', available: true }], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 10 });
     expect(remoteAgentErrorCode('[REMOTE_AGENT_BUSY] x')).toBe('REMOTE_AGENT_BUSY');
+    expect(remoteAgentErrorCode('[REMOTE_AGENT_CACHE_MISS] expired')).toBe('REMOTE_AGENT_CACHE_MISS');
+    const validSha = 'a'.repeat(64);
+    expect(parseRemoteAgentCaps({
+      version: 1,
+      agents: [],
+      maxRuns: 16,
+      uploadChunkBytes: 1024,
+      maxPayloadBytes: 2048,
+      personalFileCache: {
+        digests: {
+          '.agents/skills/alpha': validSha,
+          '../escape/alpha': validSha,
+          '.agents/skills/too/deep': validSha,
+          '.agents/skills/badhash': 'short',
+        },
+        managedDigests: {
+          'cindy:pr': validSha,
+          'invalid': validSha,
+        },
+      },
+    }).personalFileCache).toEqual({
+      digests: { '.agents/skills/alpha': validSha },
+      managedDigests: { 'cindy:pr': validSha },
+    });
     expect(remoteAgentErrorCode('[REMOTE_AGENT_PEER_TOO_OLD] update')).toBe('REMOTE_AGENT_PEER_TOO_OLD');
     expect(remoteAgentErrorCode('[REMOTE_AGENT_SOMETHING] x')).toBeNull();
   });
@@ -517,10 +646,55 @@ it('negotiates native-history transfer without making mutations retryable on old
   expect(parseRemoteAgentCaps({ ...caps, nativeHistoryTransfer: true }).nativeHistoryBackup).toBeUndefined();
   expect(parseRemoteAgentCaps({ ...caps, nativeHistoryBackup: true }).nativeHistoryBackup).toBe(true);
   expect(parseRemoteAgentCaps({ ...caps, nativeHistoryBackup: 'yes' }).nativeHistoryBackup).toBeUndefined();
+  expect(parseRemoteAgentCaps({ ...caps, nativeHistoryTransfer: true }).nativeHistoryClaudeAccountCheck).toBeUndefined();
+  expect(parseRemoteAgentCaps({ ...caps, nativeHistoryClaudeAccountCheck: true }).nativeHistoryClaudeAccountCheck).toBe(true);
+  expect(parseRemoteAgentCaps({ ...caps, nativeHistoryClaudeAccountCheck: 'yes' }).nativeHistoryClaudeAccountCheck).toBeUndefined();
   const request = { op: 'native-history', sessionId: 'task', command: { action: 'export', kind: 'codex', nativeId: runId } };
   expect(parseRemoteAgentRequest({ ...request, workingDir: '/owner' })).toEqual(request);
   expect(() => parseRemoteAgentRequest({ ...request, sessionId: '../task' })).toThrow('REMOTE_AGENT_INVALID');
   expect(() => parseRemoteAgentRequest({ ...request, command: null })).toThrow('REMOTE_AGENT_INVALID');
   expect(isRemoteAgentReadInvoke(REMOTE_AGENT_CHANNEL, [request])).toBe(false);
   expect(isPeerResetRetryableInvoke(REMOTE_AGENT_CHANNEL, [request])).toBe(false);
+});
+
+describe('single-turn remote text', () => {
+  const start = {
+    op: 'text', action: 'start', requestId: runId, providerId: 'local-model', model: 'sample',
+    agentKind: 'pi', prompt: '你好', systemPrompt: '简短回答', maxTokens: 4096, disableReasoning: true,
+  };
+
+  it('allows only text release to bypass a saturated foreground queue', () => {
+    const release = { op: 'text', action: 'release', requestId: runId };
+    for (const request of [
+      { op: 'text' }, start, { op: 'text', action: 'read', requestId: runId, offset: 0 },
+      { op: 'decisions', action: 'release', requestId: runId }, { op: 'release', requestId: runId },
+    ]) {
+      expect(bypassInvokeScheduling({ channel: REMOTE_AGENT_CHANNEL, args: [request] })).toBe(false);
+      expect(isBestEffortTeardownInvoke(REMOTE_AGENT_CHANNEL, [request])).toBe(false);
+    }
+    expect(bypassInvokeScheduling({ channel: PROVIDER_GROUP_REMOTE_CHANNEL, args: [release] })).toBe(false);
+    expect(bypassInvokeScheduling({ channel: REMOTE_AGENT_CHANNEL, args: [release] })).toBe(true);
+    expect(isBestEffortTeardownInvoke(PROVIDER_GROUP_REMOTE_CHANNEL, [release])).toBe(false);
+    expect(isBestEffortTeardownInvoke(REMOTE_AGENT_CHANNEL, [release])).toBe(true);
+  });
+
+  it('negotiates explicit support and keeps only generation fields', () => {
+    const caps = { version: 1, maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 8192 };
+    expect(parseRemoteAgentCaps({ ...caps, text: true }).text).toBe(true);
+    expect(parseRemoteAgentCaps({ ...caps, text: 'true' }).text).toBeUndefined();
+    expect(parseRemoteAgentRequest({ ...start, extra: 'ignored' })).toEqual(start);
+    for (const request of [
+      { op: 'text', action: 'read', requestId: runId, offset: 0 },
+      { op: 'text', action: 'release', requestId: runId },
+    ]) expect(parseRemoteAgentRequest(request)).toEqual(request);
+  });
+
+  it('rejects excessive prompts, invalid offsets and indirect routes', () => {
+    for (const fields of [
+      { prompt: 'x'.repeat(131073) }, { systemPrompt: 'x'.repeat(131073) }, { maxTokens: 16385 },
+      { maxTokens: 0 }, { agentKind: 'other' }, { disableReasoning: 1 }, { providerId: 'share:foreign' },
+      { action: 'read', offset: -1 }, { action: 'read', offset: 262145 }, { relay: '' },
+      { action: 'release', reshareKey: null },
+    ]) expect(() => parseRemoteAgentRequest({ ...start, ...fields })).toThrow('REMOTE_AGENT_INVALID');
+  });
 });

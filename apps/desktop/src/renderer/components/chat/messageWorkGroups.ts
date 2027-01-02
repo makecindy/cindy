@@ -13,6 +13,7 @@ import {
   isSteerUserRow,
   type WorkProcessFoldState,
 } from '@cindy/maker-shared/message-render';
+import type { SilentTurnContent } from '@cindy/maker-shared/silent-turn-fold';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import type { GeneratedFileRef } from '@/lib/generatedFiles';
 import type { TurnChangeSetSummary } from '../../../shared/turnChangeSet';
@@ -25,6 +26,7 @@ export type MessageRenderItem = {
   key: string;
   message: ChatMessage;
   pending?: true;
+  hasOpenQuestion?: true;
   collapsedClientIds?: readonly string[];
 };
 type AgentPlanRenderItem = {
@@ -33,12 +35,14 @@ type AgentPlanRenderItem = {
   todos: TodoItem[];
   sourceClientIds: string[];
   createdAt?: string;
+  sealed?: true;
 };
 export type ToolSegmentRenderItem = {
   type: 'tool_segment';
   key: string;
   toolCalls: ChatMessage[];
   resultMap: Map<string, string>;
+  resultIsErrorMap?: Map<string, boolean>;
   settledIds: Set<string>;
   resultTsMap: Map<string, number>;
 };
@@ -49,6 +53,7 @@ export type AgentTaskRenderItem = {
   update?: AgentTaskUpdate;
   result?: string;
   persistedStatus?: AgentTaskTerminalStatus;
+  fallbackStatus?: 'stopped';
   durableStatus?: AgentTaskStatus;
   resultTsMs?: number;
 };
@@ -70,6 +75,13 @@ type GeneratedFilesRenderItem = {
   turnStartMs: number | null;
   turnEndMs: number | null;
   turnSealed?: boolean;
+};
+
+export type SilentTurnsRenderItem = {
+  type: 'silent_turns';
+  key: string;
+  turns: SilentTurnContent<RenderItem>[];
+  preview: string;
 };
 
 export type WorkChildItem = ToolSegmentRenderItem | AgentTaskRenderItem | MessageRenderItem;
@@ -123,7 +135,8 @@ export type RenderItem =
       dataGhostPlacement?: string;
       ghostCardPlacement?: string;
     }
-  | WorkGroupRenderItem;
+  | WorkGroupRenderItem
+  | SilentTurnsRenderItem;
 
 export function isCompletedAssistantMessage(message: ChatMessage): boolean {
   if (message.failedSamplingAttempt) return false;
@@ -147,16 +160,19 @@ function isWorkChild(it: RenderItem): it is WorkChildItem {
   );
 }
 
-function isRunningAgentTask(it: RenderItem): boolean {
-  if (it.type !== 'agent_task') return false;
-  const status = deriveAgentTaskStatus(it.update?.status, it.result, {
+export function agentTaskStatusOf(it: RenderItem): AgentTaskStatus | null {
+  if (it.type !== 'agent_task') return null;
+  return deriveAgentTaskStatus(it.update?.status ?? it.fallbackStatus, it.result, {
     persistedStatus: it.persistedStatus,
     durableStatus: it.durableStatus,
     resultIsLaunchReceipt:
       subagentSpawnReceiptName(it.toolCall?.toolName, it.toolCall?.toolInput, it.result) !==
-        undefined || subagentSpawnResultIndicatesRunning(it.toolCall?.toolName, it.result),
+        undefined || subagentSpawnResultIndicatesRunning(it.toolCall?.toolName, it.result, it.update?.provider),
   });
-  return status === 'running';
+}
+
+export function isRunningAgentTask(it: RenderItem): boolean {
+  return agentTaskStatusOf(it) === 'running';
 }
 
 function isWorkflowTaskItem(it: RenderItem): boolean {
@@ -315,14 +331,10 @@ function workRunStartTs(it: WorkChildItem): number | null {
   return messageTs(it.message);
 }
 
-function workRunEndTs(it: WorkChildItem): number | null {
-  return renderItemEndMs(it);
-}
-
-function workRunFallbackEndTs(run: WorkChildItem[]): number | null {
+function workRunFallbackEndTs(run: WorkChildItem[], endTimestamp: typeof renderItemEndMs): number | null {
   let latest: number | null = null;
   for (const item of run) {
-    const ts = workRunEndTs(item);
+    const ts = endTimestamp(item);
     if (ts === null) continue;
     latest = latest === null ? ts : Math.max(latest, ts);
   }
@@ -347,8 +359,9 @@ function workChildrenHaveRunningTool(children: readonly WorkGroupChildItem[]): b
 function createWorkGroup(
   run: WorkChildItem[],
   nextItem: RenderItem | undefined,
-  isStreaming = false,
-  prevBoundaryTs: number | null = null,
+  isStreaming: boolean,
+  prevBoundaryTs: number | null,
+  endTimestamp: typeof renderItemEndMs,
   activeTurn = false,
 ): Extract<RenderItem, { type: 'work_group' }> {
   const firstActivity = run.find((it) => it.type !== 'message' || it.message.role === 'thinking');
@@ -364,7 +377,7 @@ function createWorkGroup(
   const endTs =
     nextItem && nextItem.type === 'message' && !nextIsHiddenAsyncAnswerBoundary
       ? messageTs(nextItem.message)
-      : workRunFallbackEndTs(run);
+      : workRunFallbackEndTs(run, endTimestamp);
   const durationMs =
     startTs !== null && endTs !== null && endTs >= startTs ? endTs - startTs : undefined;
   const hasRunningTools = activeTurn && !isStreaming && workChildrenHaveRunningTool(run);
@@ -382,19 +395,20 @@ function createWorkGroup(
 function createCompletedWorkGroup(
   run: WorkChildItem[],
   nextItem: RenderItem | undefined,
-  prevBoundaryTs: number | null = null,
+  prevBoundaryTs: number | null,
+  endTimestamp: typeof renderItemEndMs,
 ): WorkGroupRenderItem {
   const hasAssistantText = run.some(
     (item) => item.type === 'message' && item.message.role === 'assistant' && !item.message.failedSamplingAttempt,
   );
-  if (!hasAssistantText) return createWorkGroup(run, nextItem, false, prevBoundaryTs);
+  if (!hasAssistantText) return createWorkGroup(run, nextItem, false, prevBoundaryTs, endTimestamp);
 
   const children: WorkGroupChildItem[] = [];
   let activityRun: WorkChildItem[] = [];
   let innerPrevBoundaryTs = prevBoundaryTs;
   const flushActivityRun = (activityNextItem: RenderItem | undefined) => {
     if (activityRun.length === 0) return;
-    children.push(createWorkGroup(activityRun, activityNextItem, false, innerPrevBoundaryTs));
+    children.push(createWorkGroup(activityRun, activityNextItem, false, innerPrevBoundaryTs, endTimestamp));
     activityRun = [];
   };
 
@@ -409,7 +423,7 @@ function createCompletedWorkGroup(
   }
   flushActivityRun(nextItem);
 
-  const outer = createWorkGroup(run, nextItem, false, prevBoundaryTs);
+  const outer = createWorkGroup(run, nextItem, false, prevBoundaryTs, endTimestamp);
   return {
     ...outer,
     key: `work-summary-${workGroupClientId(run)}`,
@@ -423,11 +437,12 @@ function createProcessFold(
   nextItem: RenderItem | undefined,
   prevBoundaryTs: number | null,
   state: WorkProcessFoldState,
+  endTimestamp: typeof renderItemEndMs,
 ): WorkGroupRenderItem {
   const groupChildren = children as WorkGroupChildItem[];
   const flat = groupChildren.flatMap((child): WorkChildItem[] =>
     child.type === 'work_group' ? (child.children as WorkChildItem[]) : [child]);
-  const outer = createWorkGroup(flat, nextItem, state.running, prevBoundaryTs);
+  const outer = createWorkGroup(flat, nextItem, state.running, prevBoundaryTs, endTimestamp);
   const foldedCount = Math.max(0, groupChildren.length - Math.max(0, state.openTail));
   const hasRunningTools = state.activeTurn === true
     && workChildrenHaveRunningTool(groupChildren.slice(0, foldedCount));
@@ -441,7 +456,16 @@ function createProcessFold(
   };
 }
 
-export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean): RenderItem[] {
+export function groupWorkRuns(
+  items: RenderItem[],
+  isSessionStreaming: boolean,
+  historyRangeEnds?: ReadonlyMap<RenderItem, number>,
+): RenderItem[] {
+  const endTimestamp = historyRangeEnds ? (item: RenderItem) => {
+    const end = renderItemEndMs(item);
+    const rangeEnd = historyRangeEnds.get(item);
+    return rangeEnd === undefined ? end : Math.max(end ?? rangeEnd, rangeEnd);
+  } : renderItemEndMs;
   return groupSharedWorkRuns<RenderItem, WorkChildItem>(items, isSessionStreaming, {
     isUserBoundary: (item) => item.type === 'message' && item.message.role === 'user' && !isSteerUserRow(item.message),
     isContinuationBoundary: (item) => item.type === 'message' && isContinuationMessage(item.message),
@@ -456,11 +480,12 @@ export function groupWorkRuns(items: RenderItem[], isSessionStreaming: boolean):
       !isDeliveryProseItem(item) &&
       isWorkChild(item),
     startTimestamp: renderItemStartMs,
-    endTimestamp: renderItemEndMs,
+    endTimestamp,
     boundaryTimestamp: boundaryTs,
     userBoundaryEnd: (item, previousEnd) => renderItemEndMs(item) ?? previousEnd,
-    createGroup: createWorkGroup,
-    createCompletedGroup: createCompletedWorkGroup,
-    createProcessFold,
+    createGroup: (run, next, streaming, boundary, activeTurn) =>
+      createWorkGroup(run, next, streaming, boundary, endTimestamp, activeTurn),
+    createCompletedGroup: (run, next, boundary) => createCompletedWorkGroup(run, next, boundary, endTimestamp),
+    createProcessFold: (children, next, boundary, state) => createProcessFold(children, next, boundary, state, endTimestamp),
   });
 }

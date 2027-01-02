@@ -79,7 +79,7 @@ export class ProviderShareListContinuity {
 
   private schedule(): void {
     this.stop();
-    const nextExpiry = this.nextExpiry();
+    const nextExpiry = this.nextExpiryMs();
     if (nextExpiry !== undefined) {
       let withdrawn = this.unavailable();
       const expire = () => {
@@ -89,7 +89,7 @@ export class ProviderShareListContinuity {
           withdrawn = unavailable;
           this.expired();
         }
-        const remaining = this.nextExpiry();
+        const remaining = this.nextExpiryMs();
         if (remaining !== undefined) this.timer = setTimeout(expire, Math.min(1_000, Math.max(1, Math.ceil(remaining))));
         this.timer?.unref?.();
       };
@@ -110,10 +110,17 @@ export class ProviderShareListContinuity {
     return elapsed;
   }
 
-  private nextExpiry(): number | undefined {
+  nextExpiryMs(exclude?: ReadonlySet<string>): number | undefined {
     const elapsed = this.latchExpired();
-    const remaining = [...this.budgets.values()].map(budget => budget - elapsed).filter(value => value > 0);
-    return remaining.length ? Math.min(...remaining) : undefined;
+    let min: number | undefined;
+    for (const [id, budget] of this.budgets) {
+      if (exclude?.has(id)) continue;
+      const remaining = budget - elapsed;
+      if (remaining > 0 && (min === undefined || remaining < min)) {
+        min = remaining;
+      }
+    }
+    return min;
   }
 
   unavailable(): ReadonlySet<string> {

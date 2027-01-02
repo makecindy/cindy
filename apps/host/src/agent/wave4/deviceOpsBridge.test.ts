@@ -214,6 +214,33 @@ test('remote read reply stays with the same connection after dispatch', async t 
   assert.equal(f.state.reply(), false);
 });
 
+test('worker role read replies keep write-level hold and writability checks on phone and window entries', async t => {
+  const f = await setup(t);
+  await f.phone();
+  assert.partialDeepStrictEqual(await f.phone(get), { roles: [{ role: 'author' }] });
+  assert.equal(f.state.reply(), true);
+  f.hold();
+  assert.equal(f.state.reply(), false);
+  await f.resume();
+  assert.equal(f.state.reply(), false);
+  assert.partialDeepStrictEqual(await f.phone(get), { roles: [{ role: 'author' }] });
+  assert.equal(f.state.reply(), true);
+  f.state.writable = false;
+  assert.equal(f.state.reply(), false);
+  f.state.writable = true;
+  assert.partialDeepStrictEqual(await f.bridge.nativeRoles(f.request, get, []), { roles: [{ role: 'author' }] });
+  assert.equal(f.state.reply(), true);
+  f.hold();
+  assert.equal(f.state.reply(), false);
+  await f.resume();
+  assert.equal(f.state.reply(), false);
+  assert.partialDeepStrictEqual(await f.bridge.nativeRoles(f.request, get, []), { roles: [{ role: 'author' }] });
+  assert.equal(f.state.reply(), true);
+  f.state.document.abort();
+  assert.equal(f.state.reply(), false);
+  assert.equal(f.state.mirrors, 1);
+});
+
 async function terminalFixture(t: TestContext) {
   const f = await setup(t);
   const { state, ports, bridge, profileDir, owner } = f;

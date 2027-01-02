@@ -142,6 +142,52 @@ async function makeTempDir(): Promise<string> {
   return dir;
 }
 
+function createToolServer() {
+  let closed = false;
+  return {
+    close: vi.fn(() => { closed = true; }),
+    listTools: () => closed ? [] : ['ping'],
+    callTool(name: string) {
+      if (closed || name !== 'ping') throw new Error('tool unavailable');
+      return 'pong';
+    },
+  };
+}
+
+async function startMcpSession(fingerprinted = true, writableDirs: string[] = []) {
+  process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+  process.env.XDT_CC_SSE_IDLE_TIMEOUT_MS = '0';
+  const create = vi.fn(() => ({ type: 'sdk', name: 'custom', instance: createToolServer() }));
+  const queries: Array<{
+    server: ReturnType<typeof createToolServer>;
+    setMcpServers: ReturnType<typeof vi.fn>;
+  }> = [];
+  sdkMock.query.mockImplementation(({ options }) => {
+    const server: ReturnType<typeof createToolServer> = options.mcpServers.custom.instance;
+    const query = createFakeQuery();
+    const close = query.close;
+    query.close = vi.fn(() => {
+      server.close();
+      close();
+    });
+    const mounted = { ...query, server, setMcpServers: vi.fn() };
+    queries.push(mounted);
+    return mounted;
+  });
+  const provider = {
+    name: 'custom',
+    getConfigFingerprint: fingerprinted ? () => 'stable' : undefined,
+    toClaudeSdkConfig: create,
+  };
+  const handle = await new ClaudeCodeAgent({ ...createDeps(), mcpProviders: [provider] }).startSession({
+    sessionId: 'session-mcp-directories',
+    model: 'claude-opus-4-6',
+    workingDir: await makeTempDir(),
+    writableDirs,
+  });
+  return { handle, queries, create, provider };
+}
+
 afterEach(async () => {
   sdkMock.forkSession.mockReset();
   sdkMock.query.mockReset();
@@ -153,6 +199,72 @@ afterEach(async () => {
 });
 
 describe('Claude extraDirs mid-session rebuild', () => {
+  it.each(['setExtraDirs', 'setWritableDirs'] as const)('keeps tools callable across a %s rebuild', async setter => {
+    const dir = await makeTempDir();
+    const adding = setter === 'setExtraDirs';
+    const { handle, queries, create } = await startMcpSession(adding, adding ? [] : [dir]);
+    try {
+      await handle[setter]?.(adding ? [] : [dir]);
+      await handle.send({ type: 'user', content: 'before' });
+      expect(queries).toHaveLength(1);
+      const first = queries[0].server;
+      expect(first.listTools()).toEqual(['ping']);
+      expect(first.callTool('ping')).toBe('pong');
+      await handle[setter]?.(adding ? [dir] : []);
+      await handle.send({ type: 'user', content: 'after' });
+      expect(queries).toHaveLength(2);
+      expect(first.listTools()).toEqual([]);
+      const second = queries[1].server;
+      expect(second.listTools()).toEqual(['ping']);
+      expect(second.callTool('ping')).toBe('pong');
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+      expect(queries[1].setMcpServers).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      await handle.close();
+    }
+    expect(queries[1].server.listTools()).toEqual([]);
+  });
+
+  it('releases an unstarted SDK server and creates a fresh one on rebuild retry', async () => {
+    const { handle, queries, create } = await startMcpSession();
+    try {
+      await handle.setExtraDirs?.([await makeTempDir()]);
+      sdkMock.query.mockImplementationOnce(() => { throw new Error('query start failed'); });
+      await expect(handle.send({ type: 'user', content: 'fail' })).rejects.toThrow('query start failed');
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(create.mock.results[1].value.instance.close).toHaveBeenCalledOnce();
+      await handle.send({ type: 'user', content: 'retry' });
+      expect(queries[1].server.callTool('ping')).toBe('pong');
+      expect(create).toHaveBeenCalledTimes(3);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('discards a late hot-mount result without retiring the rebuilt server', async () => {
+    const { handle, queries, create, provider } = await startMcpSession();
+    const pending = Promise.withResolvers<void>();
+    try {
+      provider.getConfigFingerprint = () => 'updated';
+      queries[0].setMcpServers.mockReturnValueOnce(pending.promise);
+      const sync = handle.syncMcpServers!();
+      expect(queries[0].setMcpServers).toHaveBeenCalledOnce();
+      const candidate = create.mock.results[1].value.instance;
+      await handle.setExtraDirs?.([await makeTempDir()]);
+      await handle.send({ type: 'user', content: 'rebuild' });
+      pending.resolve();
+      await expect(sync).resolves.toEqual({ status: 'unchanged' });
+      expect(candidate.close).toHaveBeenCalledOnce();
+      expect(queries[1].server.callTool('ping')).toBe('pong');
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+      expect(create).toHaveBeenCalledTimes(3);
+    } finally {
+      pending.resolve();
+      await handle.close();
+    }
+  });
+
   it.each((['setExtraDirs', 'setWritableDirs'] as const).flatMap((setter) =>
     (['virtual', 'mixed', 'missing-root'] as const).map((scope) => ({ setter, scope })),
   ))('hosted $setter rebuild only exposes virtual directories: $scope', async ({ setter, scope }) => {
@@ -321,4 +433,139 @@ describe('Claude extraDirs mid-session rebuild', () => {
 
     await handle.close();
   });
+
+  it.each(['initial-directory-grant', 'directory-grant', 'rewind', 'rewind-open-transport'] as const)(
+    'creates fresh SDK MCP instances on %s query rebuild and still reuses unchanged instances during live syncMcpServers',
+    async (trigger) => {
+      const configDir = await makeTempDir();
+      const workingDir = await makeTempDir();
+      const extraDir = await makeTempDir();
+      process.env.CLAUDE_CONFIG_DIR = configDir;
+      process.env.XDT_CC_SSE_IDLE_TIMEOUT_MS = '0';
+      const sdkSessionId = `sdk-mcp-rebuild-${trigger}`;
+      if (trigger !== 'initial-directory-grant') {
+        const projectDir = path.join(configDir, 'projects', sanitizeClaudeProjectKey(await fs.realpath(workingDir)));
+        await fs.mkdir(projectDir, { recursive: true });
+        await fs.writeFile(path.join(projectDir, `${sdkSessionId}.jsonl`), '{"type":"summary"}\n', 'utf8');
+      }
+
+      type FakeSdkInstance = { tag: string; closed: boolean; close: ReturnType<typeof vi.fn> };
+      const makeInstance = (tag: string): FakeSdkInstance => {
+        const inst: FakeSdkInstance = {
+          tag,
+          closed: false,
+          close: vi.fn(() => {
+            inst.closed = true;
+          }),
+        };
+        return inst;
+      };
+      const customInstances: FakeSdkInstance[] = [];
+      const builtinInstances: FakeSdkInstance[] = [];
+
+      const createQueryWithMcpTeardown = (sdkClosesMcp: boolean) => {
+        let attachedMcp: Record<string, { type?: string; instance?: FakeSdkInstance }> | undefined;
+        const base = createFakeQuery();
+        const setMcpServers = vi.fn(async () => ({ added: [], removed: [], errors: {} }));
+        const mcpServerStatus = vi.fn(async () => []);
+        const query = {
+          ...base,
+          setMcpServers,
+          mcpServerStatus,
+          close: vi.fn(() => {
+            base.close();
+            if (sdkClosesMcp && attachedMcp) {
+              for (const server of Object.values(attachedMcp)) {
+                if (server?.type === 'sdk') server.instance?.close();
+              }
+            }
+          }),
+        };
+        return {
+          query,
+          setMcpServers,
+          bindMcp(servers: Record<string, { type?: string; instance?: FakeSdkInstance }> | undefined) {
+            attachedMcp = servers;
+          },
+        };
+      };
+
+      const first = createQueryWithMcpTeardown(trigger !== 'rewind-open-transport');
+      const second = createQueryWithMcpTeardown(true);
+      sdkMock.query
+        .mockImplementationOnce((args: { options?: { mcpServers?: Record<string, { type?: string; instance?: FakeSdkInstance }> } }) => {
+          first.bindMcp(args.options?.mcpServers);
+          return first.query;
+        })
+        .mockImplementationOnce((args: { options?: { mcpServers?: Record<string, { type?: string; instance?: FakeSdkInstance }> } }) => {
+          second.bindMcp(args.options?.mcpServers);
+          return second.query;
+        });
+
+      const deps = createDeps();
+      deps.mcpProviders = [
+        {
+          name: 'custom_http_app',
+          getConfigFingerprint: () => 'custom-http-v1',
+          toClaudeSdkConfig: () => {
+            const instance = makeInstance(`custom-${customInstances.length + 1}`);
+            customInstances.push(instance);
+            return { type: 'sdk', name: 'custom_http_app', instance };
+          },
+        },
+        {
+          name: 'cindy_helper',
+          toClaudeSdkConfig: () => {
+            const instance = makeInstance(`helper-${builtinInstances.length + 1}`);
+            builtinInstances.push(instance);
+            return { type: 'sdk', name: 'cindy_helper', instance };
+          },
+        },
+      ];
+
+      const handle = await new ClaudeCodeAgent(deps).startSession({
+        sessionId: `session-mcp-rebuild-${trigger}`,
+        model: 'claude-opus-4-6',
+        workingDir,
+        ...(trigger === 'initial-directory-grant' ? {} : { resumeSessionId: sdkSessionId }),
+      });
+      try {
+        expect(customInstances).toHaveLength(1);
+        expect(builtinInstances).toHaveLength(1);
+        const firstMcp = sdkMock.query.mock.calls[0][0].options.mcpServers as Record<string, { instance?: FakeSdkInstance }>;
+        expect(firstMcp.custom_http_app?.instance).toBe(customInstances[0]);
+        expect(firstMcp.cindy_helper?.instance).toBe(builtinInstances[0]);
+
+        if (trigger === 'rewind' || trigger === 'rewind-open-transport') {
+          await handle.commitRewindFiles?.('user-uuid-1', 'assistant-uuid-0');
+        } else {
+          await handle.setExtraDirs?.([extraDir]);
+        }
+        await handle.send({ type: 'user', content: 'list custom mcp tools' });
+
+        expect(sdkMock.query).toHaveBeenCalledTimes(2);
+        expect(customInstances[0]!.closed).toBe(true);
+        expect(builtinInstances[0]!.closed).toBe(true);
+        expect(customInstances).toHaveLength(2);
+        expect(builtinInstances).toHaveLength(2);
+        const secondMcp = sdkMock.query.mock.calls[1][0].options.mcpServers as Record<string, { instance?: FakeSdkInstance }>;
+        expect(secondMcp.custom_http_app?.instance).toBe(customInstances[1]);
+        expect(secondMcp.custom_http_app?.instance).not.toBe(customInstances[0]);
+        expect(customInstances[1]!.closed).toBe(false);
+        expect(secondMcp.cindy_helper?.instance).toBe(builtinInstances[1]);
+        expect(secondMcp.cindy_helper?.instance).not.toBe(builtinInstances[0]);
+        expect(builtinInstances[1]!.closed).toBe(false);
+
+        await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+        expect(second.setMcpServers).not.toHaveBeenCalled();
+        expect(customInstances).toHaveLength(2);
+        expect(builtinInstances).toHaveLength(2);
+        expect(customInstances[1]!.closed).toBe(false);
+      } finally {
+        await handle.close();
+      }
+      expect(customInstances[1]!.closed).toBe(true);
+      expect(builtinInstances[1]!.closed).toBe(true);
+    },
+  );
 });

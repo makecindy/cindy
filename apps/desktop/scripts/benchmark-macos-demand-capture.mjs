@@ -30,7 +30,7 @@ try {
   await writeFile(source, `#define main captureHelperMain\n#include ${JSON.stringify(path.join(root, relative))}\n#undef main\n` +
     `static NSData *baselineEncode(CIContext *context, CGColorSpaceRef color, IOSurfaceRef surface, double quality, long frameLimit, BOOL overlay) {\n${codec}\n}\n${fixture}`);
   await exec('xcrun', ['clang', source, '-fobjc-arc', '-fblocks', '-O2',
-    ...['Foundation','AppKit','CoreGraphics','CoreImage','IOSurface','ImageIO','IOKit','ScreenCaptureKit','CoreMedia','CoreVideo'].flatMap(name=>['-framework',name]),
+    ...['Foundation','AppKit','CoreGraphics','CoreImage','IOSurface','ImageIO','IOKit','ScreenCaptureKit','CoreAudio','CoreMedia','CoreVideo'].flatMap(name=>['-framework',name]),
     '-o', binary], { timeout:120000 });
   const rows = [];
   child = spawn(binary, [String(samples)], { stdio:['ignore','pipe','inherit'] });

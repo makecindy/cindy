@@ -1,4 +1,12 @@
+import {
+  readPersistedAnnotationMarks,
+  type AnnotationMark,
+} from '@cindy/maker-shared/image-annotation-marks';
 import { readChatReplyQuote, type ChatReplyQuote } from '../../shared/chatReplyQuote';
+import {
+  isStructuredContentBlockArray,
+  isStructuredUserContentObject,
+} from '../../shared/messageContentShape';
 import { isValidAttachmentIntegrity } from '@cindy/device-link';
 import {
   parsePersistedSessionReferenceMetadata,
@@ -16,12 +24,17 @@ export interface ImageRef {
   size?: number;
   sha256?: string;
   annotationSourceUrl?: string;
-  annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  annotationStrokes?: AnnotationMark[];
+}
+
+export interface PersistedImageRef extends ImageRef {
+  annotationMarks?: AnnotationMark[];
 }
 
 export interface FileRef {
   name: string;
   path: string;
+  url?: string;
   size?: number;
   sha256?: string;
 }
@@ -62,7 +75,9 @@ export function parseUserContent(content: unknown): UserMessageContent {
     if (first === '{' || first === '[') {
       try {
         const parsed = JSON.parse(content) as unknown;
-        return parseUserContent(parsed);
+        if (isStructuredUserContentObject(parsed) || isStructuredContentBlockArray(parsed)) {
+          return parseUserContent(parsed);
+        }
       } catch {
         return { text: content, images: [], files: [] };
       }
@@ -161,7 +176,7 @@ function coerceImageRef(x: unknown): ImageRef | null {
     ref.size = integrity.size;
     ref.sha256 = integrity.sha256;
   }
-  const strokes = coerceAnnotationStrokes(o.annotationStrokes);
+  const strokes = readPersistedAnnotationMarks(o);
   if (
     strokes &&
     typeof o.annotationSourceUrl === 'string' &&
@@ -171,35 +186,6 @@ function coerceImageRef(x: unknown): ImageRef | null {
     ref.annotationStrokes = strokes;
   }
   return ref;
-}
-
-function coerceAnnotationStrokes(
-  x: unknown,
-): Array<{ points: Array<{ x: number; y: number }> }> | null {
-  if (!Array.isArray(x) || x.length === 0) return null;
-  const strokes: Array<{ points: Array<{ x: number; y: number }> }> = [];
-  for (const raw of x) {
-    if (!raw || typeof raw !== 'object') return null;
-    const points = (raw as { points?: unknown }).points;
-    if (!Array.isArray(points) || points.length === 0) return null;
-    const copied: Array<{ x: number; y: number }> = [];
-    for (const p of points) {
-      if (!p || typeof p !== 'object') return null;
-      const px = (p as { x?: unknown }).x;
-      const py = (p as { y?: unknown }).y;
-      if (
-        typeof px !== 'number' ||
-        typeof py !== 'number' ||
-        !Number.isFinite(px) ||
-        !Number.isFinite(py)
-      ) {
-        return null;
-      }
-      copied.push({ x: px, y: py });
-    }
-    strokes.push({ points: copied });
-  }
-  return strokes;
 }
 
 function isValidFileRef(x: unknown): x is FileRef {

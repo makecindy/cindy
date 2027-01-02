@@ -56,6 +56,12 @@ it('keeps the plugin-engine route separate from the Worker execution computer', 
   });
 });
 
+it('marks a remembered engine speed as a preference only when the sender says so', () => {
+  const engine = { ...base, agentKind: 'acp', providerId: 'acp-plugin:example:engine', model: 'm', fastMode: true };
+  expect(parseOrcaRemoteWorkerOpenRequest({ ...engine, fastModeCarried: true })).toMatchObject({ fastMode: true, fastModeCarried: true });
+  expect(parseOrcaRemoteWorkerOpenRequest({ ...engine, fastModeCarried: 'yes' })).not.toHaveProperty('fastModeCarried');
+});
+
 describe('orca remote worker channels', () => {
   it('registers caps / open / release on the same-account allowlist', () => {
     for (const channel of [
@@ -160,6 +166,16 @@ describe('parseOrcaRemoteWorkerReleaseRequest', () => {
     expect(() => parseOrcaRemoteWorkerReleaseRequest({ sessionId: 'a b' })).toThrow(/INVALID_PARAMS/);
     expect(() => parseOrcaRemoteWorkerReleaseRequest(null)).toThrow(/INVALID_PARAMS/);
   });
+});
+
+it.each(['low', null])('carries route effort %s in the Lead data for normal and worktree Worker opens', (routeTaskEffort) => {
+  const input = { ...base, modelGroup: 'luna', effort: 'high', workingDir: '/project',
+    lead: { ...base.lead, routeTaskEffort } };
+  expect(parseOrcaRemoteWorkerOpenRequest(input)).toMatchObject({ effort: 'high', lead: { routeTaskEffort } });
+  const worktree = { ...input, action: 'open', workerId: 'worker-1', teamId: 'team-1', leadSessionId: base.lead.leadSessionId };
+  expect(parseOrcaRemoteWorkerWorktreeRequest(worktree)).toMatchObject({ action: 'open', lead: { routeTaskEffort } });
+  expect(parseOrcaRemoteWorkerWorktreeRequest({ ...worktree, lead: base.lead })).not.toHaveProperty('lead.routeTaskEffort');
+  expect(parseOrcaRemoteWorkerOpenRequest({ ...input, modelGroup: undefined })).not.toHaveProperty('lead.routeTaskEffort');
 });
 
 it('only retries the read-only worktree status and rejects write fields on that action', () => {

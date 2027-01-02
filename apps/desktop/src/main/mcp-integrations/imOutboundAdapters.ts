@@ -1,3 +1,4 @@
+import { telegramKind } from '@cindy/im/media';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -9,6 +10,11 @@ import {
   encodeFeishuLaneUserId,
   encodeTelegramLaneUserId,
   encodeWecomGroupLane,
+  type DingTalkIM,
+  type DiscordIM,
+  type FeishuIM,
+  type TelegramIM,
+  type WecomIM,
 } from '@cindy/im';
 import {
   IM_OUTBOUND_TOOL_DELETE_MESSAGE,
@@ -30,19 +36,9 @@ import {
   type ImOutboundSendResult,
 } from '@cindy/slack-hook-protocol';
 
-import {
-  getImOutboundBridge,
-  type OfficialImProvider,
-} from '../hook-control/imOutboundBridge.js';
-import { getSlackToolBridge } from '../hook-control/slackToolBridge.js';
-import {
-  dingtalkIm,
-  discordIm,
-  feishuIm,
-  telegramIm,
-  wechatIm,
-  wecomIm,
-} from '../im/index.js';
+import type { ImOutboundBridge, OfficialImProvider } from '../hook-control/imOutboundBridge.js';
+import type { SlackToolBridge } from '../hook-control/slackToolBridge.js';
+import type { WechatIM } from '../im/wechat/WechatIM.js';
 import { feishuBotGroups } from '../im/feishu/groupList.js';
 import {
   DINGTALK_PERSONAL_GROUP_WINDOW,
@@ -56,8 +52,13 @@ import {
 } from '../im/telegram/groupWindow.js';
 import {
   encodeImTargetId,
+  DINGTALK_OFFICIAL_FORMATTING,
   IM_CHANNEL_FORMATTING,
+  officialAttachmentLimit,
+  officialChannelFormatting,
+  type OutboundFileStream,
   type ImOutboundAdapter,
+  type FeishuOutboundPlacement,
   type ImOutboundChannel,
   type ImOutboundChannelStatus,
   type ImOutboundDeleteOutcome,
@@ -75,6 +76,30 @@ import {
   type ParsedImTargetId,
 } from './imOutboundMcpServer.js';
 import { createSlackImOutboundHelper } from './imOutboundSlackAdapter.js';
+
+export interface ImOutboundPersonalInstances {
+  readonly telegram: Pick<TelegramIM,
+    | 'botContextId' | 'getStatus' | 'getOwnerUserId' | 'getBotUsername' | 'isKnownOwnMessage'
+    | 'sendOutboundMarkdown' | 'sendMedia' | 'sendOutboundPoll' | 'editOutboundMessage'
+    | 'deleteOutboundMessage' | 'setOutboundReaction' | 'pinOutboundMessage'>;
+  readonly feishu: Pick<FeishuIM,
+    | 'getStatus' | 'getBotAppId' | 'getOwnerOpenId' | 'callApi' | 'getMessage' | 'getChatInfo'
+    | 'listChatMembers' | 'fetchChatHistoryPage' | 'sendProactiveText' | 'sendFile' | 'patchMarkdownCard'
+    | 'recallMessage' | 'addReactionStrict' | 'removeMessageReaction' | 'pinMessage' | 'unpinMessage'>;
+  readonly discord: Pick<DiscordIM, 'botContextId' | 'getStatus' | 'getOwnerUserId' | 'captureTools'>;
+  readonly wecom: Pick<WecomIM,
+    'getStatus' | 'getConfigState' | 'getOwnerUserId' | 'sendText' | 'sendMarkdownText' | 'sendFile'>;
+  readonly dingtalk: Pick<DingTalkIM,
+    'getStatus' | 'getPublicState' | 'getOwnerUserId' | 'sendText' | 'sendMarkdownText' | 'sendFile'>;
+  readonly wechat: Pick<WechatIM, 'getStatus' | 'getMostRecentPeerId' | 'sendText' | 'sendFile'>;
+}
+
+export interface ImOutboundAdapterPorts {
+  readonly personal: ImOutboundPersonalInstances;
+  officialBridge(): ImOutboundBridge | null;
+  slackBridge(): SlackToolBridge | null;
+  outboundFetch: typeof fetch;
+}
 
 const OFFICIAL_PROVIDERS: readonly OfficialImProvider[] = ['telegram', 'feishu', 'discord'];
 const PERSONAL_CHANNELS: readonly ImOutboundChannel[] = [
@@ -170,13 +195,34 @@ function personalSendErrorCode(error: unknown): string {
   return 'SEND_FAILED';
 }
 
-function assertPersonalWecomTarget(target: ParsedImTargetId): void {
+function assertPersonalWecomTarget(wecomIm: ImOutboundPersonalInstances['wecom'], target: ParsedImTargetId): void {
   if (wecomIm.getStatus().kind !== 'connected' || wecomIm.getConfigState().botId?.trim() !== target.scopeId) {
     throw new Error('BOT_NOT_CONNECTED');
   }
   if (target.kind === 'dm' && wecomIm.getOwnerUserId().trim() !== target.chatId) {
     throw new Error('PERMISSION_DENIED');
   }
+}
+
+function assertPersonalDingtalkTarget(dingtalkIm: ImOutboundPersonalInstances['dingtalk'], target: ParsedImTargetId): void {
+  if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
+    throw new Error('BOT_NOT_CONNECTED');
+  }
+  if (target.kind === 'dm' && dingtalkIm.getOwnerUserId().trim() !== target.chatId) {
+    throw new Error('PERMISSION_DENIED');
+  }
+}
+
+function personalDingtalkLane(dingtalkIm: ImOutboundPersonalInstances['dingtalk'], target: ParsedImTargetId): { ok: true; lane: string } | { ok: false; errorCode: 'BOT_NOT_CONNECTED' | 'PERMISSION_DENIED'; error: string } {
+  if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
+    return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal DingTalk bot is not connected or identity changed.' };
+  }
+  if (target.kind !== 'dm') return { ok: true, lane: encodeDingTalkLaneUserId(target.chatId) };
+  const ownerId = dingtalkIm.getOwnerUserId().trim();
+  if (!ownerId || target.chatId !== ownerId) {
+    return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal DingTalk bot can only DM its configured owner.' };
+  }
+  return { ok: true, lane: ownerId };
 }
 
 function matchesQuery(entry: ImOutboundTargetEntry, query: string | undefined): boolean {
@@ -231,7 +277,7 @@ function chunkDiscordPlain(text: string, limit = 1900): string[] {
 }
 
 export async function withTempFile<T>(
-  bytes: Buffer,
+  bytes: Buffer | OutboundFileStream,
   fileName: string,
   beforeUse: () => void,
   work: (tempPath: string) => Promise<T>,
@@ -241,7 +287,24 @@ export async function withTempFile<T>(
   const safeBase = path.basename(fileName).replace(/[\r\n\0/\\]/g, '_') || 'attachment';
   const tempPath = path.join(dir, safeBase);
   try {
-    await fs.writeFile(tempPath, bytes, { mode: 0o600 });
+    if (Buffer.isBuffer(bytes)) {
+      await fs.writeFile(tempPath, bytes, { mode: 0o600 });
+    } else {
+      const reader = bytes.open().getReader();
+      async function* chunks() {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return;
+            yield value;
+          }
+        } finally {
+          await reader.cancel();
+        }
+      }
+      await fs.writeFile(tempPath, chunks(), { mode: 0o600, flag: 'wx' });
+      bytes.verify();
+    }
     beforeUse();
     return await work(tempPath);
   } finally {
@@ -290,10 +353,6 @@ function extractTelegramNativeIdForChat(expectedChatId: string, raw: string): st
   const msgPart = trimmed.slice(sep + 1);
   if (chatPart !== expectedChatId || !/^\d+$/.test(msgPart)) return null;
   return msgPart;
-}
-
-function isSendPhotoMime(mimeType: string): boolean {
-  return mimeType === 'image/png' || mimeType === 'image/jpeg' || mimeType === 'image/webp';
 }
 
 function mapLocalGroupMessages(rows: readonly ChannelGroupRecentMessage[]): ImOutboundReadMessageItem[] {
@@ -370,7 +429,7 @@ function personalWecomCapabilities(kind: 'dm' | 'group'): ImOutboundTargetCapabi
 function personalDingtalkCapabilities(kind: 'dm' | 'group'): ImOutboundTargetCapabilities {
   return {
     sendText: true,
-    sendFile: false,
+    sendFile: true,
     editMessage: false,
     deleteMessage: false,
     replyMessage: false,
@@ -454,9 +513,26 @@ function defaultOfficialCapabilities(
   };
 }
 
-export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImOutboundAdapter {
+function feishuPlacementArgs(
+  bridge: ImOutboundBridge | null,
+  target: ParsedImTargetId,
+  { feishuPlacement: placement, threadId, replyToMessageId }: {
+    feishuPlacement?: FeishuOutboundPlacement;
+    threadId: string | null;
+    replyToMessageId?: string;
+  },
+) {
+  if (!placement || threadId || replyToMessageId || target.channel !== 'feishu' ||
+    target.kind !== 'group' || target.chatId !== placement.chatId) return {};
+  const binding = bridge?.availability().feishu.bindings.find(row => row.bindingId === target.scopeId);
+  return binding?.scopeId === placement.appId && binding.principalId === placement.openId
+    ? { feishuPlacementRequestId: placement.requestId } : {};
+}
+
+export function createImOutboundAdapter(ports: ImOutboundAdapterPorts): ImOutboundAdapter {
+  const { personal } = ports;
   const idempotency = new PersonalIdempotencyCache();
-  const slackHelper = createSlackImOutboundHelper({ getBridge: () => getSlackToolBridge(), outboundFetch });
+  const slackHelper = createSlackImOutboundHelper({ getBridge: () => ports.slackBridge(), outboundFetch: ports.outboundFetch });
   const feishuReactionIds = new Map<string, string>();
 
   function rememberFeishuReaction(appId: string, messageId: string, emoji: string, reactionId: string): void {
@@ -490,7 +566,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
   ): Promise<{ ok: true; msg: Record<string, unknown> } | { ok: false; errorCode: string; error: string }> {
     let msg: Record<string, unknown> | null;
     try {
-      msg = await feishuIm.getMessage(messageId);
+      msg = await personal.feishu.getMessage(messageId);
     } catch (error) {
       return { ok: false, errorCode: 'NOT_FOUND', error: safeErrorMessage(error, 'Failed to fetch Feishu message.') };
     }
@@ -507,7 +583,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Could not verify Feishu DM chat ownership.' };
       }
       try {
-        const chatInfo = await feishuIm.getChatInfo(msgChatId);
+        const chatInfo = await personal.feishu.getChatInfo(msgChatId);
         if (chatInfo.chat_mode !== 'p2p') {
           return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Target DM cannot operate on a Feishu group message.' };
         }
@@ -515,7 +591,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         return { ok: false, errorCode: 'PERMISSION_DENIED', error: safeErrorMessage(error, 'Failed to verify Feishu DM chat.') };
       }
       try {
-        const members = await feishuIm.listChatMembers(msgChatId);
+        const members = await personal.feishu.listChatMembers(msgChatId);
         if (!members.items.some((m) => m.memberId === target.chatId)) {
           return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Feishu DM message does not belong to the configured owner chat.' };
         }
@@ -543,20 +619,20 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
   ): { ok: true; lane: string; assertTargetCurrent: () => void } | { ok: false; errorCode: string; error: string } {
     const assertTargetCurrent = () => {
       assertCurrent();
-      if (telegramIm.getStatus().kind !== 'connected' || telegramIm.botContextId !== target.scopeId) {
+      if (personal.telegram.getStatus().kind !== 'connected' || personal.telegram.botContextId !== target.scopeId) {
         throw new Error('BOT_NOT_CONNECTED');
       }
       if (target.kind === 'dm') {
-        const currentOwner = telegramIm.getOwnerUserId().trim();
+        const currentOwner = personal.telegram.getOwnerUserId().trim();
         if (!currentOwner || target.chatId !== currentOwner) {
           throw new Error('PERMISSION_DENIED');
         }
       }
     };
-    if (telegramIm.getStatus().kind !== 'connected' || telegramIm.botContextId !== target.scopeId) {
+    if (personal.telegram.getStatus().kind !== 'connected' || personal.telegram.botContextId !== target.scopeId) {
       return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal Telegram bot is not connected or identity changed.' };
     }
-    const ownerId = telegramIm.getOwnerUserId().trim();
+    const ownerId = personal.telegram.getOwnerUserId().trim();
     if (target.kind === 'dm') {
       if (!ownerId || target.chatId !== ownerId) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal Telegram bot can only DM its configured owner.' };
@@ -577,20 +653,20 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     threadId: string | null,
   ): { ok: true; lane: string; assertBot: () => void } | { ok: false; errorCode: string; error: string } {
     const assertBot = () => {
-      if (feishuIm.getStatus().kind !== 'connected' || feishuIm.getBotAppId() !== target.scopeId) {
+      if (personal.feishu.getStatus().kind !== 'connected' || personal.feishu.getBotAppId() !== target.scopeId) {
         throw new Error('BOT_NOT_CONNECTED');
       }
       if (target.kind === 'dm') {
-        const currentOwner = feishuIm.getOwnerOpenId()?.trim() || '';
+        const currentOwner = personal.feishu.getOwnerOpenId()?.trim() || '';
         if (!currentOwner || target.chatId !== currentOwner) {
           throw new Error('PERMISSION_DENIED');
         }
       }
     };
-    if (feishuIm.getStatus().kind !== 'connected' || feishuIm.getBotAppId() !== target.scopeId) {
+    if (personal.feishu.getStatus().kind !== 'connected' || personal.feishu.getBotAppId() !== target.scopeId) {
       return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal Feishu bot is not connected or identity changed.' };
     }
-    const ownerOpenId = feishuIm.getOwnerOpenId()?.trim() || '';
+    const ownerOpenId = personal.feishu.getOwnerOpenId()?.trim() || '';
     if (target.kind === 'dm') {
       if (!ownerOpenId || target.chatId !== ownerOpenId) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal Feishu bot can only DM its configured owner.' };
@@ -607,10 +683,10 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     target: ParsedImTargetId,
     threadId: string | null,
   ): { ok: true; laneId: string } | { ok: false; errorCode: string; error: string } {
-    if (discordIm.getStatus().kind !== 'connected' || discordIm.botContextId !== target.scopeId) {
+    if (personal.discord.getStatus().kind !== 'connected' || personal.discord.botContextId !== target.scopeId) {
       return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal Discord bot is not connected or identity changed.' };
     }
-    const ownerId = discordIm.getOwnerUserId().trim();
+    const ownerId = personal.discord.getOwnerUserId().trim();
     if (target.kind === 'dm') {
       if (!ownerId || target.chatId !== ownerId) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal Discord bot can only DM its configured owner.' };
@@ -626,17 +702,17 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     channels: ImOutboundChannelStatus[],
     explicitFilter: boolean,
   ): Promise<void> {
-    const status = telegramIm.getStatus();
-    const botId = telegramIm.botContextId;
+    const status = personal.telegram.getStatus();
+    const botId = personal.telegram.botContextId;
     if (status.kind !== 'connected' || !botId) {
       if (explicitFilter || botId) {
         channels.push({ channel: 'telegram', transport: 'personal', available: false, reason: 'not_connected', formatting: IM_CHANNEL_FORMATTING.telegram });
       }
       return;
     }
-    const botUsername = telegramIm.getBotUsername();
+    const botUsername = personal.telegram.getBotUsername();
     const scopeName = botUsername ? `@${botUsername}` : null;
-    const ownerId = telegramIm.getOwnerUserId().trim();
+    const ownerId = personal.telegram.getOwnerUserId().trim();
     if (ownerId) {
       targets.push(
         makeTargetEntry(
@@ -677,15 +753,15 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     refresh: boolean,
     explicitFilter: boolean,
   ): Promise<void> {
-    const status = feishuIm.getStatus();
-    const appId = feishuIm.getBotAppId();
+    const status = personal.feishu.getStatus();
+    const appId = personal.feishu.getBotAppId();
     if (status.kind !== 'connected' || !appId) {
       if (explicitFilter || appId) {
         channels.push({ channel: 'feishu', transport: 'personal', available: false, reason: 'not_connected', formatting: IM_CHANNEL_FORMATTING.feishu });
       }
       return;
     }
-    const ownerOpenId = feishuIm.getOwnerOpenId()?.trim() || '';
+    const ownerOpenId = personal.feishu.getOwnerOpenId()?.trim() || '';
     if (ownerOpenId) {
       targets.push(
         makeTargetEntry(
@@ -697,7 +773,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     const groups = new Map<string, string | null>();
     let incomplete = false;
     try {
-      for (const row of await feishuBotGroups(feishuIm, appId, refresh)) {
+      for (const row of await feishuBotGroups(personal.feishu, appId, refresh)) {
         groups.set(row.chatId, row.name);
       }
     } catch {
@@ -734,15 +810,15 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     assertCurrent: () => void,
     explicitFilter: boolean,
   ): Promise<void> {
-    const status = discordIm.getStatus();
-    const botId = discordIm.botContextId;
+    const status = personal.discord.getStatus();
+    const botId = personal.discord.botContextId;
     if (status.kind !== 'connected' || !botId) {
       if (explicitFilter || botId) {
         channels.push({ channel: 'discord', transport: 'personal', available: false, reason: 'not_connected', formatting: IM_CHANNEL_FORMATTING.discord });
       }
       return;
     }
-    const ownerId = discordIm.getOwnerUserId().trim();
+    const ownerId = personal.discord.getOwnerUserId().trim();
     if (ownerId) {
       targets.push(
         makeTargetEntry(
@@ -753,7 +829,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     }
     let incomplete = false;
     try {
-      const tools = discordIm.captureTools(undefined, assertCurrent);
+      const tools = personal.discord.captureTools(undefined, assertCurrent);
       const listed = await tools.listChannels();
       incomplete = listed.incomplete;
       for (const lane of listed.lanes) {
@@ -790,15 +866,15 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     channels: ImOutboundChannelStatus[],
     explicitFilter: boolean,
   ): Promise<void> {
-    const status = wecomIm.getStatus();
-    const botId = wecomIm.getConfigState().botId?.trim() || '';
+    const status = personal.wecom.getStatus();
+    const botId = personal.wecom.getConfigState().botId?.trim() || '';
     if (status.kind !== 'connected' || !botId) {
       if (explicitFilter || botId) {
         channels.push({ channel: 'wecom', transport: 'personal', available: false, reason: 'not_connected', formatting: IM_CHANNEL_FORMATTING.wecom });
       }
       return;
     }
-    const ownerId = wecomIm.getOwnerUserId().trim();
+    const ownerId = personal.wecom.getOwnerUserId().trim();
     if (ownerId) {
       targets.push(
         makeTargetEntry(
@@ -838,8 +914,8 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     channels: ImOutboundChannelStatus[],
     explicitFilter: boolean,
   ): Promise<void> {
-    const status = dingtalkIm.getStatus();
-    const pub = dingtalkIm.getPublicState();
+    const status = personal.dingtalk.getStatus();
+    const pub = personal.dingtalk.getPublicState();
     const appKey = pub.appKey?.trim() || '';
     if (status.kind !== 'connected' || !appKey) {
       if (explicitFilter || appKey) {
@@ -847,7 +923,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       }
       return;
     }
-    const ownerId = dingtalkIm.getOwnerUserId().trim();
+    const ownerId = personal.dingtalk.getOwnerUserId().trim();
     if (ownerId) {
       targets.push(
         makeTargetEntry(
@@ -884,7 +960,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       transport: 'personal',
       available: true,
       formatting: IM_CHANNEL_FORMATTING.dingtalk,
-      note: 'Personal DingTalk currently supports plain text messages only (and local group cache reads).',
+      note: 'Personal DingTalk sends Markdown messages and files (images, videos and other attachments up to 20 MB); sent messages cannot be edited, and group history comes from the local cache.',
     });
   }
 
@@ -893,8 +969,8 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     channels: ImOutboundChannelStatus[],
     explicitFilter: boolean,
   ): Promise<void> {
-    const status = wechatIm.getStatus();
-    const peerId = (await wechatIm.getMostRecentPeerId())?.trim() || '';
+    const status = personal.wechat.getStatus();
+    const peerId = (await personal.wechat.getMostRecentPeerId())?.trim() || '';
     if (status.kind !== 'connected') {
       if (explicitFilter || peerId) {
         channels.push({ channel: 'wechat', transport: 'personal', available: false, reason: 'not_connected', formatting: IM_CHANNEL_FORMATTING.wechat });
@@ -925,26 +1001,28 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     filter: { query?: string; refresh?: boolean },
     explicitFilter: boolean,
   ): Promise<void> {
-    const bridge = getImOutboundBridge();
-    if (!bridge) {
+    const bridge = ports.officialBridge();
+    const avail = bridge?.availability()[provider];
+    const formatting = officialChannelFormatting(provider, avail?.serverSupportsAttachmentUpload, avail?.attachmentMaxBytes);
+    if (!bridge || !avail) {
       if (explicitFilter) {
-        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_initialized', formatting: IM_CHANNEL_FORMATTING[provider] });
+        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_initialized', formatting });
       }
       return;
     }
-    const avail = bridge.availability()[provider];
+
     if (!avail.enabled) {
       if (explicitFilter) {
-        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_enabled', formatting: IM_CHANNEL_FORMATTING[provider] });
+        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_enabled', formatting });
       }
       return;
     }
     if (!avail.connected) {
-      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_connected', formatting: IM_CHANNEL_FORMATTING[provider] });
+      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_connected', formatting });
       return;
     }
     if (!avail.bound) {
-      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_bound', formatting: IM_CHANNEL_FORMATTING[provider] });
+      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_bound', formatting });
       return;
     }
     if (!avail.serverSupportsOutbound) {
@@ -953,7 +1031,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         transport: 'official',
         available: false,
         reason: 'server_too_old',
-        formatting: IM_CHANNEL_FORMATTING[provider],
+        formatting,
         note: `Official ${provider} server does not yet advertise im-outbound-v1.`,
       });
       return;
@@ -986,7 +1064,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     const note = [...notes].join(' ');
     if (!succeeded) {
       channels.push({ channel: provider, transport: 'official', available: false, reason: unavailableReason,
-        formatting: IM_CHANNEL_FORMATTING[provider], ...(note ? { note } : {}) });
+        formatting, ...(note ? { note } : {}) });
       return;
     }
 
@@ -1059,13 +1137,39 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       channel: provider,
       transport: 'official',
       available: true,
-      formatting: IM_CHANNEL_FORMATTING[provider],
+      formatting,
       ...(incomplete ? { incomplete: true } : {}),
       ...(note
         ? { note }
         : !v2
           ? { note: `Official ${provider} server supports im-outbound-v1 only; edit/delete/react/pin/poll require server upgrade to im-outbound-v2.` }
           : {}),
+    });
+  }
+
+  function listOfficialWecom(channels: ImOutboundChannelStatus[], explicitFilter: boolean): void {
+    const avail = ports.officialBridge()?.availability().wecom;
+    if (!avail?.enabled && !explicitFilter) return;
+    channels.push({
+      channel: 'wecom',
+      transport: 'official',
+      available: false,
+      reason: 'unsupported',
+      formatting: officialChannelFormatting('wecom', avail?.serverSupportsAttachmentUpload),
+      note: 'The official WeCom organization bot does not support proactive outbound messages yet; replies to the current WeCom conversation are delivered automatically.',
+    });
+  }
+
+  function listOfficialDingtalk(channels: ImOutboundChannelStatus[], explicitFilter: boolean): void {
+    const avail = ports.officialBridge()?.availability().dingtalk;
+    if (!avail?.enabled && !explicitFilter) return;
+    channels.push({
+      channel: 'dingtalk',
+      transport: 'official',
+      available: false,
+      reason: 'unsupported',
+      formatting: DINGTALK_OFFICIAL_FORMATTING,
+      note: 'The official DingTalk organization bot does not support proactive outbound messages yet; replies to the current DingTalk conversation are delivered automatically as a streaming card, and files from the reply are sent as attachments. Ordinary messages cannot be edited, and group chats only reach the bot when it is @-mentioned.',
     });
   }
 
@@ -1083,7 +1187,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         error: `Official outbound is not supported for channel: ${target.channel}.`,
       };
     }
-    const bridge = getImOutboundBridge();
+    const bridge = ports.officialBridge();
     if (!bridge) {
       return {
         ok: false,
@@ -1169,7 +1273,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'telegram': {
             const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
-            const sent = await telegramIm.sendOutboundMarkdown(resolved.lane, params.text, {
+            const sent = await personal.telegram.sendOutboundMarkdown(resolved.lane, params.text, {
               assertCurrent: resolved.assertTargetCurrent,
               ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
               ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
@@ -1200,7 +1304,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               if (!verified.ok) return verified;
             }
             const plain = params.format === 'plain';
-            const sent = await feishuIm.sendProactiveText(resolved.lane, params.text, {
+            const sent = await personal.feishu.sendProactiveText(resolved.lane, params.text, {
               plain,
               replyToMessageId: params.replyToMessageId,
               assertCurrent: assertTargetCurrent,
@@ -1222,7 +1326,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'discord': {
             const resolved = resolvePersonalDiscordLane(target, params.threadId);
             if (!resolved.ok) return resolved;
-            const tools = discordIm.captureTools(undefined, assertCurrent);
+            const tools = personal.discord.captureTools(undefined, assertCurrent);
             const chunks = chunkDiscordPlain(params.text);
             const messageIds: string[] = [];
             for (let idx = 0; idx < chunks.length; idx += 1) {
@@ -1257,10 +1361,10 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             };
           }
           case 'wecom': {
-            if (wecomIm.getStatus().kind !== 'connected' || wecomIm.getConfigState().botId?.trim() !== target.scopeId) {
+            if (personal.wecom.getStatus().kind !== 'connected' || personal.wecom.getConfigState().botId?.trim() !== target.scopeId) {
               return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal WeCom bot is not connected or identity changed.' };
             }
-            const ownerId = wecomIm.getOwnerUserId().trim();
+            const ownerId = personal.wecom.getOwnerUserId().trim();
             let lane: string;
             if (target.kind === 'dm') {
               if (!ownerId || target.chatId !== ownerId) {
@@ -1272,12 +1376,12 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             }
             const assertDelivery = () => {
               assertCurrent();
-              assertPersonalWecomTarget(target);
+              assertPersonalWecomTarget(personal.wecom, target);
             };
             const sent =
               params.format === 'plain'
-                ? await wecomIm.sendText(lane, params.text, { assertCurrent: assertDelivery })
-                : await wecomIm.sendMarkdownText(lane, params.text, { assertCurrent: assertDelivery });
+                ? await personal.wecom.sendText(lane, params.text, { assertCurrent: assertDelivery })
+                : await personal.wecom.sendMarkdownText(lane, params.text, { assertCurrent: assertDelivery });
             assertCurrent();
             return {
               ok: true,
@@ -1290,29 +1394,17 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             };
           }
           case 'dingtalk': {
-            if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
-              return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal DingTalk bot is not connected or identity changed.' };
-            }
-            const ownerId = dingtalkIm.getOwnerUserId().trim();
-            let lane: string;
-            if (target.kind === 'dm') {
-              if (!ownerId || target.chatId !== ownerId) {
-                return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal DingTalk bot can only DM its configured owner.' };
-              }
-              lane = ownerId;
-            } else {
-              lane = encodeDingTalkLaneUserId(target.chatId);
-            }
+            const resolvedLane = personalDingtalkLane(personal.dingtalk, target);
+            if (!resolvedLane.ok) return resolvedLane;
+            const { lane } = resolvedLane;
             const assertDelivery = () => {
               assertCurrent();
-              if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
-                throw new Error('BOT_NOT_CONNECTED');
-              }
-              if (target.kind === 'dm' && dingtalkIm.getOwnerUserId().trim() !== target.chatId) {
-                throw new Error('PERMISSION_DENIED');
-              }
+              assertPersonalDingtalkTarget(personal.dingtalk, target);
             };
-            const sent = await dingtalkIm.sendText(lane, params.text, { assertCurrent: assertDelivery });
+            const sent =
+              params.format === 'plain'
+                ? await personal.dingtalk.sendText(lane, params.text, { assertCurrent: assertDelivery })
+                : await personal.dingtalk.sendMarkdownText(lane, params.text, { assertCurrent: assertDelivery });
             assertCurrent();
             return {
               ok: true,
@@ -1321,19 +1413,19 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               target_id: targetId,
               channel: 'dingtalk',
               transport: 'personal',
-              renderedMode: 'plain_text',
+              renderedMode: params.format === 'plain' ? 'plain_text' : 'markdown',
             };
           }
           case 'wechat': {
-            if (wechatIm.getStatus().kind !== 'connected') {
+            if (personal.wechat.getStatus().kind !== 'connected') {
               return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal WeChat bot is not connected.' };
             }
-            const recentPeer = (await wechatIm.getMostRecentPeerId())?.trim() || '';
+            const recentPeer = (await personal.wechat.getMostRecentPeerId())?.trim() || '';
             assertCurrent();
             if (target.kind !== 'dm' || !recentPeer || target.chatId !== recentPeer) {
               return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal WeChat bot can only DM the known active peer.' };
             }
-            const sent = await wechatIm.sendText(target.chatId, params.text, { assertCurrent });
+            const sent = await personal.wechat.sendText(target.chatId, params.text, { assertCurrent });
             assertCurrent();
             return {
               ok: true,
@@ -1363,6 +1455,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     target: ParsedImTargetId,
     params: {
       bytes: Buffer;
+      fileStream?: OutboundFileStream;
       fileName: string;
       mimeType: string;
       caption?: string;
@@ -1376,7 +1469,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
   ): Promise<ImOutboundSendOutcome> {
     const targetId = encodeImTargetId(target);
     const cacheKey = `personal:${target.channel}:${target.scopeId}:send_file:${params.idempotencyKey}`;
-    const bytesHash = createHash('sha256').update(params.bytes).digest('hex');
+    const bytesHash = params.fileStream?.digest ?? createHash('sha256').update(params.bytes).digest('hex');
     const fingerprint = hashPayload({
       targetId,
       fileName: params.fileName,
@@ -1394,25 +1487,19 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'telegram': {
             const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
-            const usePhoto = !params.asDocument && isSendPhotoMime(params.mimeType);
+            const kind = params.asDocument ? 'document' : telegramKind(params.mimeType, params.bytes);
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
               resolved.assertTargetCurrent,
-              async (tempPath) => {
-                if (usePhoto || params.caption || params.replyToMessageId || params.silent) {
-                  return telegramIm.sendMedia(resolved.lane, {
-                    kind: usePhoto ? 'photo' : 'document',
-                    absPath: tempPath,
-                    ...(params.caption ? { caption: params.caption } : {}),
-                    ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
-                    ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
-                  });
-                }
-                const res = await telegramIm.sendFile(resolved.lane, tempPath, params.fileName);
-                if (!res.ok) throw new Error(res.reason ?? 'SEND_FAIL');
-                return { messageId: res.messageId ?? 'sent' };
-              },
+              (tempPath) => personal.telegram.sendMedia(resolved.lane, {
+                assertCurrent: resolved.assertTargetCurrent,
+                kind,
+                absPath: tempPath,
+                ...(params.caption ? { caption: params.caption } : {}),
+                ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
+                ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
+              }),
             );
             assertCurrent();
             return {
@@ -1442,7 +1529,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               params.fileName,
               assertTargetCurrent,
               async (tempPath) => {
-                const res = await feishuIm.sendFile(resolved.lane, tempPath, params.fileName, {
+                const res = await personal.feishu.sendFile(resolved.lane, tempPath, params.fileName, {
                   assertCurrent: assertTargetCurrent,
                   ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
                   ...(params.asDocument !== undefined ? { asDocument: params.asDocument } : {}),
@@ -1458,7 +1545,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             let warning: string | undefined;
             if (params.caption) {
               try {
-                await feishuIm.sendProactiveText(resolved.lane, params.caption, {
+                await personal.feishu.sendProactiveText(resolved.lane, params.caption, {
                   plain: false,
                   replyToMessageId: params.replyToMessageId,
                   assertCurrent: assertTargetCurrent,
@@ -1484,7 +1571,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'discord': {
             const resolved = resolvePersonalDiscordLane(target, params.threadId);
             if (!resolved.ok) return resolved;
-            const tools = discordIm.captureTools(undefined, assertCurrent);
+            const tools = personal.discord.captureTools(undefined, assertCurrent);
             const sent = await tools.sendFile(resolved.laneId, params.bytes, params.fileName, {
               ...(params.caption ? { content: params.caption.slice(0, 1900) } : {}),
               ...(params.replyToMessageId ? { replyTo: params.replyToMessageId } : {}),
@@ -1504,12 +1591,12 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'wecom': {
             const assertDelivery = () => {
               assertCurrent();
-              assertPersonalWecomTarget(target);
+              assertPersonalWecomTarget(personal.wecom, target);
             };
-            if (wecomIm.getStatus().kind !== 'connected' || wecomIm.getConfigState().botId?.trim() !== target.scopeId) {
+            if (personal.wecom.getStatus().kind !== 'connected' || personal.wecom.getConfigState().botId?.trim() !== target.scopeId) {
               return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal WeCom bot is not connected or identity changed.' };
             }
-            const ownerId = wecomIm.getOwnerUserId().trim();
+            const ownerId = personal.wecom.getOwnerUserId().trim();
             let lane: string;
             if (target.kind === 'dm') {
               if (!ownerId || target.chatId !== ownerId) {
@@ -1524,7 +1611,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               params.fileName,
               assertDelivery,
               async (tempPath) => {
-                const res = await wecomIm.sendFile(lane, tempPath, params.fileName, {
+                const res = await personal.wecom.sendFile(lane, tempPath, params.fileName, {
                   usePendingFrame: false,
                   deliveryCurrent: () => {
                     assertDelivery();
@@ -1542,7 +1629,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             let warning: string | undefined;
             if (params.caption) {
               try {
-                await wecomIm.sendMarkdownText(lane, params.caption, { assertCurrent: assertDelivery });
+                await personal.wecom.sendMarkdownText(lane, params.caption, { assertCurrent: assertDelivery });
                 captionDelivered = true;
               } catch {
                 captionDelivered = false;
@@ -1561,38 +1648,25 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               ...(warning ? { warning } : {}),
             };
           }
-          case 'dingtalk':
-            return {
-              ok: false,
-              errorCode: 'UNSUPPORTED',
-              error: 'Personal DingTalk bot currently supports text messages only.',
-            };
-          case 'wechat': {
+          case 'dingtalk': {
+            const resolvedLane = personalDingtalkLane(personal.dingtalk, target);
+            if (!resolvedLane.ok) return resolvedLane;
+            const { lane } = resolvedLane;
             const assertDelivery = () => {
               assertCurrent();
-              if (wechatIm.getStatus().kind !== 'connected') {
-                throw new Error('BOT_NOT_CONNECTED');
-              }
+              assertPersonalDingtalkTarget(personal.dingtalk, target);
             };
-            if (wechatIm.getStatus().kind !== 'connected') {
-              return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal WeChat bot is not connected.' };
-            }
-            const recentPeer = (await wechatIm.getMostRecentPeerId())?.trim() || '';
-            assertCurrent();
-            if (target.kind !== 'dm' || !recentPeer || target.chatId !== recentPeer) {
-              return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal WeChat bot can only DM the known active peer.' };
-            }
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
               assertDelivery,
               async (tempPath) => {
-                const currentPeer = (await wechatIm.getMostRecentPeerId())?.trim() || '';
-                assertDelivery();
-                if (!currentPeer || currentPeer !== target.chatId) {
-                  throw new Error('PERMISSION_DENIED');
-                }
-                const res = await wechatIm.sendFile(target.chatId, tempPath, params.fileName, { assertCurrent: assertDelivery });
+                const res = await personal.dingtalk.sendFile(lane, tempPath, params.fileName, {
+                  deliveryCurrent: () => {
+                    assertDelivery();
+                    return true;
+                  },
+                });
                 if (!res.ok) {
                   assertDelivery();
                   throw new Error(res.reason ?? 'SEND_FAIL');
@@ -1604,7 +1678,63 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             let warning: string | undefined;
             if (params.caption) {
               try {
-                await wechatIm.sendText(target.chatId, params.caption, { assertCurrent: assertDelivery });
+                await personal.dingtalk.sendMarkdownText(lane, params.caption, { assertCurrent: assertDelivery });
+                captionDelivered = true;
+              } catch {
+                captionDelivered = false;
+                warning = 'File was delivered, but the follow-up caption failed to send.';
+              }
+            }
+            assertCurrent();
+            return {
+              ok: true,
+              deliveryState: 'sent',
+              messageId: sent.messageId ?? 'sent',
+              target_id: targetId,
+              channel: 'dingtalk',
+              transport: 'personal',
+              ...(captionDelivered !== undefined ? { captionDelivered } : {}),
+              ...(warning ? { warning } : {}),
+            };
+          }
+          case 'wechat': {
+            const assertDelivery = () => {
+              assertCurrent();
+              if (personal.wechat.getStatus().kind !== 'connected') {
+                throw new Error('BOT_NOT_CONNECTED');
+              }
+            };
+            if (personal.wechat.getStatus().kind !== 'connected') {
+              return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal WeChat bot is not connected.' };
+            }
+            const recentPeer = (await personal.wechat.getMostRecentPeerId())?.trim() || '';
+            assertCurrent();
+            if (target.kind !== 'dm' || !recentPeer || target.chatId !== recentPeer) {
+              return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal WeChat bot can only DM the known active peer.' };
+            }
+            const sent = await withTempFile(
+              params.fileStream ?? params.bytes,
+              params.fileName,
+              assertDelivery,
+              async (tempPath) => {
+                const currentPeer = (await personal.wechat.getMostRecentPeerId())?.trim() || '';
+                assertDelivery();
+                if (!currentPeer || currentPeer !== target.chatId) {
+                  throw new Error('PERMISSION_DENIED');
+                }
+                const res = await personal.wechat.sendFile(target.chatId, tempPath, params.fileName, { assertCurrent: assertDelivery });
+                if (!res.ok) {
+                  assertDelivery();
+                  throw new Error(res.reason ?? 'SEND_FAIL');
+                }
+                return res;
+              },
+            );
+            let captionDelivered: boolean | undefined;
+            let warning: string | undefined;
+            if (params.caption) {
+              try {
+                await personal.wechat.sendText(target.chatId, params.caption, { assertCurrent: assertDelivery });
                 captionDelivered = true;
               } catch {
                 captionDelivered = false;
@@ -1627,6 +1757,10 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             return { ok: false, errorCode: 'UNSUPPORTED', error: 'Personal Slack transport is not supported; use official Slack.' };
         }
       } catch (error) {
+        const failure = error as { status?: number; code?: string | number } | null;
+        if (target.channel === 'discord' && (failure?.status === 413 || failure?.code === 40005 || failure?.code === 'FILE_EMPTY_OR_TOO_LARGE')) {
+          return { ok: false, errorCode: 'FILE_EMPTY_OR_TOO_LARGE', error: 'Discord rejected the file size for this destination.' };
+        }
         const msg = safeErrorMessage(error, `Failed to send ${target.channel} file.`);
         const errorCode = personalSendErrorCode(error);
         return { ok: false, errorCode, error: msg };
@@ -1645,7 +1779,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         case 'telegram': {
           const resolved = resolvePersonalTelegramLane(target, target.threadId, assertCurrent);
           if (!resolved.ok) return resolved;
-          const res = await telegramIm.editOutboundMessage(target.chatId, params.messageId, params.text, {
+          const res = await personal.telegram.editOutboundMessage(target.chatId, params.messageId, params.text, {
             assertCurrent: resolved.assertTargetCurrent,
             ...(params.format ? { format: params.format } : {}),
           });
@@ -1674,7 +1808,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             };
           }
           resolved.assertBot();
-          await feishuIm.patchMarkdownCard(params.messageId, params.text);
+          await personal.feishu.patchMarkdownCard(params.messageId, params.text);
           assertCurrent();
           return {
             ok: true,
@@ -1689,7 +1823,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         case 'discord': {
           const resolved = resolvePersonalDiscordLane(target, target.threadId);
           if (!resolved.ok) return resolved;
-          const tools = discordIm.captureTools(undefined, assertCurrent);
+          const tools = personal.discord.captureTools(undefined, assertCurrent);
           if (params.text.length > 2000) {
             return { ok: false, errorCode: 'MESSAGE_TOO_LONG', error: 'Discord edits support at most 2,000 characters.' };
           }
@@ -1748,7 +1882,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               });
               continue;
             }
-            const knownOwn = telegramIm.isKnownOwnMessage(target.chatId, nativeId);
+            const knownOwn = personal.telegram.isKnownOwnMessage(target.chatId, nativeId);
             if (!knownOwn) {
               failed.push({
                 messageId: msgId,
@@ -1758,7 +1892,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               continue;
             }
             try {
-              await telegramIm.deleteOutboundMessage(target.chatId, msgId, resolved.assertTargetCurrent);
+              await personal.telegram.deleteOutboundMessage(target.chatId, msgId, resolved.assertTargetCurrent);
               deletedIds.push(msgId);
             } catch (err) {
               failed.push({
@@ -1803,7 +1937,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               continue;
             }
             try {
-              await feishuIm.recallMessage(msgId);
+              await personal.feishu.recallMessage(msgId);
               deletedIds.push(msgId);
             } catch (err) {
               failed.push({
@@ -1835,7 +1969,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         case 'discord': {
           const resolved = resolvePersonalDiscordLane(target, target.threadId);
           if (!resolved.ok) return resolved;
-          const tools = discordIm.captureTools(undefined, assertCurrent);
+          const tools = personal.discord.captureTools(undefined, assertCurrent);
           const deletedIds: string[] = [];
           const failed: Array<{ messageId: string; code: string; message: string }> = [];
           for (const msgId of params.messageIds) {
@@ -1894,7 +2028,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         case 'telegram': {
           const resolved = resolvePersonalTelegramLane(target, target.threadId, assertCurrent);
           if (!resolved.ok) return resolved;
-          await telegramIm.setOutboundReaction(target.chatId, params.messageId, remove ? null : (params.emoji ?? null), resolved.assertTargetCurrent);
+          await personal.telegram.setOutboundReaction(target.chatId, params.messageId, remove ? null : (params.emoji ?? null), resolved.assertTargetCurrent);
           assertCurrent();
           return {
             ok: true,
@@ -1924,7 +2058,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
                 error: 'Feishu requires reaction_id (or an emoji added in this session) to remove a reaction.',
               };
             }
-            await feishuIm.removeMessageReaction(params.messageId, resolvedReactionId);
+            await personal.feishu.removeMessageReaction(params.messageId, resolvedReactionId);
             forgetFeishuReaction(target.scopeId, params.messageId, resolvedReactionId);
             assertCurrent();
             return {
@@ -1939,7 +2073,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             };
           }
           const emoji = params.emoji!;
-          const reactionId = await feishuIm.addReactionStrict(params.messageId, emoji);
+          const reactionId = await personal.feishu.addReactionStrict(params.messageId, emoji);
           rememberFeishuReaction(target.scopeId, params.messageId, emoji, reactionId);
           assertCurrent();
           return {
@@ -1959,7 +2093,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           if (!params.emoji) {
             return { ok: false, errorCode: 'INVALID_ARGS', error: 'Discord requires emoji for both adding and removing reactions.' };
           }
-          const tools = discordIm.captureTools(undefined, assertCurrent);
+          const tools = personal.discord.captureTools(undefined, assertCurrent);
           await tools.reaction(resolved.laneId, params.messageId, params.emoji, remove);
           assertCurrent();
           return {
@@ -1996,7 +2130,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         case 'telegram': {
           const resolved = resolvePersonalTelegramLane(target, target.threadId, assertCurrent);
           if (!resolved.ok) return resolved;
-          await telegramIm.pinOutboundMessage(target.chatId, params.messageId, unpin, params.silent === true, resolved.assertTargetCurrent);
+          await personal.telegram.pinOutboundMessage(target.chatId, params.messageId, unpin, params.silent === true, resolved.assertTargetCurrent);
           assertCurrent();
           return { ok: true, pinned: !unpin, messageId: params.messageId, target_id: targetId, channel: 'telegram', transport: 'personal' };
         }
@@ -2007,15 +2141,15 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           assertCurrent();
           if (!verified.ok) return verified;
           resolved.assertBot();
-          if (unpin) await feishuIm.unpinMessage(params.messageId);
-          else await feishuIm.pinMessage(params.messageId);
+          if (unpin) await personal.feishu.unpinMessage(params.messageId);
+          else await personal.feishu.pinMessage(params.messageId);
           assertCurrent();
           return { ok: true, pinned: !unpin, messageId: params.messageId, target_id: targetId, channel: 'feishu', transport: 'personal' };
         }
         case 'discord': {
           const resolved = resolvePersonalDiscordLane(target, target.threadId);
           if (!resolved.ok) return resolved;
-          const tools = discordIm.captureTools(undefined, assertCurrent);
+          const tools = personal.discord.captureTools(undefined, assertCurrent);
           await tools.pin(resolved.laneId, params.messageId, unpin);
           assertCurrent();
           return { ok: true, pinned: !unpin, messageId: params.messageId, target_id: targetId, channel: 'discord', transport: 'personal' };
@@ -2077,7 +2211,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               error: 'Personal Feishu read_messages requires a group chat_id (oc_...); DM open_id history is not directly listable.',
             };
           }
-          const page = await feishuIm.fetchChatHistoryPage({
+          const page = await personal.feishu.fetchChatHistoryPage({
             chatId: target.chatId,
             ...(params.threadId ? { threadId: params.threadId } : {}),
             ...(params.cursor ? { pageToken: params.cursor } : {}),
@@ -2112,7 +2246,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         case 'discord': {
           const resolved = resolvePersonalDiscordLane(target, params.threadId);
           if (!resolved.ok) return resolved;
-          const tools = discordIm.captureTools(undefined, assertCurrent);
+          const tools = personal.discord.captureTools(undefined, assertCurrent);
           const page = await tools.history(resolved.laneId, {
             ...(params.cursor ? { before: params.cursor } : {}),
             limit: params.limit,
@@ -2144,7 +2278,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           };
         }
         case 'wecom': {
-          if (wecomIm.getStatus().kind !== 'connected' || wecomIm.getConfigState().botId?.trim() !== target.scopeId) {
+          if (personal.wecom.getStatus().kind !== 'connected' || personal.wecom.getConfigState().botId?.trim() !== target.scopeId) {
             return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal WeCom bot is not connected or identity changed.' };
           }
           if (target.kind !== 'group') {
@@ -2167,7 +2301,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           };
         }
         case 'dingtalk': {
-          if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
+          if (personal.dingtalk.getStatus().kind !== 'connected' || personal.dingtalk.getPublicState().appKey?.trim() !== target.scopeId) {
             return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal DingTalk bot is not connected or identity changed.' };
           }
           if (target.kind !== 'group') {
@@ -2235,7 +2369,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'telegram': {
             const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
-            const sent = await telegramIm.sendOutboundPoll(resolved.lane, {
+            const sent = await personal.telegram.sendOutboundPoll(resolved.lane, {
               assertCurrent: resolved.assertTargetCurrent,
               question: params.question,
               options: params.options,
@@ -2258,7 +2392,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'discord': {
             const resolved = resolvePersonalDiscordLane(target, params.threadId);
             if (!resolved.ok) return resolved;
-            const tools = discordIm.captureTools(undefined, assertCurrent);
+            const tools = personal.discord.captureTools(undefined, assertCurrent);
             const sent = await tools.sendPoll(resolved.laneId, {
               question: params.question,
               options: params.options,
@@ -2291,6 +2425,14 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
   }
 
   return {
+    maxFileBytes(target) {
+      const { channel, transport } = target;
+      if (transport !== 'official' || (channel !== 'telegram' && channel !== 'feishu' && channel !== 'discord')) return undefined;
+      const avail = ports.officialBridge()?.availability()[channel];
+      if (!avail?.connected) return undefined;
+      return officialAttachmentLimit(channel, !!avail.serverSupportsAttachmentUpload, avail.attachmentMaxBytes);
+    },
+
     async listTargets(filter, assertCurrent): Promise<ImOutboundListResult> {
       const targets: ImOutboundTargetEntry[] = [];
       const channels: ImOutboundChannelStatus[] = [];
@@ -2325,14 +2467,20 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         if (!shouldInclude(provider, 'official', filter)) continue;
         jobs.push(listOfficialProvider(provider, targets, channels, filter, explicitFilter));
       }
+      if (shouldInclude('wecom', 'official', filter)) listOfficialWecom(channels, explicitFilter);
+      if (shouldInclude('dingtalk', 'official', filter)) listOfficialDingtalk(channels, explicitFilter);
+      const slackTargets: ImOutboundTargetEntry[] = [];
       if (shouldInclude('slack', 'official', filter)) {
-        jobs.push(slackHelper.listTargets(targets, channels, filter, explicitFilter, assertCurrent));
+        jobs.push(slackHelper.listTargets(slackTargets, channels, filter, explicitFilter, assertCurrent));
       }
 
       await Promise.all(jobs);
       assertCurrent();
 
-      const filtered = targets.filter((entry) => matchesQuery(entry, filter.query));
+      const filtered = [
+        ...targets.filter((entry) => matchesQuery(entry, filter.query)),
+        ...slackTargets,
+      ];
       return { targets: filtered, channels };
     },
 
@@ -2359,6 +2507,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             bindingId: target.scopeId,
             chatId: target.chatId,
             kind: target.kind,
+            ...feishuPlacementArgs(ports.officialBridge(), target, params),
             ...(params.threadId ? { threadId: params.threadId } : {}),
             ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
             ...(params.silent !== undefined ? { silent: params.silent } : {}),
@@ -2378,7 +2527,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         if (target.channel === 'slack') {
           const targetId = encodeImTargetId(target);
           const cacheKey = `official:slack:${target.scopeId}:send_file:${params.idempotencyKey}`;
-          const bytesHash = createHash('sha256').update(params.bytes).digest('hex');
+          const bytesHash = params.fileStream?.digest ?? createHash('sha256').update(params.bytes).digest('hex');
           const fingerprint = hashPayload({
             targetId,
             fileName: params.fileName,
@@ -2400,13 +2549,16 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             bindingId: target.scopeId,
             chatId: target.chatId,
             kind: target.kind,
+            ...feishuPlacementArgs(ports.officialBridge(), target, params),
             ...(params.threadId ? { threadId: params.threadId } : {}),
             ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
             ...(params.asDocument !== undefined ? { asDocument: params.asDocument } : {}),
             ...(params.silent !== undefined ? { silent: params.silent } : {}),
             fileName: params.fileName,
             mimeType: params.mimeType,
-            dataBase64: params.bytes.toString('base64'),
+            ...(target.channel === 'telegram' || target.channel === 'feishu' || target.channel === 'discord'
+              ? { attachmentBytes: params.fileStream ?? params.bytes, checkUpload: assertCurrent }
+              : { dataBase64: params.bytes.toString('base64') }),
             ...(params.caption ? { caption: params.caption } : {}),
             idempotencyKey: params.idempotencyKey,
           },
@@ -2562,7 +2714,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               error: 'Telegram Bot API does not expose DM chat history; local cache reads are available for groups only.',
             };
           }
-          const bridge = getImOutboundBridge();
+          const bridge = ports.officialBridge();
           if (!bridge) {
             return { ok: false, errorCode: 'HOOK_NOT_CONNECTED', error: 'Official IM bridge is not initialized.' };
           }

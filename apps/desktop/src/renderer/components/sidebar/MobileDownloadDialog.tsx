@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronRight, Monitor, QrCode, Settings2, Smartphone, X } from 'lucide-react';
 import * as QRCode from 'qrcode';
 
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import cindyIconUrl from '@/../../resources/icon.png?url';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -50,7 +51,7 @@ export interface MobileRemotePresentation {
 }
 
 function isMobileDevice(device: DeviceLinkDeviceView): boolean {
-  return device.platform === 'ios' || device.platform === 'android';
+  return isMobilePlatform(device.platform);
 }
 
 export function resolveMobileRemotePresentation(
@@ -97,6 +98,12 @@ export function resolveMobileDownloadUrl(websiteUrl: string): string | null {
   return website ? new URL('/download/', website).href : null;
 }
 
+async function renderDownloadQr(downloadUrl: string): Promise<string> {
+  const canvas = document.createElement('canvas');
+  canvas.getContext('2d', { willReadFrequently: true });
+  return QRCode.toDataURL(canvas, downloadUrl, { margin: 2, width: 234 });
+}
+
 function getQrDataUrl(downloadUrl: string): Promise<string> {
   const cached = qrDataUrlCache.get(downloadUrl);
   if (cached) return Promise.resolve(cached);
@@ -104,10 +111,7 @@ function getQrDataUrl(downloadUrl: string): Promise<string> {
   const pending = qrDataUrlPromises.get(downloadUrl);
   if (pending) return pending;
 
-  const promise = QRCode.toDataURL(downloadUrl, {
-    margin: 2,
-    width: 234,
-  })
+  const promise = renderDownloadQr(downloadUrl)
     .then((dataUrl) => {
       qrDataUrlCache.set(downloadUrl, dataUrl);
       qrDataUrlPromises.delete(downloadUrl);

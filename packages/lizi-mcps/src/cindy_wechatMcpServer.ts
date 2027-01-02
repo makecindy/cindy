@@ -9,6 +9,8 @@ import type { WechatBotMcpHostDeps } from './types.js';
 
 const MAX_MESSAGE_CHARS = 30_000;
 const MAX_DISPLAY_NAME_CHARS = 180;
+const MAX_DELIVERED_ARTIFACTS = 8;
+const MAX_DELIVERED_ARTIFACT_CHARS = 4_096;
 
 type WechatMcpDeps = WechatBotMcpHostDeps & {
   getPeerId: () => Promise<string | null> | string | null;
@@ -37,7 +39,7 @@ export function createWechatMcpServer(deps: WechatMcpDeps): McpServer {
               {
                 name: 'send_file_to_user',
                 description:
-                  '向当前个人微信联系人发送不超过 5 MB 的图片（本机任意路径）或文件（须在当前工作目录内）。参数：{ absPath: 绝对路径, displayName?: 展示文件名 }。',
+                  '向当前个人微信联系人发送图片（本机任意路径）或文件（须在当前工作目录内），大小以微信实际接收能力为准。参数：{ absPath: 绝对路径, displayName?: 展示文件名, deliveredArtifacts?: 已成功交付给用户的成品路径或标识列表 }。发送压缩副本时可用 deliveredArtifacts 指认对应的原始成品（绝对路径或 xdt-image:// 等标识），最终回复将不再自动附带这些成品。',
               },
             ],
           }),
@@ -93,6 +95,7 @@ async function sendFileToUser(deps: WechatMcpDeps, args: Record<string, unknown>
     .object({
       absPath: z.string().min(1),
       displayName: z.string().min(1).max(MAX_DISPLAY_NAME_CHARS).optional(),
+      deliveredArtifacts: z.array(z.string().min(1).max(MAX_DELIVERED_ARTIFACT_CHARS)).max(MAX_DELIVERED_ARTIFACTS).optional(),
     })
     .safeParse(args);
   if (!parsed.success) {
@@ -127,6 +130,9 @@ async function sendFileToUser(deps: WechatMcpDeps, args: Record<string, unknown>
         sent: {
           displayName: parsed.data.displayName ?? path.basename(safePath),
         },
+        ...(parsed.data.deliveredArtifacts?.length
+          ? { deliveredArtifacts: parsed.data.deliveredArtifacts }
+          : {}),
       });
     }
     return result(

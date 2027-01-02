@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import fsAsync from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createHandoffFolderReceipts, verifiedHandoffDirectory } from '../handoffFolder';
 import { GhostHandoffQuotaError, GhostHandoffStore } from '../handoffStore';
 import { GHOST_HANDOFF_TTL_MS } from '../../../shared/ghost';
@@ -9,6 +11,20 @@ import { GHOST_HANDOFF_TTL_MS } from '../../../shared/ghost';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-handoff-store-'));
 afterAll(() => fs.rmSync(temp, { recursive: true, force: true }));
 let roots = 0;
+const canCreateSymlink = (() => {
+  const probeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-handoff-store-symlink-probe-'));
+  const target = path.join(probeRoot, 'target');
+  const link = path.join(probeRoot, 'link');
+  try {
+    fs.writeFileSync(target, 'probe');
+    fs.symlinkSync(target, link);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(probeRoot, { recursive: true, force: true });
+  }
+})();
 function store(now: { value: number }, quota?: { files: number; bytes: number }) {
   const root = path.join(temp, `root-${++roots}`);
   return { root, store: new GhostHandoffStore({ root: () => root, now: () => now.value, quota }) };
@@ -168,6 +184,371 @@ describe('handoff folder receipts', () => {
 });
 
 describe('GhostHandoffStore', () => {
+
+  function entryDir(root: string, instance: string, ref: string) {
+    return path.join(root, instance, ref.slice('handoff:'.length));
+  }
+
+  it.each(['list', 'open'].flatMap(operation => ['EIO', 'EBUSY', 'EPERM'].map(code => [operation, code])))(
+    'preserves the payload directory when %s encounters %s', async (operation, code) => {
+      const { root, store: s } = store({ value: 1_000 });
+      const [a, b] = await s.import('art', [{ name: 'a.csv', bytes: bytes('one') }, { name: 'b.csv', bytes: bytes('two') }], () => {});
+      const dir = entryDir(root, 'art', a!.ref);
+      const blob = path.join(dir, 'a.csv');
+      const metadata = path.join(dir, '.cindy-handoff.json');
+      const original = fs.readFileSync(metadata);
+      const stat = fsAsync.lstat.bind(fsAsync);
+      const rename = vi.spyOn(fsAsync, 'rename');
+      let faulted = false;
+      const probe = vi.spyOn(fsAsync, 'lstat').mockImplementation((async (file: fs.PathLike, options?: fs.StatOptions) => {
+        if (!faulted && String(file) === blob) {
+          faulted = true;
+          throw Object.assign(new Error(code), { code });
+        }
+        return stat(file, options);
+      }) as typeof fsAsync.lstat);
+      try {
+        if (operation === 'list') expect(await s.list('art')).toEqual([b]);
+        else expect(await s.open('art', a!.ref)).toBeNull();
+        expect(faulted).toBe(true);
+        expect(rename).not.toHaveBeenCalled();
+        expect(fs.readFileSync(blob, 'utf8')).toBe('one');
+        expect(fs.readFileSync(metadata)).toEqual(original);
+      } finally {
+        probe.mockRestore();
+        rename.mockRestore();
+      }
+      expect(await s.list('art')).toEqual(expect.arrayContaining([a, b]));
+      const reopened = await s.open('art', a!.ref);
+      try {
+        expect(reopened?.info).toEqual(a);
+        expect(await reopened?.file.readFile('utf8')).toBe('one');
+      } finally {
+        await reopened?.file.close();
+      }
+    },
+  );
+
+  it.each(['import', 'sweep'])('keeps an unreadable entry during %s with a full quota', async operation => {
+    const { root, store: s } = store({ value: 1_000 }, { files: 2, bytes: 8 });
+    const [a, b] = await s.import('art', [{ name: 'a.csv', bytes: bytes('one') }, { name: 'b.csv', bytes: bytes('two') }], () => {});
+    const dir = entryDir(root, 'art', a!.ref);
+    const metadata = path.join(dir, '.cindy-handoff.json');
+    const open = fsAsync.open.bind(fsAsync);
+    let faulted = false;
+    const probe = vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+      if (!faulted && String(file) === metadata) {
+        faulted = true;
+        throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' });
+      }
+      return open(file, ...options);
+    });
+    try {
+      if (operation === 'sweep') await s.sweep();
+      else await expect(s.import('art', [{ name: 'extra.csv', bytes: bytes('x') }], () => {})).rejects.toThrow();
+      expect(faulted).toBe(true);
+      expect(fs.existsSync(metadata)).toBe(true);
+      expect(fs.readdirSync(path.join(root, 'art', '.tmp'))).toEqual([]);
+    } finally {
+      probe.mockRestore();
+    }
+    expect(await s.list('art')).toEqual(expect.arrayContaining([a, b]));
+    expect(await s.list('art')).toHaveLength(2);
+  });
+
+  it('keeps unexplained access errors out of cleanup and sweeps other expired entries', async () => {
+    const now = { value: 1_000 };
+    const { root, store: s } = store(now);
+    const [b] = await s.import('B', [{ name: 'b.csv', bytes: bytes('old') }], () => {});
+    now.value = b!.expiresAt;
+    const [a] = await s.import('A', [{ name: 'a.csv', bytes: bytes('live') }], () => {});
+    const aDir = entryDir(root, 'A', a!.ref);
+    const bDir = entryDir(root, 'B', b!.ref);
+    const meta = path.join(aDir, '.cindy-handoff.json');
+    const original = fs.readFileSync(meta);
+    const open = fsAsync.open.bind(fsAsync);
+    const probe = vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+      if (String(file) === meta) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      return open(file, ...options);
+    });
+    try {
+      const assertCurrent = () => {};
+      const assertWritable = vi.fn();
+      expect(await s.list('A', root, { assertCurrent })).toEqual([]);
+      expect(await s.list('B', root, { assertCurrent })).toEqual([]);
+      expect(fs.existsSync(bDir)).toBe(true);
+      expect(fs.readFileSync(meta)).toEqual(original);
+      expect(await s.list('A', root, { assertCurrent, assertWritable })).toEqual([]);
+      expect(assertWritable).not.toHaveBeenCalled();
+      await s.sweep();
+      expect(fs.readFileSync(meta)).toEqual(original);
+      expect(fs.readFileSync(path.join(aDir, 'a.csv'), 'utf8')).toBe('live');
+      expect(fs.existsSync(bDir)).toBe(false);
+    } finally {
+      probe.mockRestore();
+    }
+    expect(await s.list('A')).toEqual([a]);
+    expect(await s.list('B')).toEqual([]);
+  });
+
+  describe('invalid layouts and unreadable entries', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function single(quota = { files: 1, bytes: 8 }) {
+      const now = { value: 1_000 };
+      const { root, store: s } = store(now, quota);
+      const [info] = await s.import('art', [{ name: 'a.csv', bytes: bytes('one') }], () => {});
+      const dir = entryDir(root, 'art', info!.ref);
+      const metadata = path.join(dir, '.cindy-handoff.json');
+      const blob = path.join(dir, 'a.csv');
+      const next = () => s.import('art', [{ name: 'next.csv', bytes: bytes('two') }], () => {});
+      return { now, s, info: info!, dir, metadata, blob, next };
+    }
+
+    async function expectReadableAgain(f: Awaited<ReturnType<typeof single>>) {
+      vi.restoreAllMocks();
+      expect(await f.s.list('art')).toEqual([f.info]);
+      const reopened = await f.s.open('art', f.info.ref);
+      try {
+        expect(await reopened?.file.readFile('utf8')).toBe('one');
+      } finally {
+        await reopened?.file.close();
+      }
+    }
+
+    async function expectKept(f: Awaited<ReturnType<typeof single>>, code: object) {
+      const original = fs.readFileSync(f.metadata);
+      const rename = vi.spyOn(fsAsync, 'rename');
+      expect(await f.s.list('art')).toEqual([]);
+      expect(await f.s.open('art', f.info.ref)).toBeNull();
+      expect(rename).not.toHaveBeenCalled();
+      await expect(f.next()).rejects.toMatchObject(code);
+      await f.s.sweep();
+      expect(fs.readFileSync(f.metadata)).toEqual(original);
+      expect(fs.readFileSync(f.blob, 'utf8')).toBe('one');
+      await expectReadableAgain(f);
+    }
+
+    function outsideFile(content: string | Buffer) {
+      const file = path.join(temp, `outside-${++roots}`);
+      fs.writeFileSync(file, content);
+      return file;
+    }
+
+    describe.each(['before expiry', 'at expiry'])('metadata layout %s', (moment) => {
+      const age = (f: Awaited<ReturnType<typeof single>>) => {
+        if (moment === 'at expiry') f.now.value = f.info.expiresAt;
+      };
+
+      it('removes an entry whose metadata is a directory and imports again', async () => {
+        const f = await single();
+        fs.rmSync(f.metadata);
+        fs.mkdirSync(f.metadata);
+        fs.writeFileSync(path.join(f.metadata, 'inside'), 'x');
+        age(f);
+        expect(await f.next()).toHaveLength(1);
+        expect(fs.existsSync(f.dir)).toBe(false);
+      });
+
+      it.skipIf(!canCreateSymlink)('removes only the link when metadata is a symbolic link', async () => {
+        const f = await single();
+        const content = fs.readFileSync(f.metadata);
+        const target = outsideFile(content);
+        fs.rmSync(f.metadata);
+        fs.symlinkSync(target, f.metadata);
+        age(f);
+        expect(await f.next()).toHaveLength(1);
+        expect(fs.existsSync(f.dir)).toBe(false);
+        expect(fs.readFileSync(target)).toEqual(content);
+      });
+    });
+
+    it.skipIf(process.platform === 'win32')('removes an entry whose metadata is a FIFO without opening it', async () => {
+      const f = await single();
+      fs.rmSync(f.metadata);
+      execFileSync('mkfifo', [f.metadata]);
+      const open = fsAsync.open.bind(fsAsync);
+      const probe = vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+        if (String(file) === f.metadata) throw new Error('metadata FIFO opened');
+        return open(file, ...options);
+      });
+      expect(await f.next()).toHaveLength(1);
+      expect(probe.mock.calls.filter(([file]) => String(file) === f.metadata)).toEqual([]);
+      expect(fs.existsSync(f.dir)).toBe(false);
+    });
+
+    it('still removes an entry whose metadata is not valid JSON', async () => {
+      const f = await single();
+      fs.writeFileSync(f.metadata, '{');
+      expect(await f.next()).toHaveLength(1);
+      expect(fs.existsSync(f.dir)).toBe(false);
+    });
+
+    it.each([
+      ['sha256', { toString: null }],
+      ['sha256', { toString: null, valueOf: null }],
+      ['version', { valueOf: null }],
+      ['id', { toString: null }],
+      ['name', { toString: null }],
+      ['file', { toString: null }],
+      ['mimeType', { toString: null }],
+      ['size', { valueOf: null }],
+      ['createdAt', { valueOf: null }],
+      ['lastUsedAt', { valueOf: null }],
+      ['expiresAt', { valueOf: null }],
+    ] as const)('removes an entry whose metadata %s is a malformed object and imports again', async (field, malformed) => {
+      const f = await single();
+      const parsed = JSON.parse(fs.readFileSync(f.metadata, 'utf8')) as Record<string, unknown>;
+      parsed[field] = malformed;
+      fs.writeFileSync(f.metadata, JSON.stringify(parsed));
+      expect(await f.next()).toHaveLength(1);
+      expect(fs.existsSync(f.dir)).toBe(false);
+    });
+
+    it.each(['EACCES', 'EIO', 'UNKNOWN'])('rejects quota scan and import with a path-free controlled error on %s', async (code) => {
+      const f = await single();
+      const rawError = Object.assign(new Error(`${code}: unreadable path '${f.metadata}'`), {
+        code,
+        path: f.metadata,
+      });
+      const open = fsAsync.open.bind(fsAsync);
+      vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+        if (String(file) === f.metadata) throw rawError;
+        return open(file, ...options);
+      });
+
+      const caughtQuota = await f.s.assertQuota('art', [1]).catch((err: unknown) => err);
+      expect(caughtQuota).toBeInstanceOf(Error);
+      expect(caughtQuota).not.toBeInstanceOf(GhostHandoffQuotaError);
+      expect((caughtQuota as Error).message).toBe('handoff storage unreadable');
+      expect((caughtQuota as Error).message).not.toContain(f.metadata);
+      expect((caughtQuota as Error).message).not.toContain(f.dir);
+      expect((caughtQuota as Error).message).not.toContain(path.dirname(f.dir));
+      expect((caughtQuota as NodeJS.ErrnoException).code).toBe(code);
+      expect((caughtQuota as Error & { cause?: unknown }).cause).toBe(rawError);
+
+      const caughtImport = await f.next().catch((err: unknown) => err);
+      expect(caughtImport).toBeInstanceOf(Error);
+      expect(caughtImport).not.toBeInstanceOf(GhostHandoffQuotaError);
+      expect((caughtImport as Error).message).toBe('handoff storage unreadable');
+      expect((caughtImport as Error).message).not.toContain(f.metadata);
+      expect((caughtImport as Error).message).not.toContain(f.dir);
+      expect((caughtImport as NodeJS.ErrnoException).code).toBe(code);
+      expect((caughtImport as Error & { cause?: unknown }).cause).toBe(rawError);
+      expect(fs.existsSync(f.dir)).toBe(true);
+    });
+
+    it.each([
+      ['syscall-only', (metaPath: string) => Object.assign(new Error(`open failed on '${metaPath}'`), { syscall: 'open' })],
+      ['path-only', (metaPath: string) => Object.assign(new Error(`failed on '${metaPath}'`), { path: metaPath })],
+    ] as const)('rejects quota scan and import with a path-free controlled error on %s fs errors', async (_label, makeError) => {
+      const f = await single();
+      const rawError = makeError(f.metadata);
+      const open = fsAsync.open.bind(fsAsync);
+      vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+        if (String(file) === f.metadata) throw rawError;
+        return open(file, ...options);
+      });
+
+      const caughtQuota = await f.s.assertQuota('art', [1]).catch((err: unknown) => err);
+      expect(caughtQuota).toBeInstanceOf(Error);
+      expect(caughtQuota).not.toBeInstanceOf(GhostHandoffQuotaError);
+      expect((caughtQuota as Error).message).toBe('handoff storage unreadable');
+      expect((caughtQuota as Error).message).not.toContain(f.metadata);
+      expect((caughtQuota as Error).message).not.toContain(f.dir);
+      expect((caughtQuota as NodeJS.ErrnoException).code).toBeUndefined();
+      expect((caughtQuota as Error & { cause?: unknown }).cause).toBe(rawError);
+
+      const caughtImport = await f.next().catch((err: unknown) => err);
+      expect(caughtImport).toBeInstanceOf(Error);
+      expect(caughtImport).not.toBeInstanceOf(GhostHandoffQuotaError);
+      expect((caughtImport as Error).message).toBe('handoff storage unreadable');
+      expect((caughtImport as Error).message).not.toContain(f.metadata);
+      expect((caughtImport as Error).message).not.toContain(f.dir);
+      expect((caughtImport as NodeJS.ErrnoException).code).toBeUndefined();
+      expect((caughtImport as Error & { cause?: unknown }).cause).toBe(rawError);
+      expect(fs.existsSync(f.dir)).toBe(true);
+    });
+
+    it('rethrows non-filesystem errors from assertQuota without wrapping', async () => {
+      const f = await single();
+      const authError = new Error('authorization changed');
+      vi.spyOn(fsAsync, 'readdir').mockRejectedValueOnce(authError);
+      await expect(f.s.assertQuota('art', [1])).rejects.toBe(authError);
+    });
+
+    it.each(['EIO', 'EBUSY', 'EACCES', 'EPERM', 'EMFILE'])('keeps the entry when checking the metadata type fails with %s', async (code) => {
+      const f = await single();
+      const lstat = fsAsync.lstat.bind(fsAsync);
+      vi.spyOn(fsAsync, 'lstat').mockImplementation((async (file: fs.PathLike, options?: fs.StatOptions) => {
+        if (String(file) === f.metadata) throw Object.assign(new Error(code), { code });
+        return lstat(file, options);
+      }) as typeof fsAsync.lstat);
+      await expectKept(f, { code });
+    });
+
+    it.each(['EIO', 'EBUSY', 'EACCES', 'EPERM', 'EMFILE'])('keeps the entry when opening regular metadata fails with %s', async (code) => {
+      const f = await single();
+      const open = fsAsync.open.bind(fsAsync);
+      vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+        if (String(file) === f.metadata) throw Object.assign(new Error(code), { code });
+        return open(file, ...options);
+      });
+      await expectKept(f, { code });
+    });
+
+    it.each(['EISDIR', 'ELOOP', 'ENOTDIR'])('removes the entry and imports again when metadata is replaced between lstat and open with %s', async (code) => {
+      const f = await single();
+      const lstat = fsAsync.lstat.bind(fsAsync);
+      let lstatHits = 0;
+      vi.spyOn(fsAsync, 'lstat').mockImplementation((async (file: fs.PathLike, options?: fs.StatOptions) => {
+        if (String(file) === f.metadata) lstatHits += 1;
+        return lstat(file, options);
+      }) as typeof fsAsync.lstat);
+      const open = fsAsync.open.bind(fsAsync);
+      vi.spyOn(fsAsync, 'open').mockImplementation(async (file, ...options) => {
+        if (String(file) === f.metadata) throw Object.assign(new Error(code), { code });
+        return open(file, ...options);
+      });
+      expect(await f.next()).toHaveLength(1);
+      expect(lstatHits).toBeGreaterThan(0);
+      expect(fs.existsSync(f.dir)).toBe(false);
+    });
+
+    it('removes the entry when metadata lstat fails with ENOTDIR after the entry directory turns into a file', async () => {
+      const f = await single();
+      const lstat = fsAsync.lstat.bind(fsAsync);
+      let replaced = false;
+      vi.spyOn(fsAsync, 'lstat').mockImplementation((async (file: fs.PathLike, options?: fs.StatOptions) => {
+        if (String(file) === f.metadata && !replaced) {
+          replaced = true;
+          fs.rmSync(f.dir, { recursive: true });
+          fs.writeFileSync(f.dir, 'not a directory');
+          throw Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' });
+        }
+        return lstat(file, options);
+      }) as typeof fsAsync.lstat);
+      expect(await f.next()).toHaveLength(1);
+      expect(replaced).toBe(true);
+      expect(fs.existsSync(f.dir)).toBe(false);
+    });
+
+    const attachmentKinds = canCreateSymlink ? ['directory', 'symbolic link'] : ['directory'];
+
+    it.each(attachmentKinds)('removes an entry whose attachment is a %s', async (kind) => {
+      const f = await single();
+      const target = outsideFile('one');
+      fs.rmSync(f.blob);
+      if (kind === 'directory') fs.mkdirSync(f.blob);
+      else fs.symlinkSync(target, f.blob);
+      expect(await f.next()).toHaveLength(1);
+      expect(fs.existsSync(f.dir)).toBe(false);
+      expect(fs.readFileSync(target, 'utf8')).toBe('one');
+    });
+  });
+
   it('expires exactly at seven days and removes the copy on access', async () => {
     const now = { value: 1_000 };
     const { root, store: s } = store(now);

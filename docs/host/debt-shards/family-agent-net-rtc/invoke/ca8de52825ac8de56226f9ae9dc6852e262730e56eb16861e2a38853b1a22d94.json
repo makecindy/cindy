@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "agent-net-rtc:host:traffic",
+  "row": "| `agent-net-rtc:host:traffic` | invoke | contract | — | 0 | `device-link/directLink.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

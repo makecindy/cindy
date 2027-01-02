@@ -3,7 +3,7 @@ import { REMOTE_AGENT_KINDS, remoteAgentErrorCode, type RemoteAgentKind, type Re
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import type { DecisionModelExecution, NativeDecisionUsage } from '../../shared/decisionModels.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
-import type { RemoteDecisionOutcome, RemoteDecisionUsage } from './remoteDecisionJobs.js';
+import type { RemoteDecisionOutcome, RemoteDecisionOutput, RemoteDecisionUsage, RemoteHostedOutcome } from './remoteDecisionJobs.js';
 import { OPENAI_DECISION_EXECUTION, SIMULATED_DECISION_EXECUTION } from './decisionModelExecution.js';
 
 type DecisionsRequest = Extract<RemoteAgentRequest, { op: 'decisions' }>;
@@ -138,14 +138,21 @@ function failureFromStartError(error: unknown): Extract<RemoteDecisionOutcome, {
   return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
 }
 
-export async function runRemoteHostedDecision(
-  invoke: Invoke,
-  request: RemoteDecisionStart,
+export interface RemoteHostedCalls {
+  start(): Promise<unknown>;
+  follow(action: 'read' | 'release'): Promise<unknown>;
+}
+
+const unknownOutcome = {
+  ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false,
+} as const;
+
+export async function runRemoteHostedJob<Output extends object>(
+  calls: RemoteHostedCalls,
+  parse: (reply: Record<string, unknown>) => Output | undefined,
   signal: AbortSignal,
   onUsage?: (usage: RemoteDecisionUsage) => void,
-): Promise<RemoteDecisionOutcome> {
-  const { requestId, relay } = request;
-  const relayScope = relay ? { relay } : {};
+): Promise<RemoteHostedOutcome<Output>> {
   signal.throwIfAborted();
   let started = false;
   let usageReported = false;
@@ -161,7 +168,7 @@ export async function runRemoteHostedDecision(
   try {
     let start: unknown;
     try {
-      start = await invoke(request);
+      start = await calls.start();
     } catch (error) {
       return failureFromStartError(error);
     }
@@ -173,44 +180,62 @@ export async function runRemoteHostedDecision(
       signal.throwIfAborted();
       let reply: unknown;
       try {
-        reply = await invoke({ op: 'decisions', action: 'read', requestId, ...relayScope });
+        reply = await calls.follow('read');
       } catch {
-        return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
+        return unknownOutcome;
       }
       signal.throwIfAborted();
-      if (!isRecord(reply)) {
-        return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
-      }
+      if (!isRecord(reply)) return unknownOutcome;
       if (reply.state === 'pending') {
         await delay(POLL_INTERVAL_MS, undefined, { signal });
         continue;
       }
-      if (reply.state === 'complete' && isRecord(reply.answers)) {
-        const model = cleanText(reply.model, 512) || request.model;
-        const providerId = cleanText(reply.providerId, 512) || request.providerId;
+      const output = reply.state === 'complete' ? parse(reply) : undefined;
+      if (output) {
         const usage = emitUsage(reply.usage);
-        const nativeUsage = parseNativeUsage(reply.nativeUsage);
-        return { ok: true, model, providerId, answers: reply.answers,
-          ...(usage ? { usage } : {}), ...(nativeUsage ? { nativeUsage } : {}) };
+        return { ok: true, ...output, ...(usage ? { usage } : {}) };
       }
       if (reply.state === 'failed') {
         const errorCode = cleanText(reply.errorCode, 64) || 'UPSTREAM_UNAVAILABLE';
         const message = cleanText(reply.message, 300) || '远程模型出错';
-        const retryable = reply.retryable === true;
-        const outcomeKnown = reply.outcomeKnown === true;
         const usage = emitUsage(reply.usage);
-        return { ok: false, errorCode, message, retryable, outcomeKnown, ...(usage ? { usage } : {}) };
+        return {
+          ok: false, errorCode, message, retryable: reply.retryable === true, outcomeKnown: reply.outcomeKnown === true,
+          ...(usage ? { usage } : {}),
+        };
       }
-      return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
+      return unknownOutcome;
     }
   } finally {
     if (started) {
       void Promise.resolve()
-        .then(() => invoke({ op: 'decisions', action: 'release', requestId, ...relayScope }))
+        .then(() => calls.follow('release'))
         .then(reply => {
           if (isRecord(reply)) emitUsage(reply.usage);
         })
         .catch(() => undefined);
     }
   }
+}
+
+export function runRemoteHostedDecision(
+  invoke: Invoke,
+  request: RemoteDecisionStart,
+  signal: AbortSignal,
+  onUsage?: (usage: RemoteDecisionUsage) => void,
+): Promise<RemoteDecisionOutcome> {
+  const { requestId, relay } = request;
+  return runRemoteHostedJob<RemoteDecisionOutput>({
+    start: () => invoke(request),
+    follow: action => invoke({ op: 'decisions', action, requestId, ...(relay ? { relay } : {}) }),
+  }, reply => {
+    if (!isRecord(reply.answers)) return undefined;
+    const nativeUsage = parseNativeUsage(reply.nativeUsage);
+    return {
+      model: cleanText(reply.model, 512) || request.model,
+      providerId: cleanText(reply.providerId, 512) || request.providerId,
+      answers: reply.answers,
+      ...(nativeUsage ? { nativeUsage } : {}),
+    };
+  }, signal, onUsage);
 }

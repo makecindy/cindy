@@ -25,8 +25,12 @@ import { isFatalShutdownReason, onFatalShutdown, onQuit } from '../lifecycle';
 import { createLogger, getLogDir } from '../logger';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop';
 import { getPreviousRunReports } from '../startup-diagnostics';
+import { getActiveAttachedClientData, resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
+import { recoveryFailure } from '../handoverFailureCore.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { pinDirectory, replacePinnedSibling } from '../utils/pinnedDirectory.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { collectLogsFromDisk } from './collectRuntime';
 import {
   crashAtFromMarker,
@@ -108,7 +112,7 @@ const markerFs: MarkerFs = {
   writeFileSync: (file, data) => fs.writeFileSync(file, data),
   renameSync: (from, to) => fs.renameSync(from, to),
   unlinkSync: (file) => fs.unlinkSync(file),
-  statMtimeMs: (file) => fs.statSync(file).mtimeMs,
+  statMtimeMs: (file) => Number(fs.statSync(file, { bigint: true }).mtimeMs),
 };
 
 function ensureMarkerStore(): PendingMarkerStore {
@@ -151,8 +155,11 @@ const gateDeps: ConsentGateDeps = {
   },
 };
 
+const MANUAL_CONSENT_FILE = 'manual-log-upload-consent.json';
+const MAX_MANUAL_CONSENT_BYTES = 4096;
+
 function manualConsentPath(): string {
-  return path.join(app.getPath('userData'), 'manual-log-upload-consent.json');
+  return path.join(resolveAttachedServiceProfile(app.getPath('userData')), MANUAL_CONSENT_FILE);
 }
 
 function parseManualConsent(content: string): boolean {
@@ -163,7 +170,9 @@ function parseManualConsent(content: string): boolean {
 
 async function readManualConsent(): Promise<boolean | null> {
   try {
-    return parseManualConsent(await fs.promises.readFile(manualConsentPath(), 'utf8'));
+    const bytes = readBoundedFileNoFollowSync(manualConsentPath(), MAX_MANUAL_CONSENT_BYTES);
+    if (bytes === null) return null;
+    return parseManualConsent(bytes.toString('utf8'));
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
   }
@@ -177,11 +186,82 @@ async function evaluateManualConsent(): Promise<GateVerdict> {
   return consent ? { kind: 'allowed' } : { kind: 'denied', reason: 'no-consent' };
 }
 
+function directoryScopeDigest(dir: string, stat: fs.BigIntStats): string {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify([dir, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]))
+    .digest('hex');
+}
+
 async function persistManualConsent(version: string): Promise<void> {
   const file = manualConsentPath();
+  const verifyTarget = () => {
+    if (manualConsentPath() !== file) throw recoveryFailure('DIRECTORY');
+  };
+  const layout = getActiveAttachedClientData();
+  if (layout) {
+    const dir = path.dirname(file);
+    const expected = fs.lstatSync(dir, { bigint: true });
+    if (
+      !expected.isDirectory()
+      || expected.isSymbolicLink()
+      || expected.ino === 0n
+      || directoryScopeDigest(dir, expected) !== layout.scope
+    ) {
+      throw recoveryFailure('DIRECTORY');
+    }
+    const pinned = pinDirectory(dir, dir);
+    const destination = path.join(pinned.path, MANUAL_CONSENT_FILE);
+    const temp = `${destination}.${crypto.randomUUID()}.tmp`;
+    const verifyPinnedTarget = () => {
+      verifyTarget();
+      if (
+        !pinned.stat.isDirectory()
+        || pinned.stat.ino === 0n
+        || pinned.stat.dev !== expected.dev
+        || pinned.stat.ino !== expected.ino
+        || directoryScopeDigest(dir, pinned.stat) !== layout.scope
+      ) {
+        throw recoveryFailure('DIRECTORY');
+      }
+      const current = fs.lstatSync(dir, { bigint: true });
+      if (
+        !current.isDirectory()
+        || current.isSymbolicLink()
+        || current.ino === 0n
+        || current.dev !== pinned.stat.dev
+        || current.ino !== pinned.stat.ino
+      ) {
+        throw recoveryFailure('DIRECTORY');
+      }
+    };
+    let tempCreated = false;
+    try {
+      verifyPinnedTarget();
+      await fs.promises.writeFile(temp, JSON.stringify(version), { flag: 'wx', mode: 0o600 });
+      tempCreated = true;
+      const stat = fs.lstatSync(temp, { bigint: true });
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || !stat.ino) {
+        throw recoveryFailure('DIRECTORY');
+      }
+      verifyPinnedTarget();
+      await replacePinnedSibling(temp, destination, stat.ino, false);
+      tempCreated = false;
+    } catch (err) {
+      if (tempCreated) {
+        await fs.promises.rm(temp, { force: true }).catch(() => undefined);
+      }
+      throw err;
+    } finally {
+      pinned.close();
+    }
+    return;
+  }
   const temp = `${file}.${crypto.randomUUID()}.tmp`;
   try {
+    verifyTarget();
     await fs.promises.writeFile(temp, JSON.stringify(version), { flag: 'wx', mode: 0o600 });
+    verifyTarget();
     await fs.promises.rename(temp, file);
   } catch (err) {
     await fs.promises.rm(temp, { force: true }).catch(() => undefined);
@@ -309,6 +389,8 @@ export async function uploadPerformanceTraceReport(
 }
 
 async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
+  refreshAnalyticsSettingsFromDisk();
+  refreshLogUploadSettingsFromDisk();
   const targetConfigured = currentTarget() !== null;
   const privacyConsentAccepted = readAnalyticsSettings().privacyConsentAccepted;
   const privacyConsent = targetConfigured && !privacyConsentAccepted

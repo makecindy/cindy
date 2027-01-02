@@ -1663,3 +1663,210 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
     }
   });
 });
+
+describe('security boundary lock failure diagnostics', () => {
+  async function writeHeldStrictLock(
+    lock: string,
+    options: { stale: boolean; pid?: number; processStartIdentity?: string },
+  ): Promise<string> {
+    const identity = await __testing.getProcessIdentity(process.pid);
+    if (!identity) throw new Error('current process identity unavailable in test');
+    const recordedIdentity = options.processStartIdentity ?? identity.key;
+    __testing.setProcessIdentityProbeOverride(async () => ({ status: 'found', identity }));
+    await fsp.writeFile(
+      lock,
+      JSON.stringify({
+        pid: options.pid ?? process.pid,
+        startedAt: 1,
+        nonce: '00000000-0000-4000-8000-000000000002',
+        processStartIdentity: recordedIdentity,
+        state: 'held',
+      }),
+      'utf8',
+    );
+    if (options.stale) {
+      const old = new Date(Date.now() - 60_000);
+      await fsp.utimes(lock, old, old);
+    }
+    return recordedIdentity;
+  }
+
+  it('reports owner-active-stale-heartbeat when the live owner stopped refreshing its lock', async () => {
+    const lock = path.join(dir, 'strict-stale-owner');
+    await writeHeldStrictLock(lock, { stale: true });
+    const onFailure = vi.fn();
+    const status = await withCrossProcessLock(
+      lock,
+      { label: 'diag-stale-owner', waitMs: 80, onFailure },
+      async (s) => s,
+    );
+    expect(status).toEqual({ held: false, reason: 'busy' });
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith({
+      reason: 'busy',
+      code: 'owner-active-stale-heartbeat',
+    });
+  });
+
+  it('reports lock-fresh while a live owner keeps refreshing its lock', async () => {
+    const lock = path.join(dir, 'strict-fresh-owner');
+    await writeHeldStrictLock(lock, { stale: false });
+    const onFailure = vi.fn();
+    const status = await withCrossProcessLock(
+      lock,
+      { label: 'diag-fresh-owner', waitMs: 80, onFailure },
+      async (s) => s,
+    );
+    expect(status).toEqual({ held: false, reason: 'busy' });
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith({ reason: 'busy', code: 'lock-fresh' });
+  });
+
+  it('reports owner-liveness-unverified when process identity probing is unavailable', async () => {
+    const lock = path.join(dir, 'strict-unverified-owner');
+    await writeHeldStrictLock(lock, { stale: true });
+    __testing.setProcessIdentityProbeOverride(async () => ({ status: 'unavailable' }));
+    const onFailure = vi.fn();
+    const status = await withCrossProcessLock(
+      lock,
+      { label: 'diag-unverified-owner', waitMs: 80, onFailure },
+      async (s) => s,
+    );
+    expect(status).toEqual({ held: false, reason: 'busy' });
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith({
+      reason: 'busy',
+      code: 'owner-liveness-unverified',
+    });
+  });
+
+  it('reclaims a stale lock after kill(0) throws EPERM when process identity proves PID reuse', async () => {
+    const lock = path.join(dir, 'strict-eperm-reused-pid');
+    const holderPid = process.pid + 9_999;
+    await writeHeldStrictLock(lock, {
+      stale: true,
+      pid: holderPid,
+      processStartIdentity: 'start-ms:1700000000000',
+    });
+    const originalKill = process.kill;
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (pid === holderPid && signal === 0) {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return originalKill.call(process, pid, signal as never);
+    }) as typeof process.kill);
+    __testing.setProcessIdentityProbeOverride(async (pid) => {
+      if (pid === holderPid) {
+        return {
+          status: 'found',
+          identity: { key: 'start-ms:1700009999000', startedAtMs: 1700009999000 },
+        };
+      }
+      return {
+        status: 'found',
+        identity: { key: `start-ms:${Date.now()}`, startedAtMs: Date.now() },
+      };
+    });
+    try {
+      const status = await withCrossProcessLock(
+        lock,
+        { label: 'diag-eperm-reused', waitMs: 200 },
+        async (s) => s,
+      );
+      expect(status).toEqual({ held: true });
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    {
+      label: 'same live process identity',
+      probe: {
+        status: 'found' as const,
+        identity: { key: 'start-ms:1700000000000', startedAtMs: 1700000000000 },
+      },
+      expectedCode: 'owner-active-stale-heartbeat',
+    },
+    {
+      label: 'unavailable process identity probe',
+      probe: { status: 'unavailable' as const },
+      expectedCode: 'owner-liveness-unverified',
+    },
+  ])('keeps a stale lock fail-closed after kill(0) throws EPERM with $label', async ({ probe, expectedCode }) => {
+    const lock = path.join(dir, `strict-eperm-${expectedCode}`);
+    const holderPid = process.pid + 9_998;
+    await writeHeldStrictLock(lock, {
+      stale: true,
+      pid: holderPid,
+      processStartIdentity: 'start-ms:1700000000000',
+    });
+    const originalKill = process.kill;
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: string | number) => {
+      if (pid === holderPid && signal === 0) {
+        throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+      }
+      return originalKill.call(process, pid, signal as never);
+    }) as typeof process.kill);
+    __testing.setProcessIdentityProbeOverride(async (pid) => {
+      if (pid === holderPid) return probe;
+      return {
+        status: 'found',
+        identity: { key: `start-ms:${Date.now()}`, startedAtMs: Date.now() },
+      };
+    });
+    try {
+      const onFailure = vi.fn();
+      const status = await withCrossProcessLock(
+        lock,
+        { label: 'diag-eperm-fail-closed', waitMs: 80, onFailure },
+        async (s) => s,
+      );
+      expect(status).toEqual({ held: false, reason: 'busy' });
+      expect(onFailure).toHaveBeenCalledExactlyOnceWith({
+        reason: 'busy',
+        code: expectedCode,
+      });
+    } finally {
+      killSpy.mockRestore();
+    }
+  });
+
+  it('reports lock-record-invalid for a malformed lock record', async () => {
+    const lock = path.join(dir, 'strict-malformed');
+    await fsp.writeFile(lock, '{not-json', 'utf8');
+    const old = new Date(Date.now() - 60_000);
+    await fsp.utimes(lock, old, old);
+    const onFailure = vi.fn();
+    const status = await withCrossProcessLock(
+      lock,
+      { label: 'diag-malformed', waitMs: 80, onFailure },
+      async (s) => s,
+    );
+    expect(status).toEqual({ held: false, reason: 'busy' });
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith({ reason: 'busy', code: 'lock-record-invalid' });
+  });
+
+  it('reports publication-failed when lock publication fails without contention', async () => {
+    const lock = path.join(dir, 'strict-read-only');
+    const originalOpen = fsp.open;
+    const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+      if (typeof args[0] === 'string' && args[0].includes('.candidate-')) {
+        throw Object.assign(new Error('read-only file system'), { code: 'EROFS' });
+      }
+      return originalOpen(...args);
+    }) as typeof fsp.open);
+    try {
+      const onFailure = vi.fn();
+      const status = await withCrossProcessLock(
+        lock,
+        { label: 'diag-read-only', waitMs: 80, onFailure },
+        async (s) => s,
+      );
+      expect(status).toEqual({ held: false, reason: 'unavailable' });
+      expect(onFailure).toHaveBeenCalledExactlyOnceWith({
+        reason: 'unavailable',
+        code: 'publication-failed',
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+});

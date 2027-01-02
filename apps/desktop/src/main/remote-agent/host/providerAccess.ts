@@ -6,10 +6,15 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { isProviderSharePeer } from '@cindy/device-link';
+import { adaptProviderShareToExecutionSubject } from '@cindy/maker-shared/execution-policy';
 import { registerGuestProviderRoute, guestProviderModelAllowed, guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store.js';
 import { providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource.js';
 import type { GuestRequestUsage } from '../../maker-host/guest-provider-route-store.js';
-import { isMemberBudgetPaused } from '../../../shared/providerShareBudget.js';
+import {
+  hasActiveMemberBudgetRestriction,
+  isMemberBudgetPaused,
+  isMemberTokenLimitPaused,
+} from '../../../shared/providerShareBudget.js';
 import { getSessionSubscriptionAccount, readPoolExecutionRoute } from '../../subscription-accounts/session.js';
 import { sharedCodexTurnValue } from './sharedCodexTurnValue.js';
 import type { RemoteAgentHostDeps } from './runHost.js';
@@ -28,13 +33,22 @@ export function createGuestProviderRouteBinder(deps: {
   memberBudgetAllows?(providerId: string, model: string, memberId?: string): Promise<boolean>;
   modelAccess: {
     allows(providerId: string, model: string, memberId?: string): boolean;
-    read(providerId: string, memberId?: string): { models: readonly string[] | null; providerModels: readonly string[] | null; memberBudget?: { enabled: boolean; rules: unknown[] } | null };
+    read(providerId: string, memberId?: string): {
+      models: readonly string[] | null;
+      providerModels: readonly string[] | null;
+      memberBudget?: { enabled: boolean; rules: unknown[] } | null;
+      memberTokenLimit?: { enabled: boolean } | null;
+    };
   };
 }): NonNullable<RemoteAgentHostDeps['bindGuestProviderRoute']> {
   return async ({ kind, hostSessionId, providerId, controller, sessionId, isCurrent, relayModelAccess }) => {
     const views = await deps.readProviders();
     if (!isCurrent()) return null;
-    const sharedPeer = isProviderSharePeer(controller);
+    const providerSubject = adaptProviderShareToExecutionSubject({
+      isGuest: isProviderSharePeer(controller),
+      sessionId,
+    });
+    const sharedPeer = providerSubject.zone === 'external';
     const memberId = sharedPeer ? deps.guestAccess(controller, sessionId)?.memberId : undefined;
     const providerAllowed = (): boolean => {
       const access = sharedPeer ? deps.guestAccess(controller, sessionId) : null;
@@ -54,10 +68,15 @@ export function createGuestProviderRouteBinder(deps: {
         return localAllows(model) && (!relayModelAccess || await relayModelAccess.allows(model))
           && (!deps.memberBudgetAllows || await deps.memberBudgetAllows(providerId, model, memberId)) && localAllows(model);
       } catch (error) {
-        if (isMemberBudgetPaused(error)) relayDenials.set(model, {
+        if (isMemberTokenLimitPaused(error)) relayDenials.set(model, {
+          code: 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
+          message: '[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.',
+        });
+        else if (isMemberBudgetPaused(error)) relayDenials.set(model, {
           code: 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
           message: '[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.',
         });
+        else throw error;
         return false;
       }
     };
@@ -74,7 +93,7 @@ export function createGuestProviderRouteBinder(deps: {
       if (relayModelAccess) return true;
       try {
         const rule = deps.modelAccess.read(providerId, memberId);
-        return rule.models !== null || rule.providerModels !== null || !!(rule.memberBudget?.enabled && rule.memberBudget.rules.length);
+        return rule.models !== null || rule.providerModels !== null || hasActiveMemberBudgetRestriction(rule);
       } catch { return true; }
     }, modelDenial, receiptMetering ? sample => {
       if (!isCurrent()) return;
@@ -106,29 +125,89 @@ export function resolveSharedProviderId(
   kind: AgentKind,
   model: string,
   providerId: string | null | undefined,
-  context: { runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'>; actualModel?: string } = {},
+  context: {
+    runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'>;
+    actualModel?: string;
+    quotaAllows?: (providerId: string) => boolean;
+    assertQuota?: (providerId: string) => void;
+  } = {},
 ): string | null {
-  if (context.runtimeAxes) {
-    const candidates = views.filter(view => (!providerId || view.id === providerId) && isAllowed(view.id));
-    const selected = effectiveSourceIdForModel(candidates, providerId, model, kind);
-    if (selected) {
-      const offered = findCatalogModel(candidates.find(view => view.id === selected), model, kind, { exact: true });
-      if (!offered) return null;
-      if (context.actualModel !== undefined && context.actualModel !== offered.id &&
-          context.actualModel !== offered.selectedInterface?.wireModelId) return null;
-      const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
-      if (!axes.ok) {
-        throw new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`);
-      }
+  const checkRuntimeAxes = (selected: string): { ok: true } | { ok: false; error?: Error } => {
+    if (!context.runtimeAxes) return { ok: true };
+    const offered = findCatalogModel(views.find((view) => view.id === selected), model, kind, { exact: true });
+    if (!offered) return { ok: false };
+    if (context.actualModel !== undefined && context.actualModel !== offered.id &&
+        context.actualModel !== offered.selectedInterface?.wireModelId) return { ok: false };
+    const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
+    if (!axes.ok) {
+      return {
+        ok: false,
+        error: new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`),
+      };
     }
+    return { ok: true };
+  };
+  if (providerId) {
+    let selected: string | null;
+    if (!context.runtimeAxes) {
+      selected = views.some((view) => view.id === providerId) && isAllowed(providerId) ? providerId : null;
+    } else {
+      const candidates = views.filter((view) => view.id === providerId);
+      const matched = effectiveSourceIdForModel(candidates, providerId, model, kind);
+      if (!matched || !isAllowed(matched)) return null;
+      const checked = checkRuntimeAxes(matched);
+      if (!checked.ok) {
+        if (checked.error) throw checked.error;
+        return null;
+      }
+      selected = matched;
+    }
+    if (!selected) return null;
+    if (context.assertQuota) context.assertQuota(selected);
+    else if (context.quotaAllows && !context.quotaAllows(selected)) return null;
     return selected;
   }
-  if (providerId) {
-    return isAllowed(providerId) && views.some((view) => view.id === providerId) ? providerId : null;
+  const pick = (
+    selector: (pool: ProviderView[]) => string | null,
+    skipExhausted: boolean,
+  ): { selected: string | null; exhausted: string | null; axisError?: Error } => {
+    let candidates = [...views];
+    let exhausted: string | null = null;
+    let axisError: Error | undefined;
+    let selected = selector(candidates);
+    while (selected) {
+      if (isAllowed(selected)) {
+        const checked = checkRuntimeAxes(selected);
+        if (!checked.ok) {
+          if (checked.error) axisError ??= checked.error;
+          if (!skipExhausted) return { selected: null, exhausted, axisError };
+        } else if (!skipExhausted || !context.quotaAllows || context.quotaAllows(selected)) {
+          return { selected, exhausted, axisError };
+        } else {
+          exhausted ??= selected;
+        }
+      }
+      candidates = candidates.filter((view) => view.id !== selected);
+      selected = selector(candidates);
+    }
+    return { selected: null, exhausted, axisError };
+  };
+  const effective = pick((pool) => effectiveSourceIdForModel(pool, null, model, kind), true);
+  if (effective.selected) {
+    if (!context.quotaAllows) context.assertQuota?.(effective.selected);
+    return effective.selected;
   }
-  const shared = views.filter((view) => isAllowed(view.id));
-  return effectiveSourceIdForModel(shared, null, model, kind)
-    ?? actualSourceIdForModel(shared, null, model, kind);
+  if (effective.exhausted) {
+    context.assertQuota?.(effective.exhausted);
+    return null;
+  }
+  if (effective.axisError) throw effective.axisError;
+  if (context.runtimeAxes) return null;
+  const actual = pick((pool) => actualSourceIdForModel(pool, null, model, kind), false);
+  if (!actual.selected) return null;
+  if (context.assertQuota) context.assertQuota(actual.selected);
+  else if (context.quotaAllows && !context.quotaAllows(actual.selected)) return null;
+  return actual.selected;
 }
 
 export function resolveGuestProviderId(

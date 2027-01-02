@@ -1,0 +1,3 @@
+"Ask ${applicationName}" = "讓${applicationName}做事";
+"New task in ${applicationName}" = "用${applicationName}派個活";
+"What needs me in ${applicationName}" = "${applicationName}有什麼等我處理";

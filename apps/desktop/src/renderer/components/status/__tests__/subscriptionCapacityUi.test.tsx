@@ -119,6 +119,8 @@ describe('Subscription capacity UI surfaces', () => {
     const strip = screen.getByTestId('subscription-account-capacity');
     expect(strip.textContent).toContain('~$200');
     expect(strip.textContent).toContain('~$100');
+    expect(screen.getByText('subscriptionAccounts.capacity.remainingAmount:{"remaining":"~$100"}')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.totalWithTokens:{"full":"~$200","tokens":"40M"}')).toBeTruthy();
 
     rerender(
       <SubscriptionCapacityStrip
@@ -131,6 +133,23 @@ describe('Subscription capacity UI surfaces', () => {
     );
     expect(screen.getByText('Gemini')).toBeTruthy();
     expect(screen.getByText('Claude & GPT')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.remainingAmount:{"remaining":"~$126"}')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.totalWithTokens:{"full":"~$140","tokens":"40M"}')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.warmingProgress:{"current":4,"target":10}')).toBeTruthy();
+  });
+
+  it('labels a standalone total and distinguishes an exhausted quota from an unknown balance', () => {
+    const monthly = { ...READY, poolKey: CAPACITY_MONTHLY_POOL_KEY, windowMinutes: 43_200, fullTokens: null, remainingTokens: null };
+    const { rerender } = render(
+      <SubscriptionCapacityStrip estimates={[{ ...monthly, remainingPercent: null, remainingUsd: null }]} locale="en-US" />,
+    );
+    expect(screen.getByText('subscriptionAccounts.capacity.monthlyLabel')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.totalAmount:{"full":"~$200"}')).toBeTruthy();
+    expect(screen.queryByText(/subscriptionAccounts\.capacity\.remainingAmount/)).toBeNull();
+
+    rerender(<SubscriptionCapacityStrip estimates={[{ ...monthly, remainingPercent: 0, remainingUsd: 0 }]} locale="en-US" />);
+    expect(screen.getByText('subscriptionAccounts.capacity.remainingAmount:{"remaining":"~$0"}')).toBeTruthy();
+    expect(screen.getByText('subscriptionAccounts.capacity.totalAmount:{"full":"~$200"}')).toBeTruthy();
   });
 
   it('Windows/Linux Tray parity: Detail expands fact provenance and Usage renders Plans 3rd tab', () => {

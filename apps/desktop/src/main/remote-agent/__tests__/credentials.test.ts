@@ -75,6 +75,36 @@ describe('isShareCredentialCommand', () => {
     expect(isShareCredentialCommand('cat ~/.claude/skills/../settings.json', roots)).toBe(true);
   });
 
+  it('reads backslashes in command and file names by shell rules', () => {
+    const resolveFilePath = (operand: string, cwd: string) => `${cwd}/${operand}`;
+    for (const opts of [{}, { cwd: '/repo', resolveFilePath }]) {
+      for (const command of ['ca\\t .env', 'cat .e\\nv', 'ca\\t .e\\nv', 'ls && gre\\p KEY .env']) {
+        expect(isShareCredentialCommand(command, roots, opts), command).toBe(true);
+      }
+      for (const command of ['\\ls -la', '\\cat notes.txt', 'grep foo\\.bar notes.txt']) {
+        expect(isShareCredentialCommand(command, roots, opts), command).toBe(false);
+      }
+    }
+  });
+
+  it('checks each file once when a command has two readings', () => {
+    const files = (count: number) => Array.from({ length: count }, (_, index) => `file${index}.txt`).join(' ');
+    for (const cat of ['cat', '\\cat']) {
+      const resolved: string[] = [];
+      const opts = {
+        cwd: '/repo',
+        resolveFilePath: (operand: string, cwd: string) => {
+          resolved.push(operand);
+          return `${cwd}/${operand}`;
+        },
+      };
+      expect(isShareCredentialCommand(`${cat} ${files(64)}`, roots, opts), cat).toBe(false);
+      expect(resolved).toHaveLength(64);
+      expect(isShareCredentialCommand(`${cat} ${files(65)}`, roots, opts), cat).toBe(true);
+    }
+    expect(shareCredentialGitReads('git log && \\ls', roots, { cwd: '/repo' })).toHaveLength(1);
+  });
+
   it('checks inherited ripgrep config without changing local credential decisions', () => {
     const command = "rg -g '*.ts' PRIVATE .";
     expect(isShareCredentialCommand(command, roots)).toBe(false);
@@ -283,5 +313,27 @@ describe('long development commands', () => {
     expect(isShareCredentialCommand(script + '\nnode --test main.test.mjs', roots)).toBe(false);
     expect(isShareCredentialCommand(script + '\ncat ~/.ssh/id_rsa', roots)).toBe(true);
     expect(isShareCredentialCommand(script + '\ncat .env', roots)).toBe(true);
+  });
+
+  it('checks credential reads after heredocs with apostrophes and inside unquoted heredoc substitutions', () => {
+    const roots = ['/repo'];
+    expect(isShareCredentialCommand("cat <<EOF > a.md\nit's\nEOF\ncat .env # '", roots)).toBe(true);
+    expect(isShareCredentialCommand("cat <<EOF > a.md\n$(cat .env)\nEOF", roots)).toBe(true);
+    expect(isShareCredentialCommand("cat <<'EOF' > a.md\nit's harmless\nEOF\necho ok", roots)).toBe(false);
+    expect(isShareCredentialCommand('echo "$((1 << 2))"', roots)).toBe(false);
+    expect(isShareCredentialCommand('echo "$[1 << 2]"', roots)).toBe(false);
+    expect(isShareCredentialCommand("python3 - <<'PY'\nprint(1 << 2)\nPY", roots)).toBe(false);
+    expect(isShareCredentialCommand("node <<'JS'\nconsole.log(1 << 4)\nJS", roots)).toBe(false);
+    expect(isShareCredentialCommand("cat <<'EOF' > a.py\nx = 1 << 2\nEOF", roots)).toBe(false);
+    expect(isShareCredentialCommand("cat <<'EOF' > a.cpp\nstd::cout << 1;\nEOF", roots)).toBe(false);
+    expect(isShareCredentialCommand("git commit -F - <<'EOF'\nfix: handle 1 << 2\nEOF", roots)).toBe(false);
+    expect(isShareCredentialCommand("git commit -m \"$(cat <<'EOF'\nfix: handle 1 << 2\nEOF\n)\"", roots)).toBe(false);
+    expect(isShareCredentialCommand('cat <<EOF\necho $((1 << 2))\nEOF', roots)).toBe(false);
+    expect(isShareCredentialCommand("cat <<'EOF'\nUse `<<EOF` here.\nEOF", roots)).toBe(false);
+    expect(isShareCredentialCommand("{\ncat <<'EOF'\ncat .env\nEOF\n} | sh", roots)).toBe(true);
+    expect(isShareCredentialCommand("bash -c \"$(cat <<'EOF'\ncat .env\nEOF\n)\"", roots)).toBe(true);
+    expect(isShareCredentialCommand("cat <<EOF > a.md\nunterminated", roots)).toBe(true);
+    const deepShift = 'echo ' + '$[$(echo '.repeat(4000) + '1 << 2' + ')]'.repeat(4000);
+    expect(isShareCredentialCommand(deepShift, roots)).toBe(true);
   });
 });

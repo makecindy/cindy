@@ -8,7 +8,10 @@ import {
   botGroupPlanFollowUp,
   botGroupPlanStepState,
   botGroupMentionMemberRoleBadge,
+  botGroupMentionOptions,
+  botGroupRichAnswerMentions,
   canMentionAllInBotGroup,
+  collectBotGroupMentionContextIds,
   groupShareSpeaker,
   sortBotGroupMentionCandidates,
   canSkipBotGroupPlanStep,
@@ -21,6 +24,8 @@ import {
   chatGroupHumanDisplayName,
   chatGroupMentionRoster,
   chatGroupMemberName,
+  chatGroupOwnedCompanionLabels,
+  chatGroupQualifiedMemberName,
   chatGroupMembership,
   groupAssistantComputerOptions,
   chatGroupOwnerName,
@@ -48,13 +53,14 @@ import {
   pickBotGroupThreadDisplayRefs,
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
+import { createBotGroupMemberSearch, createBotGroupMentionSearch } from '../botGroupMemberSearch.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
 import { createBotLanePermissionPolicy } from '../botGroupChat.js';
 import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, canRenameBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, limitBotGroupTopicTitleEdit, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 it('keeps plugin IM permissions in the policy used by the inline database worker', () => {
   const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
@@ -750,15 +756,18 @@ describe('enterprise human display name formatting', () => {
     expect(chatGroupHumanDisplayName({ actorKind: 'bot', name: 'Cindy', orgName: '星辰科技', showOrgName: true })).toBe('Cindy');
   });
 
-  it('keeps companion owner labels on the human base name without nested org suffixes', () => {
-    const owner = { id: 'h1', kind: 'human', state: 'joined', name: '林知行' };
+  it('keeps companion owner labels on the human base name without nested org suffixes when disambiguating collisions', () => {
+    const owner = { id: 'h1', kind: 'human', state: 'joined', name: '林知行', orgName: '星辰科技', showOrgName: true };
+    const groupCindy = { id: 'cindy', kind: 'bot', state: 'joined', name: 'Cindy', assistant: true };
     const bot = { id: 'b1', kind: 'bot', state: 'joined', name: 'Cindy', ownerActorId: 'h1', ownerName: '林知行' };
     expect(chatGroupOwnerName(bot, [owner, bot])).toBe('林知行');
-    expect(chatGroupMemberName(bot, [owner, bot])).toBe('Cindy (林知行)');
+    expect(chatGroupMemberName(bot, [owner, bot])).toBe('Cindy');
+    expect(chatGroupMemberName(bot, [owner, bot, groupCindy])).toBe('Cindy (林知行)');
+    expect(chatGroupMemberName(bot, [owner, bot, groupCindy], undefined, { assistantEnabled: false })).toBe('Cindy');
   });
 });
 
-describe('companion labels as the signed-in account reads them', () => {
+describe('companion labels with collision-only disambiguation', () => {
   const me = { id: 'me', kind: 'human', state: 'joined', name: 'Chris' };
   const ann = { id: 'ann', kind: 'human', state: 'joined', name: 'Ann' };
   const companion = (id: string, name: string, ownerActorId: string) => ({ id, kind: 'bot', state: 'joined', name, ownerActorId });
@@ -766,38 +775,41 @@ describe('companion labels as the signed-in account reads them', () => {
   const myOther = companion('my-other', '蓝杉', 'me');
   const myNamesake = companion('my-namesake', '青禾', 'me');
   const hers = companion('hers', '青禾', 'ann');
+  const herUnique = companion('her-unique', 'XD Game', 'ann');
   const namesakeOfAnn = companion('ann-namesake', 'Ann', 'me');
   const namesakeOfCindy = companion('cindy-namesake', 'Cindy', 'me');
   const namesakeOfOrgMember = companion('org-namesake', 'Ann · Studio', 'me');
   const groupCindy = { id: 'cindy', kind: 'bot', state: 'joined', name: 'Cindy', assistant: true };
-  const members = [me, { ...ann, orgName: 'Studio', showOrgName: true }, mine, myOther, myNamesake, hers,
+  const members = [me, { ...ann, orgName: 'Studio', showOrgName: true }, mine, myOther, myNamesake, hers, herUnique,
     namesakeOfAnn, namesakeOfCindy, namesakeOfOrgMember, groupCindy];
 
   it.each([
-    ['my own companion reads plainly, also beside another of mine', mine, 'me', '蓝杉'],
-    ['mine as someone else reads it', mine, 'ann', '蓝杉 (Chris)'],
-    ['someone else\'s companion keeps its owner', hers, 'me', '青禾 (Ann)'],
+    ['my own unique companion reads plainly, also beside another of mine', mine, 'me', '蓝杉'],
+    ['unique companion reads plainly for other readers too', mine, 'ann', '蓝杉'],
+    ['someone else\'s unique companion reads plainly without owner suffix', herUnique, 'me', 'XD Game'],
+    ['someone else\'s colliding companion keeps its owner', hers, 'me', '青禾 (Ann)'],
     ['mine sharing the name of someone else\'s companion keeps the suffix', myNamesake, 'me', '青禾 (Chris)'],
     ['and so does theirs for its own owner', hers, 'ann', '青禾 (Ann)'],
     ['mine sharing a person\'s name keeps the suffix', namesakeOfAnn, 'me', 'Ann (Chris)'],
     ['mine sharing the group Cindy\'s name keeps the suffix', namesakeOfCindy, 'me', 'Cindy (Chris)'],
     ['mine sharing a person\'s organization-qualified name keeps the suffix', namesakeOfOrgMember, 'me', 'Ann · Studio (Chris)'],
-    ['text everyone reads keeps every owner', mine, undefined, '蓝杉 (Chris)'],
+    ['shared text keeps unique companions plain regardless of viewer', mine, undefined, '蓝杉'],
+    ['shared text still disambiguates colliding companions', hers, undefined, '青禾 (Ann)'],
   ] as const)('%s', (_case, member, selfId, label) => {
     expect(chatGroupMemberName(member, members, selfId)).toBe(label);
   });
 
-  it('never labels my own companions when nobody else is in the group, except for companions reading names', () => {
+  it('disambiguates active collisions uniformly even when other humans have left, and ignores left bots', () => {
     const herLeftBehind = { ...hers, ownerName: 'Ann' };
-    const alone = [me, { ...ann, state: 'left' }, mine, myNamesake, herLeftBehind, namesakeOfCindy, groupCindy];
+    const leftBot = { ...companion('left-bot', '蓝杉', 'ann'), state: 'left', ownerName: 'Ann' };
+    const alone = [me, { ...ann, state: 'left' }, mine, leftBot, myNamesake, herLeftBehind, namesakeOfCindy, groupCindy];
     expect([mine, myNamesake, namesakeOfCindy, herLeftBehind].map(member => chatGroupMemberName(member, alone, 'me')))
-      .toEqual(['蓝杉', '青禾', 'Cindy', '青禾 (Ann)']);
-    expect([mine, myNamesake, namesakeOfCindy].map(member => chatGroupMemberName(member, alone, 'me', { everyNamesake: true })))
-      .toEqual(['蓝杉', '青禾 (Chris)', 'Cindy (Chris)']);
+      .toEqual(['蓝杉', '青禾 (Chris)', 'Cindy (Chris)', '青禾 (Ann)']);
+    expect(chatGroupMemberName(namesakeOfCindy, alone, 'me', { assistantEnabled: false })).toBe('Cindy');
   });
 
-  it('keeps the owner on my own companion in a direct room, which projects no members', () => {
-    expect(chatGroupMemberName({ ...mine, ownerName: 'Chris' }, [], 'me')).toBe('蓝杉 (Chris)');
+  it('keeps unique companion plain when no other members are projected', () => {
+    expect(chatGroupMemberName({ ...mine, ownerName: 'Chris' }, [], 'me')).toBe('蓝杉');
   });
 
   it.each([false, true])('keeps projected names individually addressable (agent roster: %s)', everyNamesake => {
@@ -807,15 +819,17 @@ describe('companion labels as the signed-in account reads them', () => {
     const group = [me, ann, chained, namesake, other];
     const roster = [other, namesake, chained].map(member => ({
       botId: member.id, name: chatGroupMemberName(member, group, 'me', { everyNamesake }),
-      displayName: member.name, aliases: [chatGroupMemberName(member, group)],
+      displayName: member.name, aliases: [chatGroupQualifiedMemberName(member, group)],
     }));
     expect(roster.map(member => member.name)).toEqual([
-      'Pico (Ann)', 'Pico (Ann) (Chris)', 'Pico (Ann) (Chris) (Chris)',
+      'Pico', 'Pico (Ann) (Chris)', 'Pico (Ann) (Chris) (Chris)',
     ]);
     for (const member of roster) {
       expect(resolveBotGroupMentions(`@${member.name} 请检查`, { members: roster, allLabels: [] }).botIds)
         .toEqual([member.botId]);
     }
+    expect(resolveBotGroupMentions('@Pico (Ann) 请检查', { members: roster, allLabels: [] }).botIds)
+      .toEqual([other.id]);
   });
 
   it.each(['multiplayer', 'solo agent', 'solo composer'] as const)('does not retarget a legacy complete name (%s)', mode => {
@@ -828,43 +842,54 @@ describe('companion labels as the signed-in account reads them', () => {
       avatar: '', avatarColor: '', status: 'active',
     }));
     const members = mode === 'solo agent' ? views.map((member, index) => ({
-      ...member, aliases: [chatGroupMemberName([pico, literal][index]!, group)],
+      ...member, aliases: [chatGroupQualifiedMemberName([pico, literal][index]!, group)],
     })) : chatGroupMentionRoster(views);
     const input = { members, allLabels: [] };
-    const text = '@Pico (Chris) 请检查';
-    expect(resolveBotGroupMentions(text, input).botIds).toEqual(mode === 'solo composer' ? [] : ['pico']);
+    expect(views.map(member => member.name)).toEqual(['Pico', 'Pico (Chris) (Chris)']);
+    expect(resolveBotGroupMentions('@Pico (Chris) 请检查', input).botIds).toEqual(['pico']);
     expect(resolveBotGroupMentions('@Pico (Chris) (Chris) 请检查', input).botIds).toEqual(['literal']);
-    if (mode === 'solo composer') {
-      expect(views.map(member => member.name)).toEqual(['Pico', 'Pico (Chris)']);
-      expect(ambiguousBotGroupMentionLabels(text, input)).toEqual(['Pico (Chris)']);
-      expect(splitBotGroupRelaySteps(text, input)).toBeNull();
-      expect(resolveBotGroupMentions(text, {
-        ...input, tracked: [{ botId: 'literal', label: 'Pico (Chris)', start: 0 }],
-      }).botIds).toEqual(['literal']);
-    }
   });
 
-  it('lets the composer read an old 「伙伴名 (所属用户)」 draft as my own companion, alone with the group Cindy', () => {
+  it('disambiguates own Cindy alongside group Cindy and keeps legacy @Cindy (Chris) addressable', () => {
     const view = (member: typeof namesakeOfCindy | typeof groupCindy, alone: Parameters<typeof chatGroupMemberName>[1]) => ({
-      botId: member.id, actorId: member.id, actorKind: 'bot', isOwned: 'ownerActorId' in member && member.ownerActorId === 'me',
+      botId: member.id, actorId: member.id, actorKind: 'bot',
+      assistant: 'assistant' in member && member.assistant === true,
+      isOwned: 'ownerActorId' in member && member.ownerActorId === 'me',
       ownerName: 'ownerActorId' in member ? 'Chris' : '', name: chatGroupMemberName(member, alone, 'me'), avatar: '', avatarColor: '', status: 'active',
     }) as BotGroupMemberView;
     const alone = [me, namesakeOfCindy, groupCindy];
     const roster = chatGroupMentionRoster([view(namesakeOfCindy, alone), view(groupCindy, alone)]);
-    expect(roster.map(member => member.name)).toEqual(['Cindy', 'Cindy']);
+    expect(roster.map(member => member.name)).toEqual(['Cindy (Chris)', 'Cindy']);
     const input = { members: roster, allLabels: [] };
     expect(ambiguousBotGroupMentionLabels('@Cindy (Chris) 请检查', input)).toEqual([]);
     expect(resolveBotGroupMentions('@Cindy (Chris) 请检查', input).botIds).toEqual(['cindy-namesake']);
-    expect(ambiguousBotGroupMentionLabels('@Cindy 请检查', input)).toEqual(['Cindy']);
+    expect(resolveBotGroupMentions('@Cindy 请检查', input).botIds).toEqual(['cindy']);
+  });
+
+  it('keeps legacy qualified alias for non-owned companions and supports owner-name directory search only', () => {
+    const foreign: BotGroupMemberView = {
+      botId: 'xd-game', actorId: 'xd-game', actorKind: 'bot', isOwned: false,
+      name: 'XD Game', displayName: 'XD Game', ownerName: '张乾',
+      avatar: '', avatarColor: '', status: 'active',
+    };
+    expect(chatGroupOwnedCompanionLabels(foreign)).toEqual(['XD Game (张乾)']);
+    const directorySearch = createBotGroupMemberSearch([foreign], m => m.name);
+    expect(directorySearch('张乾').map(m => m.botId)).toEqual(['xd-game']);
+    expect(directorySearch('zhangqian').map(m => m.botId)).toEqual(['xd-game']);
+    const mentionSearch = createBotGroupMemberSearch([foreign]);
+    expect(mentionSearch('张乾')).toEqual([]);
+    expect(mentionSearch('XD').map(m => m.botId)).toEqual(['xd-game']);
   });
 
   it('keeps every @ spelling pointing at one companion', () => {
-    const group = [me, ann, mine, hers, myNamesake, namesakeOfCindy, groupCindy];
+    const group = [me, ann, mine, hers, myNamesake, herUnique, namesakeOfCindy, groupCindy];
     const roster = group.filter(member => member.kind === 'bot').map(member => ({ botId: member.id,
-      name: chatGroupMemberName(member, group, 'me'), displayName: member.name, aliases: [chatGroupMemberName(member, group)] }));
+      name: chatGroupMemberName(member, group, 'me'), displayName: member.name, aliases: [chatGroupQualifiedMemberName(member, group)] }));
     const target = (text: string) => resolveBotGroupMentions(text, { members: roster, allLabels: [] }).botIds;
     expect(target('@蓝杉 看一下')).toEqual(['mine']);
     expect(target('@蓝杉 (Chris) 看一下')).toEqual(['mine']);
+    expect(target('@XD Game 看一下')).toEqual(['her-unique']);
+    expect(target('@XD Game (Ann) 看一下')).toEqual(['her-unique']);
     expect(target('@青禾 (Ann) 看一下')).toEqual(['hers']);
     expect(target('@青禾 (Chris) 看一下')).toEqual(['my-namesake']);
     expect(target('@Cindy 看一下')).toEqual(['cindy']);
@@ -970,6 +995,11 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     const indexed = [thread({ rootId: 'first' })];
     expect(includeRunningThreadRoots(indexed, ids, [root])).toBe(indexed);
     expect(includeRunningThreadRoots([], new Set(), [root])).toEqual([]);
+    const attached: BotGroupMessageView = {
+      ...root, id: 'attached', title: null,
+      content: '已生成 [验收报告](cindy-attachment://60000000-0000-4000-8000-000000000001)',
+    };
+    expect(includeRunningThreadRoots([], new Set(['attached']), [attached])[0]?.rootText).toBe('已生成 验收报告');
   });
 
   it('retains a topic until its final running speaker finishes, excluding main, unknown and inactive work', () => {
@@ -1112,6 +1142,28 @@ describe('group @ mention candidate sorting', () => {
     ...overrides,
   });
 
+  it('finds the original prefix across Greek sigma forms in the directory and mention picker', () => {
+    const prefix = mk({ botId: 'prefix', name: 'ΚΟΣΜΟΣ' });
+    const exact = mk({ botId: 'exact', name: 'κος' });
+    const other = mk({ botId: 'other', name: 'ΚΟΤ' });
+    const roster = [prefix, other, exact];
+    const directory = createBotGroupMemberSearch(roster, member => member.name);
+    const mentions = createBotGroupMentionSearch(roster);
+
+    for (const query of ['ΚΟΣ', 'κοσ', 'κος']) {
+      expect(directory(query)).toEqual([exact, prefix]);
+      expect(mentions(query)).toEqual([exact, prefix]);
+    }
+  });
+
+  it('matches a sigma at the end of a copied alias prefix without changing the name', () => {
+    const member = { ...mk({ botId: 'alias', name: 'Team' }), aliases: ['ΚΟΣΜΟΣ'] };
+    const matches = createBotGroupMentionSearch([member])('ΚΟΣ');
+
+    expect(matches).toEqual([member]);
+    expect(matches[0]?.name).toBe('Team');
+  });
+
   it('orders the group assistant, own and other buddies, managers including self, and other members', () => {
     const roster = [
       mk({ botId: 'h1', name: 'Alice', actorKind: 'human', role: 'member' }),
@@ -1126,7 +1178,7 @@ describe('group @ mention candidate sorting', () => {
     ];
 
     expect(sortBotGroupMentionCandidates(roster).map(member => member.botId)).toEqual([
-      'cindy', 'my-bot', 'other-bot', 'self-owner', 'owner', 'admin-2', 'admin-1', 'h1', 'h2',
+      'cindy', 'my-bot', 'other-bot', 'owner', 'admin-2', 'admin-1', 'h1', 'h2', 'self-owner',
     ]);
     expect(roster.map(member => [member.botId, botGroupMentionMemberRoleBadge(member)])).toEqual([
       ['h1', null],
@@ -1141,6 +1193,99 @@ describe('group @ mention candidate sorting', () => {
     ]);
     expect(botGroupMentionMemberRoleBadge(mk({ botId: 'legacy-bot', name: 'Bot', actorKind: 'bot', role: 'owner' }))).toBe('buddy');
     expect(botGroupMentionMemberRoleBadge(mk({ botId: 'cindy', name: 'Cindy', assistant: true, isOwned: true, role: 'admin' }))).toBe('assistant');
+  });
+
+  it('collects thread and main-group mention context including plain-text topic subjects without false namesake noise', () => {
+    const roster = [
+      mk({ botId: 'self', actorId: 'self', name: 'Chris', actorKind: 'human', isSelf: true, role: 'owner' }),
+      mk({ botId: 'cindy', actorId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true }),
+      mk({ botId: 'my-cindy', actorId: 'my-cindy', name: 'Cindy (Chris)', displayName: 'Cindy', ownerName: 'Chris', actorKind: 'bot', isOwned: true }),
+      mk({ botId: 'alice-cindy', actorId: 'alice-cindy', name: 'Cindy (Alice)', displayName: 'Cindy', ownerName: 'Alice', actorKind: 'bot', isOwned: false }),
+      mk({ botId: 'bob-cindy', actorId: 'bob-cindy', name: 'Cindy (Bob)', displayName: 'Cindy', ownerName: 'Bob', actorKind: 'bot', isOwned: false }),
+      mk({ botId: 'alice', actorId: 'alice', name: 'Alice', actorKind: 'human', role: 'member' }),
+      mk({ botId: 'bob', actorId: 'bob', name: 'Bob', actorKind: 'human', role: 'member' }),
+      mk({ botId: 'charlie', actorId: 'charlie', name: '王明', actorKind: 'human', role: 'member' }),
+      mk({ botId: 'echo', actorId: 'echo', name: 'Echo', actorKind: 'bot', isOwned: false }),
+    ];
+
+    const threadIds = collectBotGroupMentionContextIds(roster, {
+      mode: 'thread',
+      quoteAuthorBotId: 'bob',
+      activeSpeakerIds: ['echo'],
+      rootMessage: {
+        authorBotId: 'self',
+        title: '和王明对齐 Cindy 发布计划',
+        content: '先讨论核心方案',
+        mentions: { all: false, botIds: [] },
+      },
+      messages: [
+        { authorBotId: 'alice', content: '我先看下', mentions: { all: false, botIds: ['alice-cindy'] } },
+      ],
+    });
+    expect(threadIds).toEqual(['bob', 'echo', 'alice', 'alice-cindy', 'charlie']);
+
+    const groupIds = collectBotGroupMentionContextIds(roster, {
+      mode: 'group',
+      topicText: '关于王明的需求评审',
+      messages: [
+        { authorBotId: 'self', content: '大家看下 Cindy 的回复', mentions: { all: false, botIds: [] } },
+      ],
+    });
+    expect(groupIds).toEqual(['charlie']);
+  });
+
+  it('ranks group Cindy and own Cindy ahead of other peers Cindys across prefix, inner, and displayName queries', () => {
+    const roster = sortBotGroupMentionCandidates([
+      mk({ botId: 'alice-cindy', name: 'Cindy (Alice)', displayName: 'Cindy', ownerName: 'Alice', actorKind: 'bot', isOwned: false }),
+      mk({ botId: 'bob-cindy', name: 'Cindy (Bob)', displayName: 'Cindy', ownerName: 'Bob', actorKind: 'bot', isOwned: false }),
+      mk({ botId: 'chris-custom', name: 'Chris的Cindy', displayName: 'Cindy', ownerName: 'Chris', actorKind: 'bot', isOwned: true }),
+      mk({ botId: 'chris-nick', name: '小满', displayName: 'Cindy', nickname: '小满', ownerName: 'Chris', actorKind: 'bot', isOwned: true }),
+      mk({ botId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true }),
+      mk({ botId: 'chris', name: 'Chris', actorKind: 'human', role: 'member' }),
+    ]);
+
+    const search = createBotGroupMentionSearch(roster, { contextIds: ['bob-cindy'] });
+    expect(search('cin').map(member => member.botId)).toEqual([
+      'cindy',
+      'chris-custom',
+      'chris-nick',
+      'bob-cindy',
+      'alice-cindy',
+    ]);
+    const ownerVsHuman = createBotGroupMentionSearch(sortBotGroupMentionCandidates([
+      mk({ botId: 'chris-cindy', name: 'Cindy (Chris)', displayName: 'Cindy', ownerName: 'Chris', actorKind: 'bot', isOwned: true }),
+      mk({ botId: 'chris', name: 'Chris', actorKind: 'human', role: 'member' }),
+    ]));
+    expect(ownerVsHuman('chr').map(member => member.botId)).toEqual(['chris', 'chris-cindy']);
+  });
+
+  it('places recommended context members first on empty @ and keeps own/group Cindy ahead of @allBots', () => {
+    const roster = sortBotGroupMentionCandidates([
+      mk({ botId: 'h1', name: 'Alice', actorKind: 'human', role: 'member' }),
+      mk({ botId: 'h2', name: 'Bob', actorKind: 'human', role: 'member' }),
+      mk({ botId: 'my-bot', name: 'Cindy (Chris)', actorKind: 'bot', isOwned: true }),
+      mk({ botId: 'other-bot', name: 'Cindy (Alice)', actorKind: 'bot', isOwned: false }),
+      mk({ botId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true }),
+    ]);
+    const options = botGroupMentionOptions(
+      roster,
+      '',
+      { all: '所有人', allBots: '所有伙伴' },
+      { mode: 'thread', contextIds: ['h2'] },
+    );
+    expect(options.map(option => option.kind === 'member' ? option.member.botId : option.kind)).toEqual([
+      'h2',
+      'cindy',
+      'my-bot',
+      'allBots',
+      'other-bot',
+      'all',
+      'h1',
+    ]);
+    expect(options[0]?.recommended).toBe('thread');
+    expect(options[1]?.dividerBefore).toBe(true);
+    expect(options[2]?.kind === 'member' && options[2].ownBuddy).toBe(true);
+    expect(options[5]?.dividerBefore).toBe(true);
   });
 
   it('keeps legacy local-group member order', () => {
@@ -1388,6 +1533,24 @@ it('groups only viewer-relevant runtime failures onto live source messages', () 
 });
 
 describe('topic mode pure rules and permissions', () => {
+  it('limits edits by code point before normalizing whitespace for submission', () => {
+    const title = '🚀'.repeat(80);
+    expect(limitBotGroupTopicTitleEdit(title + '界')).toBe(title);
+    expect(limitBotGroupTopicTitleEdit('  a  b ')).toBe('  a  b ');
+    expect(limitBotGroupTopicTitleEdit('界'.repeat(79) + '🚀x')).toBe('界'.repeat(79) + '🚀');
+    expect(limitBotGroupTopicTitleEdit('a\uD800b\uDC00')).toBe('ab');
+    expect(limitBotGroupTopicTitleEdit('🚀'.repeat(40) + 'e\u0301')).toBe('🚀'.repeat(40) + 'e\u0301');
+  });
+
+  it('preserves text outside a replacement even with repeated characters and a long paste', () => {
+    const prefix = '字'.repeat(77);
+    const before = prefix + '甲乙🚀';
+    expect(limitBotGroupTopicTitleEdit(prefix + '🍇'.repeat(5000) + '🚀', before)).toBe(prefix + '🍇🍇🚀');
+    expect(limitBotGroupTopicTitleEdit(prefix + '新甲乙🚀', before)).toBe(before);
+    expect(limitBotGroupTopicTitleEdit(prefix + '甲新乙🚀', before, '甲乙🚀')).toBe(before);
+    expect(limitBotGroupTopicTitleEdit(prefix + '新乙丙🚀', before, '')).toBe(prefix + '新乙丙');
+  });
+
   it.each([
     [null, null],
     ['   \n\t  ', null],
@@ -1489,6 +1652,23 @@ describe('topic mode pure rules and permissions', () => {
     expect(merged[0]?.locked).toBe(true);
   });
 
+  it('enforces topic rename permissions for creator, owner, admin, legacy untitled topics, and standard mode fallback', () => {
+    expect(canRenameBotGroupTopic({ supportsTopicRename: false, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'member', threadRootId: null, messageAuthorId: 'u1' })).toBe(true);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u2', viewerRole: 'member', threadRootId: null, messageAuthorId: 'u1' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u2', viewerRole: 'admin', threadRootId: null, messageAuthorId: 'u-owner' })).toBe(true);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u-owner', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1' })).toBe(true);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: 'root-1', messageAuthorId: 'u1' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1', deleted: true })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1', messageOrigin: 'system' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1', isSpecialCard: true })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'standard', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1', title: null, entryMode: 'standard' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'standard', viewerActorId: 'u1', viewerRole: 'member', threadRootId: null, messageAuthorId: 'u1', title: '正式合同' })).toBe(true);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'standard', viewerActorId: 'u2', viewerRole: 'admin', threadRootId: null, messageAuthorId: 'u1', title: null, entryMode: 'topic' })).toBe(true);
+    expect(botGroupErrorVariant('TOPIC_RENAME_FORBIDDEN')).toBe('topicRenameForbidden');
+    expect(botGroupErrorVariant('TOPIC_TITLE_REQUIRED')).toBe('topicTitleRequired');
+  });
+
   it('resolves legacy existing-group switch boundaries, round-trip switches, and chat-mode change cards', () => {
     const card = buildBotGroupChatModeChangeCard('topic', 'Topic mode starts here', 'Ada');
     expect(readBotGroupChatModeChangeEvent({ content: [card], deleted: false })).toEqual({ chatMode: 'topic', actorName: 'Ada' });
@@ -1517,5 +1697,32 @@ describe('topic mode pure rules and permissions', () => {
       { id: 'm1', serverSequence: '1' },
     ], { roomChatMode: 'topic' });
     expect(oldServer.get('m1')).toBe('topic');
+  });
+});
+
+describe('botGroupRichAnswerMentions', () => {
+  const member = (status: BotGroupMemberView['status']): BotGroupMemberView =>
+    ({ botId: 'mimi', name: 'Mimi', avatar: '', avatarColor: '', status });
+  const empty = { all: false, botIds: [] };
+
+  it('targets only an active bot author who is still in the group', () => {
+    expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: 'mimi', members: [member('active')] }))
+      .toEqual({ all: false, botIds: ['mimi'] });
+    expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: 'mimi', members: [] })).toEqual(empty);
+    expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: 'mimi', members: [member('paused')] })).toEqual(empty);
+  });
+
+  it('stays empty in direct chats and for non-bot authors', () => {
+    const members = [member('active')];
+    expect(botGroupRichAnswerMentions({ direct: true, authorKind: 'bot', authorBotId: 'mimi', members })).toEqual(empty);
+    expect(botGroupRichAnswerMentions({ authorKind: 'user', authorBotId: 'mimi', members })).toEqual(empty);
+    expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: null, members })).toEqual(empty);
+  });
+
+  it('does not target a disabled group assistant', () => {
+    const assistant = { ...member('active'), assistant: true };
+    expect(botGroupRichAnswerMentions({ assistantEnabled: false, authorKind: 'bot', authorBotId: 'mimi', members: [assistant] })).toEqual(empty);
+    expect(botGroupRichAnswerMentions({ assistantEnabled: true, authorKind: 'bot', authorBotId: 'mimi', members: [assistant] }))
+      .toEqual({ all: false, botIds: ['mimi'] });
   });
 });

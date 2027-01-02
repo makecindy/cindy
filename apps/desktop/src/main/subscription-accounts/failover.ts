@@ -10,13 +10,15 @@ import {
   isOrphanedCodexAccount,
   readRemoteSubscriptionAccountSwitch,
   readRemoteSubscriptionAccountHandoff,
+  prepareClaudeUsageRefreshForFailover,
   readSubscriptionAccountBlockReason,
+  readSubscriptionAccountReserveHold,
   type RemoteSubscriptionInvoke,
 } from './runtime.js';
 import { readTaskPoolAccount, type TaskPoolAccount } from './taskAccount.js';
-import { readSessionSubscriptionAccountBinding } from './session.js';
+import { getSessionSubscriptionAccountSignal, readSessionSubscriptionAccountBinding } from './session.js';
 import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
-import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
+import { readModelGroupReserveForDispatch, readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 
 export interface AccountFailoverSession {
   status: string;
@@ -288,19 +290,49 @@ export async function prepareSubscriptionAccountFailover(
   }
   if (!local) return false;
   const bound = row && boundAccount(sessionId, row);
-  if (!bound || deps.isRunning(sessionId)) return false;
-  const agent = failoverAgentKind(row?.agentKind);
-  const reason = readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model, agent);
-  if (!reason) return false;
+  if (!row || !bound || deps.isRunning(sessionId)) return false;
+  const agent = failoverAgentKind(row.agentKind);
+  let reason: ReturnType<typeof readSubscriptionAccountBlockReason> | Awaited<ReturnType<typeof readSubscriptionAccountReserveHold>>
+    = readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model, agent);
+  const stillBound = async () => {
+    const latest = await deps.readSession(sessionId);
+    assertOwner();
+    if (!latest || latest.sdkSessionId !== row.sdkSessionId || latest.model !== row.model
+      || latest.providerId !== row.providerId || latest.agentKind !== row.agentKind) return false;
+    const current = readTaskPoolAccount(sessionId, latest);
+    return current?.accountId === bound.accountId && current.providerId === bound.providerId && !deps.isRunning(sessionId);
+  };
+  const reservePercent = bound.model
+    ? await readModelGroupReserveForDispatch(sessionId, bound.providerId, bound.model) ?? 0 : 0;
+  assertOwner();
+  if (!reason && reservePercent > 0) {
+    reason = await readSubscriptionAccountReserveHold(bound.provider, bound.accountId, bound.model, reservePercent);
+    assertOwner();
+    if (reason && !(await stillBound())) return false;
+  }
+  const refreshUsage = !reason && bound.provider === 'anthropic' && !getSessionSubscriptionAccountSignal(sessionId)
+    ? prepareClaudeUsageRefreshForFailover(bound.accountId) : undefined;
+  if (!reason && !refreshUsage) return false;
   if (await readModelGroupRoutedAccount(sessionId, bound.providerId)) return false;
   assertOwner();
   if (bound.previousProviderId && !deps.moveRoute) return false;
   if (!(await routeAdmits(bound))) return false;
   assertOwner();
+  if (refreshUsage) {
+    await refreshUsage();
+    assertOwner();
+    reason = readSubscriptionAccountBlockReason(bound.provider, bound.accountId, bound.model, agent);
+    if (!reason || await readModelGroupRoutedAccount(sessionId, bound.providerId)) return false;
+    assertOwner();
+    if (!(await stillBound()) || getSessionSubscriptionAccountSignal(sessionId)
+      || !subscriptionRouteAllowsModel(bound.providerId, bound.model)) return false;
+  }
   let lease: import('./runtime.js').SubscriptionAccountLease | null;
   try {
     lease = await acquireSubscriptionAccount(bound.providerId, bound.model, [], false, {
-      includeApiKeys: true, agent, exclude: new Set([bound.accountId]), planQuotaOnly: reason === 'plan-exhausted',
+      includeApiKeys: true, agent, exclude: new Set([bound.accountId]),
+      planQuotaOnly: reason === 'plan-exhausted' || (bound.provider === 'openai' && (reason === 'belowReserve' || reason === 'quotaUnreadable')),
+      ...(reservePercent > 0 ? { reservePercent } : {}),
     });
   } catch {
     return false;
@@ -311,12 +343,12 @@ export async function prepareSubscriptionAccountFailover(
       assertOwner();
       lease!.assertDispatchable();
       if (deps.isRunning(sessionId)) throw new Error('Cannot switch a running task subscription account');
-      const current = readTaskPoolAccount(sessionId, row!);
+      const current = readTaskPoolAccount(sessionId, row);
       if (current?.accountId !== bound.accountId || current.providerId !== bound.providerId)
         throw new Error('The task subscription account changed');
     };
     assertCurrent();
-    if (row!.sdkSessionId) await deps.rebuild(sessionId, assertCurrent);
+    if (row.sdkSessionId) await deps.rebuild(sessionId, assertCurrent);
     assertCurrent();
     if (bound.previousProviderId) {
       const latest = await deps.readSession(sessionId);

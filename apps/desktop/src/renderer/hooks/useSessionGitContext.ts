@@ -25,7 +25,9 @@ import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDev
 import { getNativeWindowHidden, isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { MAX_STATUS_QUERIES, PR_STATUS_REFRESH_INTERVAL_MS, prStatusKey } from '@/lib/prStatus';
 import { isGitPermissionDenied } from '@/lib/remotePrReadGate';
+import { onRepositoryTrusted } from '@/lib/repositoryTrust';
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 
@@ -69,6 +71,9 @@ interface ResolvedBranch {
 
 const LAST_BRANCH_LIMIT = 64;
 const lastBranchBySession = new Map<string, ResolvedBranch>();
+subscribeDataOwnerGeneration(() => {
+  lastBranchBySession.clear();
+});
 
 function rememberBranch(sessionId: string, value: ResolvedBranch): void {
   lastBranchBySession.delete(sessionId);
@@ -143,6 +148,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     let consecutiveFailures = 0;
     let nextRetryAt = 0;
     let hasAttempted = false;
+    let trustChangedInFlight = false;
     let channelUnsupported = false;
     let localControlDisabled = false;
     let accessRevoked = false;
@@ -299,7 +305,9 @@ export function useSessionGitContext(session: Session): SessionGitContext {
         if (gen === resolveGen) {
           inFlight = false;
           if (!cancelled) {
-            if (shouldRetryAfterRecovery && isVisible() && isRemoteReachable()) {
+            const retryAfterTrust = trustChangedInFlight;
+            trustChangedInFlight = false;
+            if ((shouldRetryAfterRecovery || retryAfterTrust) && isVisible() && isRemoteReachable()) {
               void resolveAndWatch({ background: false });
             } else {
               scheduleNext();
@@ -347,6 +355,12 @@ export function useSessionGitContext(session: Session): SessionGitContext {
     });
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', onFocus);
+    const offTrusted = isLocalSession
+      ? onRepositoryTrusted(() => {
+          if (inFlight) trustChangedInFlight = true;
+          else void resolveAndWatch({ background: false });
+        })
+      : undefined;
 
     const remoteCleanups: Array<(() => void) | undefined> = [];
     if (isDeviceLinkSession && deviceLinkDeviceId) {
@@ -548,6 +562,7 @@ export function useSessionGitContext(session: Session): SessionGitContext {
       clearTimer();
       unsubscribe();
       offHidden?.();
+      offTrusted?.();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', onFocus);
       for (const cleanup of remoteCleanups) cleanup?.();

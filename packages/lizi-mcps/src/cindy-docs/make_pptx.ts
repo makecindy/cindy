@@ -1,8 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import JSZip from 'jszip';
-import * as pptxgenModule from 'pptxgenjs';
 import type pptxgen from 'pptxgenjs';
 import { z } from 'zod';
 
@@ -236,11 +234,159 @@ export async function validateDecodablePptxImage(bytes: Buffer): Promise<boolean
   }
 }
 
+export interface PptxImageDimensions {
+  width: number;
+  height: number;
+}
+
+export interface PptxImageBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const PPTX_COVER_SOURCE_REFERENCE_INCHES = 50;
+
+export function readPptxImageDimensions(bytes: Buffer): PptxImageDimensions | null {
+  if (
+    bytes.length >= 24 &&
+    bytes.subarray(0, 8).equals(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    ) &&
+    bytes.subarray(12, 16).toString('ascii') === 'IHDR' &&
+    bytes.readUInt32BE(8) >= 8
+  ) {
+    const width = bytes.readUInt32BE(16);
+    const height = bytes.readUInt32BE(20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  if (
+    bytes.length >= 10 &&
+    (bytes.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+      bytes.subarray(0, 6).toString('ascii') === 'GIF89a')
+  ) {
+    const width = bytes.readUInt16LE(6);
+    const height = bytes.readUInt16LE(8);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 1 < bytes.length) {
+      if (bytes[offset] !== 0xff) break;
+      while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+      if (offset >= bytes.length) break;
+      const marker = bytes[offset]!;
+      offset += 1;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+      if (offset + 2 > bytes.length) break;
+      const segmentLength = bytes.readUInt16BE(offset);
+      if (segmentLength < 2 || offset + segmentLength > bytes.length) break;
+      const isStartOfFrame =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isStartOfFrame && segmentLength >= 7) {
+        const height = bytes.readUInt16BE(offset + 3);
+        const width = bytes.readUInt16BE(offset + 5);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      offset += segmentLength;
+    }
+    return null;
+  }
+
+  if (
+    bytes.length >= 25 &&
+    bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    const chunk = bytes.subarray(12, 16).toString('ascii');
+    if (chunk === 'VP8X' && bytes.length >= 30 && bytes.readUInt32LE(16) >= 10) {
+      const width = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16));
+      const height = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16));
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (
+      chunk === 'VP8 ' &&
+      bytes.length >= 30 &&
+      (bytes[20]! & 0x01) === 0 &&
+      bytes[23] === 0x9d &&
+      bytes[24] === 0x01 &&
+      bytes[25] === 0x2a
+    ) {
+      const width = bytes.readUInt16LE(26) & 0x3fff;
+      const height = bytes.readUInt16LE(28) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+    if (chunk === 'VP8L' && bytes[20] === 0x2f) {
+      const bits = bytes.readUInt32LE(21);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >>> 14) & 0x3fff) + 1;
+      return width > 0 && height > 0 ? { width, height } : null;
+    }
+  }
+
+  return null;
+}
+
+export function buildPptxImageOptions(
+  data: string,
+  box: PptxImageBox,
+  mode: 'cover' | 'contain',
+  dimensions: PptxImageDimensions | null,
+): pptxgen.ImageProps {
+  if (
+    !dimensions ||
+    !Number.isFinite(dimensions.width) ||
+    !Number.isFinite(dimensions.height) ||
+    dimensions.width <= 0 ||
+    dimensions.height <= 0
+  ) {
+    return {
+      data,
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      sizing: { type: mode, w: box.w, h: box.h },
+    };
+  }
+
+  if (mode === 'cover') {
+    const maxPixelSide = Math.max(dimensions.width, dimensions.height);
+    return {
+      data,
+      x: box.x,
+      y: box.y,
+      w: (dimensions.width / maxPixelSide) * PPTX_COVER_SOURCE_REFERENCE_INCHES,
+      h: (dimensions.height / maxPixelSide) * PPTX_COVER_SOURCE_REFERENCE_INCHES,
+      sizing: { type: 'cover', w: box.w, h: box.h },
+    };
+  }
+
+  const scale = Math.min(box.w / dimensions.width, box.h / dimensions.height);
+  const fittedW = dimensions.width * scale;
+  const fittedH = dimensions.height * scale;
+  return {
+    data,
+    x: box.x + (box.w - fittedW) / 2,
+    y: box.y + (box.h - fittedH) / 2,
+    w: fittedW,
+    h: fittedH,
+  };
+}
+
 function pptxImageDataUri(mime: PptxImageMime, bytes: Buffer): string {
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
 
 export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(buffer);
   const contentTypesFile = zip.file('[Content_Types].xml');
   const presentationFile = zip.file('ppt/presentation.xml');
@@ -493,8 +639,14 @@ export function registerMakePptxTool(
         const abs = prepared.abs;
         const palette = resolveDocsTheme(theme as DocsThemeName);
 
-        const imageDataByIndex = new Map<number, string>();
-        const loadedImages = new Map<string, { bytes: number; data: string }>();
+        const imageAssetByIndex = new Map<
+          number,
+          { data: string; dimensions: PptxImageDimensions | null }
+        >();
+        const loadedImages = new Map<
+          string,
+          { bytes: number; data: string; dimensions: PptxImageDimensions | null }
+        >();
         let totalImageBytes = 0;
         for (const [index, slide] of slides.entries()) {
           if (!slide.imagePath) continue;
@@ -529,7 +681,11 @@ export function registerMakePptxTool(
                 { slide: index + 1, imagePath: imageAbs },
               );
             }
-            loaded = { bytes: bytes.byteLength, data: pptxImageDataUri(mime, bytes) };
+            loaded = {
+              bytes: bytes.byteLength,
+              data: pptxImageDataUri(mime, bytes),
+              dimensions: readPptxImageDimensions(bytes),
+            };
             loadedImages.set(imageAbs, loaded);
           }
           totalImageBytes += loaded.bytes;
@@ -540,10 +696,13 @@ export function registerMakePptxTool(
               `这份演示文稿引用的图片累计 ${(totalImageBytes / 1024 / 1024).toFixed(1)} MB,超过 32 MB 上限(重复引用也累计)。请压缩图片或减少重复大图。`,
             );
           }
-          imageDataByIndex.set(index, loaded.data);
+          imageAssetByIndex.set(index, {
+            data: loaded.data,
+            dimensions: loaded.dimensions,
+          });
         }
 
-        const PptxGen = resolvePptxGenConstructor(pptxgenModule);
+        const PptxGen = resolvePptxGenConstructor(await import('pptxgenjs'));
         const pptx = new PptxGen();
         pptx.layout = 'LAYOUT_WIDE';
         if (title) pptx.title = title;
@@ -562,10 +721,10 @@ export function registerMakePptxTool(
           const page = pptx.addSlide({ masterName: PPTX_LAYOUT_IDS[layout] });
           page.background = { color: palette.background };
 
-          const imageData = imageDataByIndex.get(index);
+          const imageAsset = imageAssetByIndex.get(index);
           const subtitle = slide.subtitle?.trim() ?? '';
           const slots = layoutSlots(layout, {
-            hasImage: Boolean(imageData),
+            hasImage: Boolean(imageAsset),
             hasSubtitle: subtitle.length > 0,
           });
 
@@ -733,7 +892,7 @@ export function registerMakePptxTool(
               }
             }
           } else if (layout === 'image') {
-            if (imageData && slots.image) {
+            if (imageAsset && slots.image) {
               page.addShape('rect', {
                 x: slots.image.x,
                 y: slots.image.y,
@@ -742,14 +901,14 @@ export function registerMakePptxTool(
                 fill: { color: palette.surface },
                 line: { color: palette.line, width: 1 },
               });
-              page.addImage({
-                data: imageData,
-                x: slots.image.x,
-                y: slots.image.y,
-                w: slots.image.w,
-                h: slots.image.h,
-                sizing: { type: 'cover', w: slots.image.w, h: slots.image.h },
-              });
+              page.addImage(
+                buildPptxImageOptions(
+                  imageAsset.data,
+                  slots.image,
+                  'cover',
+                  imageAsset.dimensions,
+                ),
+              );
             }
             if (slide.body?.trim()) {
               page.addText(slide.body.trim(), {
@@ -819,15 +978,15 @@ export function registerMakePptxTool(
             }
           }
 
-          if (layout !== 'image' && imageData && slots.image) {
-            page.addImage({
-              data: imageData,
-              x: slots.image.x,
-              y: slots.image.y,
-              w: slots.image.w,
-              h: slots.image.h,
-              sizing: { type: 'contain', w: slots.image.w, h: slots.image.h },
-            });
+          if (layout !== 'image' && imageAsset && slots.image) {
+            page.addImage(
+              buildPptxImageOptions(
+                imageAsset.data,
+                slots.image,
+                'contain',
+                imageAsset.dimensions,
+              ),
+            );
           }
           if (slide.notes && slide.notes.length > 0) page.addNotes(slide.notes);
         }

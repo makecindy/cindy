@@ -1,12 +1,13 @@
 import { ipcMain } from 'electron';
 import type { BrowserWindow } from 'electron';
-import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
+import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
 import { MAKER_INVOKE, MAKER_SEND } from '../maker-ipc/channels.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { requireEnum, requireObject, throwIpcError } from '../utils/ipcValidate.js';
 import type {
+  RsbPluginPreview,
   RsbWindowCommand,
   RsbWindowCommandRouteRequest,
   RsbWindowContext,
@@ -15,12 +16,19 @@ import {
   MAX_STATE_JSON_BYTES,
 } from '../../shared/rightSidebarTabState.js';
 import {
+  clipBackgroundTaskFocusText,
+  isValidPluginPreviewSlot,
+  MAX_BACKGROUND_TASK_FOCUS_COMMAND_LENGTH,
+  MAX_BACKGROUND_TASK_FOCUS_ID_LENGTH,
+  MAX_BACKGROUND_TASK_FOCUS_TITLE_LENGTH,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_REFRESH_CONTEXT_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
+  type BackgroundTaskFocusKind,
   type RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import { parseConversationSearchJump } from '../../shared/conversationSearchJump.js';
+import { parseSidebarMediaPreview } from '../../shared/sidebarMediaPreview.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity.js';
 import { parsePluginViewUsageActivation } from '../../shared/pluginUsage.js';
@@ -28,11 +36,6 @@ import { hasActiveRsbNativePopupSurfaces } from '../rsb-browser-bridge/native-po
 import type { RsbWindowController } from './controller.js';
 
 const log = createLogger('right-sidebar-window-ipc');
-const SUBAGENT_PROVIDERS = [
-  'claude-code',
-  'codex',
-  'pi',
-] as const satisfies readonly SubagentProvider[];
 
 const MAX_CONTEXT_SESSION_ID_LENGTH = 128;
 const MAX_CONTEXT_PATH_LENGTH = 4096;
@@ -100,6 +103,32 @@ function parsePluginResource(r: Record<string, unknown>) {
     ...(r.resourceInput === undefined ? {} : { resourceInput: r.resourceInput as Record<string, unknown> }) };
 }
 
+const MAX_PREVIEW_PAGE_URL_CHARS = 8192;
+
+export function parseRsbPluginPreview(raw: unknown): RsbPluginPreview {
+  const preview = requireObject(raw, 'pluginPreview');
+  if (!isPluginInstanceKey(preview.instanceId) || !isDataOwnerPushStamp(preview.ownerStamp) ||
+      (preview.reuseExisting !== undefined && preview.reuseExisting !== true) ||
+      (preview.slot !== undefined && !isValidPluginPreviewSlot(preview.slot)) ||
+      (preview.reload !== undefined && preview.reload !== true) ||
+      (preview.pauseWhenHidden !== undefined && preview.pauseWhenHidden !== true) ||
+      (preview.pageUrl !== undefined && (typeof preview.pageUrl !== 'string' || preview.pageUrl.length > MAX_PREVIEW_PAGE_URL_CHARS)) ||
+      (preview.remoteCard !== undefined && preview.remoteCard !== 'relay' && preview.remoteCard !== 'external')) {
+    throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
+  }
+  const { dataOwnerId, ownerGeneration } = preview.ownerStamp;
+  return {
+    instanceId: preview.instanceId,
+    ownerStamp: { dataOwnerId, ownerGeneration },
+    ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
+    ...(typeof preview.slot === 'string' ? { slot: preview.slot } : {}),
+    ...(preview.reload === true ? { reload: true } : {}),
+    ...(preview.pauseWhenHidden === true ? { pauseWhenHidden: true } : {}),
+    ...(preview.remoteCard !== undefined ? { remoteCard: preview.remoteCard } : {}),
+    ...(typeof preview.pageUrl === 'string' ? { pageUrl: preview.pageUrl } : {}),
+  };
+}
+
 function parseCommand(raw: unknown): RsbWindowCommand {
   const r = requireObject(raw, 'command');
   if (r.type === 'open-plugin-view') {
@@ -120,6 +149,11 @@ function parseCommand(raw: unknown): RsbWindowCommand {
   if (r.type === 'toggle-review-tab') {
     return { type: 'toggle-review-tab', sessionId: r.sessionId };
   }
+  if (r.type === 'open-media-preview') {
+    const preview = parseSidebarMediaPreview(r.preview);
+    if (!preview) throwIpcError('INVALID_PARAMS', 'Invalid media preview');
+    return { type: r.type, sessionId: r.sessionId, preview };
+  }
   if (r.type === 'open-web-browser' || r.type === 'open-mail-preview') {
     if (typeof r.url !== 'string' || r.url.length === 0) {
       throwIpcError('INVALID_PARAMS', 'command.url required');
@@ -127,19 +161,9 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     if (r.type === 'open-mail-preview' || r.pluginPreview === undefined) {
       return { type: r.type, sessionId: r.sessionId, url: r.url };
     }
-    const preview = requireObject(r.pluginPreview, 'command.pluginPreview');
-    if (!isPluginInstanceKey(preview.instanceId) || !isDataOwnerPushStamp(preview.ownerStamp) ||
-        (preview.reuseExisting !== undefined && preview.reuseExisting !== true)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid plugin preview context');
-    }
-    const { dataOwnerId, ownerGeneration } = preview.ownerStamp;
     return {
       type: r.type, sessionId: r.sessionId, url: r.url,
-      pluginPreview: {
-        instanceId: preview.instanceId,
-        ownerStamp: { dataOwnerId, ownerGeneration },
-        ...(preview.reuseExisting === true ? { reuseExisting: true } : {}),
-      },
+      pluginPreview: parseRsbPluginPreview(r.pluginPreview),
     };
   }
   if (r.type === 'open-mail-card') {
@@ -204,13 +228,53 @@ function parseCommand(raw: unknown): RsbWindowCommand {
   if (r.type === 'open-background-tasks-tab') {
     const hasFocusTaskId =
       Object.prototype.hasOwnProperty.call(r, 'focusTaskId') && r.focusTaskId !== undefined;
-    if (hasFocusTaskId && r.focusTaskId !== null && typeof r.focusTaskId !== 'string') {
+    if (
+      hasFocusTaskId &&
+      r.focusTaskId !== null &&
+      (typeof r.focusTaskId !== 'string' || r.focusTaskId.length > MAX_BACKGROUND_TASK_FOCUS_ID_LENGTH)
+    ) {
       throwIpcError('INVALID_PARAMS', 'command.focusTaskId must be string | null');
     }
+    const hasFocusTaskKind =
+      Object.prototype.hasOwnProperty.call(r, 'focusTaskKind') && r.focusTaskKind !== undefined;
+    if (hasFocusTaskKind && r.focusTaskKind !== null && r.focusTaskKind !== 'bash') {
+      throwIpcError('INVALID_PARAMS', 'command.focusTaskKind must be "bash" | null');
+    }
+    const hasFocusTaskTitle =
+      Object.prototype.hasOwnProperty.call(r, 'focusTaskTitle') && r.focusTaskTitle !== undefined;
+    if (hasFocusTaskTitle && r.focusTaskTitle !== null && typeof r.focusTaskTitle !== 'string') {
+      throwIpcError('INVALID_PARAMS', 'command.focusTaskTitle must be string | null');
+    }
+    const hasFocusTaskCommand =
+      Object.prototype.hasOwnProperty.call(r, 'focusTaskCommand') &&
+      r.focusTaskCommand !== undefined;
+    if (
+      hasFocusTaskCommand &&
+      r.focusTaskCommand !== null &&
+      typeof r.focusTaskCommand !== 'string'
+    ) {
+      throwIpcError('INVALID_PARAMS', 'command.focusTaskCommand must be string | null');
+    }
+    const focusTaskTitle =
+      typeof r.focusTaskTitle === 'string'
+        ? clipBackgroundTaskFocusText(r.focusTaskTitle, MAX_BACKGROUND_TASK_FOCUS_TITLE_LENGTH) ?? null
+        : (r.focusTaskTitle as null | undefined);
+    const focusTaskCommand =
+      typeof r.focusTaskCommand === 'string'
+        ? clipBackgroundTaskFocusText(
+            r.focusTaskCommand,
+            MAX_BACKGROUND_TASK_FOCUS_COMMAND_LENGTH,
+          ) ?? null
+        : (r.focusTaskCommand as null | undefined);
     return {
       type: 'open-background-tasks-tab',
       sessionId: r.sessionId,
       ...(hasFocusTaskId ? { focusTaskId: r.focusTaskId as string | null } : {}),
+      ...(hasFocusTaskKind
+        ? { focusTaskKind: r.focusTaskKind as BackgroundTaskFocusKind | null }
+        : {}),
+      ...(hasFocusTaskTitle ? { focusTaskTitle: focusTaskTitle ?? null } : {}),
+      ...(hasFocusTaskCommand ? { focusTaskCommand: focusTaskCommand ?? null } : {}),
     };
   }
   if (r.type === 'open-subagents-tab') {
@@ -444,11 +508,18 @@ export function registerRsbWindowIpc(opts: {
     controller.close();
   });
 
-  ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_SET_DETACHED, (event, detached: unknown, rawHandoff: unknown) => {
+  ipcMain.handle(MAKER_INVOKE.RSB_WINDOW_SET_DETACHED, (event, detached: unknown, rawHandoff: unknown, rawPhase: unknown) => {
     if (typeof detached !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'detached required (boolean)');
     }
     const handoff = parseTabHandoff(rawHandoff);
+    if (rawPhase !== undefined) {
+      const phase = requireEnum(rawPhase, ['prepare', 'cancel'] as const, 'phase');
+      if (detached || handoff || event.sender !== controller.getSidebarWebContents()) {
+        throwIpcError('PERMISSION_DENIED', 'return phase requires the detached sidebar sender');
+      }
+      return controller.setReturning(phase === 'prepare');
+    }
     if (handoff) {
       const main = getMainWindow();
       const sidebarWc = controller.getSidebarWebContents();
@@ -515,6 +586,7 @@ export function registerRsbWindowIpc(opts: {
       log.warn('RSB_WINDOW_SEND_COMMAND from non-main-window sender, dropped');
       return 'stale-context';
     }
+    if (request.command.type === 'open-subagents-tab' && isAppSessionBoundaryPending()) return 'stale-context';
     if (request.command.type === 'open-web-browser' && request.command.pluginPreview) {
       const { ownerStamp } = request.command.pluginPreview;
       const current = getActiveDataOwnerPushStamp();

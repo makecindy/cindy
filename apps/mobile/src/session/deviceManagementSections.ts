@@ -37,6 +37,16 @@ export function deviceManagementStatusText(row: Pick<DeviceListItem, 'state' | '
   return row.state === 'offline' ? row.statusDetail : `${row.statusLabel} · ${row.statusDetail}`;
 }
 
+export function withSlowConnectionStatus<TDevice extends DeviceListDeviceLike>(
+  rows: readonly DeviceListItem<TDevice>[],
+  slowDeviceIds: ReadonlySet<string>,
+  slowText: string,
+): DeviceListItem<TDevice>[] {
+  if (slowDeviceIds.size === 0) return [...rows];
+  return rows.map((row) => (row.state === 'offline' && slowDeviceIds.has(row.device.deviceId)
+    ? { ...row, statusLabel: slowText, statusDetail: slowText } : row));
+}
+
 export function deviceManagementDotToken(row: Pick<DeviceListItem, 'canOpen' | 'state'>, isLiveBusy: boolean) {
   if (row.canOpen) return isLiveBusy ? 'statusAccent' : 'statusReady';
   if (row.state === 'offline' || row.state === 'access_revoked') return 'statusUnavailable';

@@ -45,6 +45,15 @@ let group = {
 if (ctx.data.single) {
   group.messages = [message('single-nana', 'nana', '@Alex 这条是群里的第一条与唯一一条消息。', 1)];
 }
+if (ctx.case === 'mention-tiers') {
+  const name = '林知远 · 星河团队';
+  group.members[0] = person('self', name, true);
+  const mentions = { all: true, allBots: true, botIds: ['self', 'lin', 'shared'] };
+  group.messages.push(
+    message('mention-mixed', 'nana', `@所有人 请看 @Lin 的安排，@${name} 和 @所有伙伴 再核对一遍。`, 6, { mentions }),
+    message('mention-own', 'self', `备忘 @${name} 下午验证远程唤醒。`, 7, { mentions: { all: false, botIds: ['self'] } }),
+  );
+}
 if (ctx.case === 'human-direct') {
   group.name = 'Nana';
   group.members = group.members.filter(member => ['self', 'nana'].includes(member.botId));
@@ -77,6 +86,7 @@ void mountPage({
   route: `/bots/groups/${groupId}${ctx.case === 'human-direct' ? '?conversationKind=direct' : ''}`,
   host: () => ({
     onWindowHiddenChange: subscription('mention-window-hidden'),
+    onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
     voiceInput: {
       getDataSnapshot: () => ({ settings: { ...getDefaultVoiceInputSettings('win32'), fastActivationEnabled: false }, history: [] }),
       onDataChanged: subscription('voiceDataChanged'),

@@ -15,7 +15,9 @@ import {
   clearRemoteSessionActivity,
   getRemoteRunningActivityAtByRow,
 } from '../../features/device-link/remoteSessionActivityStore';
-import { sortSessionsForMainList } from '../../features/cc-agent/lib/mainListModel';
+import { buildMainListEntries, sortSessionsForMainList } from '../../features/cc-agent/lib/mainListModel';
+import type { ProjectNode } from '../../features/cc-agent/lib/projectGrouping';
+import type { Session } from '@/lib/ccAgent.types';
 import { buildRunningActivityAtByRow } from '../../features/cc-agent/lib/sidebarPriorityContext';
 
 type ActivityListener = (list: AgentIslandSessionActivity[]) => void;
@@ -162,6 +164,75 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
     expect([...result.current.keys()]).toEqual(['lane']);
   });
 
+  it('bounds rerenders while many running tasks stream progress and still delivers the latest progress', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const { renderHook, act } = await import('@testing-library/react');
+      const store = await import('../agentIslandActivity');
+      let renders = 0;
+      const { result } = renderHook(() => {
+        renders++;
+        return store.useAgentIslandActivityMap();
+      });
+      const workers = Array.from({ length: 12 }, (_, index) => `worker-${index}`);
+      const push = (step: number) => pushActivity?.(workers.map((id, index) => ({
+        ...activity(id, 'running'),
+        workingPhase: (step + index) % 2 === 0 ? 'thinking' as const : 'replying' as const,
+        currentActionSummary: `step ${index === step % workers.length ? step : 0}`,
+        lastActivityAtMs: 1_000_000 + step,
+      })));
+      act(() => push(0));
+      const baseline = renders;
+
+      for (let step = 1; step <= 100; step += 1) {
+        act(() => {
+          push(step);
+          vi.advanceTimersByTime(20);
+        });
+      }
+      act(() => vi.advanceTimersByTime(store.ACTIVITY_PROGRESS_NOTIFY_INTERVAL_MS));
+
+      expect(renders - baseline).toBeLessThanOrEqual(2_000 / store.ACTIVITY_PROGRESS_NOTIFY_INTERVAL_MS + 1);
+      expect(renders - baseline).toBeGreaterThan(0);
+      expect(result.current.get('worker-0')?.lastActivityAtMs).toBe(1_000_100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('delivers a state change immediately even while progress is waiting to be delivered', async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const { renderHook, act } = await import('@testing-library/react');
+      const store = await import('../agentIslandActivity');
+      let renders = 0;
+      const { result } = renderHook(() => {
+        renders++;
+        return store.useAgentIslandActivityMap();
+      });
+      act(() => pushActivity?.([activity('worker', 'running'), activity('other', 'running')]));
+      act(() => pushActivity?.([{ ...activity('worker', 'running'), compactDetail: 'first' }, activity('other', 'running')]));
+      act(() => pushActivity?.([{ ...activity('worker', 'running'), compactDetail: 'progress' }, activity('other', 'running')]));
+      const beforeQuestion = renders;
+
+      act(() => pushActivity?.([{ ...activity('worker', 'running'), compactDetail: 'progress' }, activity('other', 'needs-interaction')]));
+      expect(renders).toBe(beforeQuestion + 1);
+      expect(result.current.get('other')?.phase).toBe('needs-interaction');
+      expect(result.current.get('worker')?.compactDetail).toBe('progress');
+
+      act(() => vi.advanceTimersByTime(store.ACTIVITY_PROGRESS_NOTIFY_INTERVAL_MS * 2));
+      expect(renders).toBe(beforeQuestion + 1);
+
+      const finished = { ...activity('worker', 'completed'), attention: true, completionToken: 'first', lastActivityAtMs: 1 };
+      act(() => pushActivity?.([finished]));
+      act(() => pushActivity?.([{ ...finished, completionToken: 'second', lastActivityAtMs: 2 }]));
+      expect(result.current.get('worker')?.completionToken).toBe('second');
+      expect(renders).toBe(beforeQuestion + 3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps actionable waiting/error activity map stable across running updates and updates on waiting/error transitions', async () => {
     const { renderHook, act } = await import('@testing-library/react');
     const store = await import('../agentIslandActivity');
@@ -247,6 +318,74 @@ describe('isSessionCompletionHeldByAgentIsland', () => {
       ]);
     });
     expect(enabled.result.current.size).toBe(0);
+  });
+
+  it('raises resumed tasks once and keeps rows and projects stable as local and remote progress alternates', async () => {
+    const { act, renderHook } = await import('@testing-library/react');
+    const { useSidebarRunningActivity } = await import('../../features/cc-agent/lib/sidebarPriorityContext');
+    const remote = await import('../../features/device-link/remoteSessionActivityStore');
+    const store = await import('../agentIslandActivity');
+    const { result, rerender, unmount } = renderHook((enabled) => useSidebarRunningActivity(enabled), { initialProps: true });
+    const localRun = (lastActivityAtMs: number, startedAtMs = 3_000) =>
+      pushActivity?.([{ ...activity('same', 'running'), startedAtMs, lastActivityAtMs }]);
+    const remoteRun = (lastActivityAtMs: number) =>
+      remote.applyRemoteSessionActivity('dev', { sessionId: 'same', phase: 'running', lastActivityAtMs });
+    const local = { id: 'same', updatedAt: new Date(1_000).toISOString() } as Session;
+    const peer = { ...local, deviceLinkDeviceId: 'dev' };
+    const idle = { id: 'idle', updatedAt: new Date(2_000).toISOString() } as Session;
+    const sessions = [idle, local, peer];
+    const projects = sessions.map(session => ({
+      projectKey: session.deviceLinkDeviceId ?? session.id, sessions: [session],
+    } as ProjectNode));
+    const checkOrder = () => {
+      const priorityContext = {
+        runningSessionIds: new Set(['same']),
+        remoteRunningRows: new Set(['dev:same']),
+        attentionSessionIds: new Set<string>(),
+        runningActivityAtByRow: result.current,
+      };
+      for (const sortBy of ['recency', 'priority'] as const) {
+        expect(sortSessionsForMainList(sessions, sortBy, priorityContext)).toEqual([peer, local, idle]);
+        const groups = buildMainListEntries({
+          projects, dialogues: [], groupBy: 'project', groupDialogue: false, sortBy, manualProjectOrder: [], priorityContext,
+        });
+        expect(groups.map(entry => entry.kind === 'project' && entry.project.projectKey)).toEqual(['dev', 'same', 'idle']);
+      }
+    };
+    act(() => {
+      localRun(3_000);
+      remoteRun(4_000);
+    });
+    const initial = result.current;
+    checkOrder();
+    for (const time of [5_000, 7_000, 9_000]) {
+      act(() => localRun(time));
+      checkOrder();
+      act(() => remoteRun(time + 1_000));
+      checkOrder();
+    }
+    expect(store.getLocalRunningActivityAtMap().get('same')).toBe(9_000);
+    expect(remote.getRemoteRunningActivityAtByRow().get('dev:same')).toBe(10_000);
+    expect(result.current).toBe(initial);
+    rerender(false);
+    expect(result.current).toBeUndefined();
+    rerender(true);
+    checkOrder();
+    act(() => localRun(9_100, 9_100));
+    expect(result.current?.get(':same')).toBe(9_100);
+    act(() => {
+      pushActivity?.([activity('same', 'needs-interaction')]);
+      remote.removeRemoteSessionActivityForDevice('dev');
+    });
+    expect(result.current).toBeUndefined();
+    act(() => {
+      localRun(12_000);
+      remoteRun(10_000);
+    });
+    expect(result.current?.get(':same')).toBe(12_000);
+    expect(result.current?.get('dev:same')).toBe(10_000);
+    unmount();
+    remote.clearRemoteSessionActivity();
   });
 
   it('propagates contentful thinking progress from main producer through local and remote pipelines into recency sort', async () => {

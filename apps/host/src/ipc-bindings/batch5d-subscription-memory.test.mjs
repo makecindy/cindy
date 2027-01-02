@@ -23,6 +23,7 @@ import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveDataOwnerPushSta
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { setCustomProviders } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import {
@@ -35,6 +36,7 @@ import {
 import { createSubscriptionProvider, writeSubscriptionAccountName } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { readPluginEnginePoolSnapshot, readPluginEnginePoolView, readPluginEngineSessionAccountSnapshot } from '../../../desktop/src/main/plugin-engine-accounts/runtime.ts';
+import { readHostModelGroupTaskAccount } from '../agent/model-groups.ts';
 import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
 import { newPluginEngineAccountId, pluginEngineAccountRoot } from '../../../desktop/src/main/plugin-engine-accounts/paths.ts';
 import { updatePluginEnginePool, writePluginEngineBindings } from '../../../desktop/src/main/plugin-engine-accounts/store.ts';
@@ -123,6 +125,7 @@ async function createHarness(t) {
         return readDefaultSubscriptionPoolView(providerId, { ...options, readTask: async id => subscriptionTasks.get(id) });
       },
       readPluginEnginePool: readPluginEnginePoolSnapshot,
+      assertWritable: () => { if (queue.isHeldForDesktop()) throwIpcError('PRECONDITION_FAILED', 'Fixture Desktop owns the profile'); },
     }),
   });
 
@@ -242,22 +245,22 @@ test('subscription reads use the Host owner store and write nothing', { timeout:
   assert.deepEqual(h.events.filter(event => event.outcome === 'result_mismatch'), []);
 });
 
-test('unsupported subscription actions are typed and zero-write, including while held', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('refused subscription actions are typed and zero-write while held', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
   await seedSubscriptionStore(h.profileDir);
   const before = h.fingerprint();
   h.holdForDesktop();
   assert.equal(h.held(), true);
 
-  for (const request of [
-    { action: 'discover-logins', providerId: 'anthropic' },
-    { action: 'pick-login', providerId: 'anthropic' },
-    { action: 'attach-login', providerId: 'anthropic', receipt: '00000000-0000-0000-0000-000000000000' },
-    { action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true },
-    { action: 'login', providerId: 'anthropic', accountId: 'default', loginKey: 'fixture-login' },
+  for (const [code, request] of [
+    ['UNSUPPORTED_CAPABILITY', { action: 'discover-logins', providerId: 'anthropic' }],
+    ['UNSUPPORTED_CAPABILITY', { action: 'pick-login', providerId: 'anthropic' }],
+    ['UNSUPPORTED_CAPABILITY', { action: 'attach-login', providerId: 'anthropic', receipt: '00000000-0000-0000-0000-000000000000' }],
+    ['PRECONDITION_FAILED', { action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true }],
+    ['PRECONDITION_FAILED', { action: 'login', providerId: 'anthropic', accountId: 'default', loginKey: 'fixture-login' }],
   ]) {
     await assert.rejects(h.invokeSubscription(request), error => {
-      assert.equal(error.code, 'UNSUPPORTED_CAPABILITY');
+      assert.equal(error.code, code);
       return true;
     });
   }
@@ -394,6 +397,9 @@ test('plugin pool and bound session reads never start account or quota probes', 
     ],
   }));
   await writePluginEngineBindings(engineKey, ['task:plugin-task'], 'default');
+  await writePluginEngineBindings(engineKey, ['native:plugin-native'], secondId);
+  assert.equal(readHostModelGroupTaskAccount('plugin-task', providerId), 'default');
+  assert.equal(readHostModelGroupTaskAccount('plugin-task', providerId, 'plugin-native'), secondId);
   const before = h.fingerprint();
   h.holdForDesktop();
   const result = await h.invokeSubscription({ action: 'session', providerId, sessionId: 'plugin-task' });
@@ -501,7 +507,7 @@ test('Host pool reads preserve saved API-key members, mixed order and API-only p
   assert.deepEqual(apiOnly.accounts[0].apiKey.checks, [{ agent: 'codex' }]);
   const session = await h.invokeSubscription({ action: 'session', providerId: 'openai', sessionId: 'fixture-api-task' });
   assert.equal(session.state, 'bound');
-  assert.deepEqual(session.account, { kind: 'apiKey', isDefault: false, number: 2, paused: true, status: 'ready' });
+  assert.deepEqual(session.account, { kind: 'apiKey', isDefault: false, number: 1, paused: true, status: 'ready' });
   const standaloneSession = await h.invokeSubscription({
     action: 'session', providerId: 'openai', routeProviderId: standalone.connectionId, nativeSessionId: 'fixture-api-native',
   });
@@ -531,11 +537,16 @@ test('task pool reads retain native affinity without selecting another member fo
   const h = await createHarness(t);
   const accountId = `cindy-${accountOwnerPrefix()}-${crypto.randomUUID()}`;
   await updatePool('openai', pool => ({ ...pool, accounts: [...pool.accounts, { id: accountId, paused: false, limit: 4, weight: 1 }] }));
+  await saveApiKeyPoolMembers('openai', [], () => {}, [accountId, 'default']);
   await writeAccountBindings(['native:fixture-native'], 'openai', accountId);
   await writeAccountBindings(['native:fixture-claude'], 'anthropic', 'default');
   await writeAccountBindings(['task:fixture-task-override'], 'openai', 'default');
   h.holdForDesktop();
   const before = h.fingerprint();
+  const ordered = await h.invokeSubscription({ action: 'read', providerId: 'openai' });
+  assert.deepEqual(ordered.accounts.map(account => account.id), [accountId, 'default']);
+  const session = await h.invokeSubscription({ action: 'session', providerId: 'openai', nativeSessionId: 'fixture-native' });
+  assert.equal(session.account.number, 1);
   const local = { agentKind: 'codex', sdkSessionId: 'fixture-native', providerId: 'openai' };
   for (const [name, metadata, expected] of [
     ['fixture-task-local', local, accountId],

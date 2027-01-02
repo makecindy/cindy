@@ -257,7 +257,7 @@ for (const mode of ['owner', 'epoch', 'partition', 'document', 'permission', 'ab
 test('remove waits on the physical vault lock, then leaves successor bytes intact on retirement', async t => {
   const { h, a, issue, root, file, state } = await fixture(t);
   assert.equal(await h['safe-storage-store'](a.caller, issue('before')), true);
-  const lock = path.join(root, '.' + path.basename(file) + '.lock');
+  const lock = path.join(root, '.safe-storage.lock');
   await withCrossProcessLock(lock, { label: 'test' }, async status => {
     assert.ok(status.held);
     const ready = barrier();

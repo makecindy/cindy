@@ -5,7 +5,7 @@ import type { PluginGroupDirectoryPorts } from './pluginGroupDirectory.js';
 import { readRemotePluginGroupQuota, type PluginGroupQuotaFacts } from './pluginGroupRoutingFacts.js';
 
 export interface PluginGroupLocalPorts {
-  listEngines(): Promise<PluginEngineView[]>;
+  listEngines(providerId: string, model?: string): Promise<PluginEngineView[]>;
   readQuota(engine: PluginEngineView): Promise<PluginGroupQuotaFacts>;
 }
 
@@ -27,9 +27,9 @@ export function pluginGroupDirectoryPorts(ports: ProviderGroupRuntimePorts, isCu
     };
   }
   return {
-    listLocalEngines: () => local.listEngines(),
+    listLocalEngines: (providerId, model) => local.listEngines(providerId, model),
     async readRemoteEngines(deviceId) {
-      const reply = await ports.remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [], { liveProviderMetadata: true, preSend: assertRemoteCurrent(deviceId) });
+      const reply = await ports.remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }], { liveProviderMetadata: true, preSend: assertRemoteCurrent(deviceId) });
       if (!reply.ok) throw new Error('Plugin engine catalog unavailable');
       return parseOfferedPluginEngines(reply.result);
     },

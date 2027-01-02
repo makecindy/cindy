@@ -13,7 +13,8 @@ const daemonRoot = path.join(tmpRoot, 'daemon-root');
 const currentLink = path.join(daemonRoot, 'current');
 const stateDir = path.join(daemonRoot, 'state');
 const supervisorFile = path.join(stateDir, 'supervisor.mjs');
-const launcherName = 'cindy-remote-launcher.exe';
+const releaseLauncherName = 'cindy-remote-launcher.exe';
+const taskLauncherName = 'cindy-remote-launcher-v2.exe';
 let supervisor;
 let lines;
 let stderr = '';
@@ -27,8 +28,8 @@ async function makeRelease(version, broken = false) {
   const files = ['daemon.mjs'];
   if (process.platform === 'win32') {
     await fs.mkdir(path.join(dir, 'native'));
-    await fs.writeFile(path.join(dir, 'native', launcherName), 'launcher fixture');
-    files.push(`native/${launcherName}`);
+    await fs.writeFile(path.join(dir, 'native', releaseLauncherName), 'launcher fixture');
+    files.push(`native/${releaseLauncherName}`);
   }
   const hash = crypto.createHash('sha256');
   for (const file of files) {
@@ -59,17 +60,14 @@ async function nextDaemon(version) {
   return parsed.endpoint;
 }
 
-function headers(endpoint, token) {
-  return { authorization: 'Bearer ' + token, 'x-cindy-daemon-instance': endpoint.instanceId };
+function cli(...args) {
+  return JSON.parse(execFileSync(process.execPath, [daemonBundle, ...args, '--root', daemonRoot], {
+    encoding: 'utf8', timeout: 20_000, windowsHide: true,
+  }));
 }
 
-async function stage(endpoint, token, release) {
-  const response = await fetch(endpoint.url + '/api/upgrade/stage', {
-    method: 'POST',
-    headers: { ...headers(endpoint, token), 'content-type': 'application/json' },
-    body: JSON.stringify({ version: release.version, sourceDir: release.dir, sha256: release.sha256 }),
-  });
-  assert.equal(response.status, 200, await response.text());
+function stage(release) {
+  cli('stage-upgrade', '--version', release.version, '--source', release.dir, '--sha256', release.sha256);
 }
 
 try {
@@ -84,7 +82,9 @@ try {
   assert.equal(installed.installedVersion, '0.1.0');
   assert.equal(installed.spec.platform, process.platform);
   if (process.platform === 'win32') {
-    assert.equal(await fs.readFile(path.join(stateDir, launcherName), 'utf8'), 'launcher fixture');
+    const taskLauncher = path.join(stateDir, taskLauncherName);
+    assert.equal(await fs.readFile(taskLauncher, 'utf8'), 'launcher fixture');
+    assert.ok(installed.spec.content.includes(`-Execute '${taskLauncher.replaceAll("'", "''")}'`));
   }
   assert.match(installed.spec.content, /supervisor\.mjs/);
   const recordFile = path.join(stateDir, 'upgrade-state.json');
@@ -98,18 +98,17 @@ try {
 
   startSupervisor();
   const first = await nextDaemon('0.1.0');
-  const token = (await fs.readFile(path.join(stateDir, 'daemon-api-token'), 'utf8')).trim();
   assert.equal((await fetch(first.url + '/health')).status, 200);
   assert.equal((await fetch(first.url + '/api/status')).status, 401);
-  assert.equal((await fetch(first.url + '/api/status', { headers: headers(first, token) })).status, 200);
+  assert.equal(cli('status').instanceId, first.instanceId);
 
-  await stage(first, token, await makeRelease('0.2.0'));
+  stage(await makeRelease('0.2.0'));
   const second = await nextDaemon('0.2.0');
   assert.notEqual(second.instanceId, first.instanceId);
-  const status = await (await fetch(second.url + '/api/status', { headers: headers(second, token) })).json();
+  const status = cli('status');
   assert.equal(status.upgrade.previousVersion, '0.1.0');
 
-  await stage(second, token, await makeRelease('0.3.0', true));
+  stage(await makeRelease('0.3.0', true));
   const restored = await nextDaemon('0.2.0');
   assert.notEqual(restored.instanceId, second.instanceId);
   const health = await (await fetch(restored.url + '/health')).json();

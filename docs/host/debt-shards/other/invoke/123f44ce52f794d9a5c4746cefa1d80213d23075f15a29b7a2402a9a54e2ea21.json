@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "wechatBot:get-state",
+  "row": "| `wechatBot:get-state` | invoke | contract | — | 1 | `im/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

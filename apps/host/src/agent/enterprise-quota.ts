@@ -9,6 +9,7 @@ import {
   parseOrganizationQuotaResponse,
   type ClaudeAccountUsageSnapshot,
 } from '../../../desktop/src/main/usage/organizationAccountUsageCore.js';
+import { createOrganizationQuotaPersistence } from '../../../desktop/src/main/usage/usageSnapshotPersistenceCore.js';
 
 export const HOST_USAGE_CLAUDE_ACCOUNT_CHANGED = USAGE_CLAUDE_ACCOUNT_CHANGED;
 export { parseOrganizationQuotaResponse };
@@ -24,6 +25,7 @@ export interface HostEnterpriseQuotaPorts {
 
 export interface HostEnterpriseQuotaReader {
   readSnapshot(): ClaudeAccountUsageSnapshot | null;
+  peekSnapshot(): ClaudeAccountUsageSnapshot | null;
   readQuotaClear(): ClaudeQuotaClear | null;
   triggerRefresh(force?: boolean): Promise<void>;
   invalidate(): void;
@@ -50,6 +52,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
       tapWindowBroadcast(HOST_USAGE_CLAUDE_ACCOUNT_CHANGED, payload);
       ports.onChanged?.(payload);
     },
+    persistence: createOrganizationQuotaPersistence(() => !ports.isProfileHeld()),
     canRefresh: () => !ports.isProfileHeld(),
     throttleForceAfterFailure: true,
     now,
@@ -57,6 +60,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
 
   return {
     readSnapshot: () => reader.readSnapshot(),
+    peekSnapshot: () => reader.peekSnapshot(),
     readQuotaClear: () => reader.readQuotaClear(),
     triggerRefresh: (force) => reader.triggerRefresh(force),
     invalidate: () => reader.invalidate(),

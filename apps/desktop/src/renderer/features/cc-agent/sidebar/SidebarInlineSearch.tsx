@@ -102,9 +102,9 @@ export function SidebarInlineSearch({
               <Tip text={t('ccAgent.search.filter.reset')} side="bottom">
                 <button
                   type="button"
-                  onClick={(event) => {
+                  onClick={() => {
                     search.clearLock();
-                    event.currentTarget.blur();
+                    inputRef.current?.focus({ preventScroll: true });
                   }}
                   aria-label={t('ccAgent.search.filter.reset')}
                   className={cn(
@@ -121,6 +121,7 @@ export function SidebarInlineSearch({
             ref={inputRef}
             onFocus={search.resume}
             onClick={search.resume}
+            onContextMenu={(event) => event.stopPropagation()}
             value={search.query}
             onChange={(event) => search.setQuery(event.target.value)}
             placeholder={t('ccAgent.search.placeholder')}
@@ -131,9 +132,9 @@ export function SidebarInlineSearch({
             <Tip text={t('ccAgent.search.clear')} side="bottom">
               <button
                 type="button"
-                onClick={(event) => {
+                onClick={() => {
                   search.setQuery('');
-                  event.currentTarget.blur();
+                  inputRef.current?.focus({ preventScroll: true });
                 }}
                 aria-label={t('ccAgent.search.clear')}
                 className={cn(

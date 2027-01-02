@@ -84,14 +84,14 @@ export function remoteSshIpcBindings(deps: RemoteSshDeps): Record<string, HostIp
     return value;
   };
   return {
-    'maker:remote-ssh:connect': async ([arg], ctx) => project(await runtime().pool.connect((arg as { id: string }).id, ctx.signal)),
+    'maker:remote-ssh:connect': async ([arg], ctx) => project(await runtime().pool.connect((arg as { id: string }).id, ctx.signal, ctx.uiLocale)),
     'maker:remote-ssh:disconnect': async ([arg], ctx) => {
       ctx.signal?.throwIfAborted();
       return project(await runtime().pool.disconnect((arg as { id: string }).id));
     },
     'maker:remote-ssh:list-codex-models': ([arg], ctx) =>
-      runtime().codex.listProviders((arg as { id: string }).id, ctx.signal),
-    [INSTALL_CHANNEL]: ([arg], ctx) => runtime().installCodex((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply),
-    [PREPARE_CHANNEL]: ([arg], ctx) => runtime().codex.prepareDaemon((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply),
+      runtime().codex.listProviders((arg as { id: string }).id, ctx.signal, ctx.uiLocale),
+    [INSTALL_CHANNEL]: ([arg], ctx) => runtime().installCodex((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply, ctx.uiLocale),
+    [PREPARE_CHANNEL]: ([arg], ctx) => runtime().codex.prepareDaemon((arg as { id: string }).id, ctx.signal, ctx.checkBeforeReply, ctx.uiLocale),
   };
 }

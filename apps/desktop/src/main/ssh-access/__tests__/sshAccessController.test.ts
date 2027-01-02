@@ -30,6 +30,7 @@ interface World {
   targetOld: boolean;
   publicIp: string;
   reachableHosts: string[] | null;
+  otherSshHost?: string;
   controlDisabled: boolean;
   busy: number;
   hold: { promise: Promise<void>; release(): void } | null;
@@ -42,6 +43,8 @@ interface World {
   tunnelPorts: Map<string, number>;
   takenPorts: Set<number>;
   nextTunnelPort: number;
+  probedHosts: string[];
+  invokeOverride: ((deviceId: string, request: SshAccessRequest) => Promise<{ ok: true; result: unknown } | { ok: false; error: { code: string; message: string } }>) | null;
 }
 
 let w: World;
@@ -93,6 +96,10 @@ function makeTarget(): SshAccessTarget {
 }
 
 async function invoke(deviceId: string, request: SshAccessRequest) {
+  if (w.invokeOverride) {
+    w.invokes.push(request);
+    return w.invokeOverride(deviceId, request);
+  }
   w.invokes.push(request);
   if (w.hold) await w.hold.promise;
   if (w.busy > 0) {
@@ -125,7 +132,11 @@ function makeController(): SshAccessController {
     peer: (deviceId) => (deviceId === TARGET && w.peerKnown ? { desktop: true, name: w.peerName } : null),
     controlDisabled: () => w.controlDisabled,
     invoke,
-    probeAddress: async (host) => w.reachableHosts?.includes(host) ?? true,
+    probeAddress: async (host, _port, fingerprint) => {
+      w.probedHosts.push(host);
+      if (fingerprint !== undefined && (host === w.otherSshHost || fingerprint !== HOST_KEY_FP)) return false;
+      return w.reachableHosts?.includes(host) ?? true;
+    },
     hostAliases: async () => new Map([...w.hosts].map(([alias, host]) => [alias, host.managed ? host.spec?.hostKeyAlias ?? null : null])),
     hostIdentityFile: async (alias) => {
       const host = w.hosts.get(alias);
@@ -215,6 +226,7 @@ beforeEach(async () => {
     targetOnline: true, targetOld: false, publicIp: '203.0.113.7', reachableHosts: null,
     controlDisabled: false, busy: 0, hold: null, invokes: [], hosts: new Map(), peerName: 'Studio Cloud', sessionAliases: new Set(), peerKnown: true,
     targetNoTunnel: false, tunnelPorts: new Map(), takenPorts: new Set(), nextTunnelPort: 40_001,
+    probedHosts: [], invokeOverride: null,
   };
   await fs.mkdir(path.join(controllerHome(), '.ssh'), { recursive: true });
   await fs.writeFile(path.join(controllerHome(), '.ssh', 'known_hosts'), OWN_KNOWN_HOSTS);
@@ -356,6 +368,176 @@ describe('SSH access controller: setting up a device host', () => {
   });
 });
 
+describe('SSH access controller: fake-IP skipping and self-healing', () => {
+  const controllerRecordPath = () => path.join(w.root, 'controller-profile', 'owners', 'owner-a', 'ssh-device-access.json');
+  const readControllerRecord = async () => JSON.parse((await readText(controllerRecordPath()))!);
+
+  function fakeStatus(addresses: Array<{ kind: 'public' | 'lan' | 'mdns'; host: string }>, revision: number, transports: Array<'tunnel'> = ['tunnel']) {
+    return {
+      ok: true as const,
+      result: {
+        version: 1,
+        enabled: true,
+        blocked: null,
+        authorized: true,
+        revision,
+        endpoint: { user: 'ubuntu', port: 22, addresses, hostKeys: [HOST_KEY] },
+        ...(transports.length ? { transports } : {}),
+      },
+    };
+  }
+
+  async function flushControllerUntil(done: () => boolean | Promise<boolean>) {
+    for (let round = 0; round < 20; round += 1) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await controller.idle();
+      if (await done()) return;
+    }
+  }
+
+  async function seedFakeIpRecord(status: 'ready' | 'off' = 'ready', hostname = '198.18.0.1') {
+    await startReady();
+    const current = await readControllerRecord();
+    const revision = current.targets[TARGET].revision as number;
+    const spec = { ...hostSpec()!, hostname };
+    w.hosts.set(ALIAS, { managed: true, spec });
+    current.targets[TARGET] = {
+      ...current.targets[TARGET],
+      status,
+      endpoint: { ...current.targets[TARGET].endpoint, hostname, transport: 'direct' },
+    };
+    await fs.writeFile(controllerRecordPath(), JSON.stringify(current, null, 2));
+    return revision;
+  }
+
+  it('skips fake-IP candidates without probing them and picks the real address from an older peer', async () => {
+    w.invokeOverride = async (_deviceId, request) => {
+      if (request.action === 'enroll' || request.action === 'status') {
+        return fakeStatus([
+          { kind: 'lan', host: '198.18.0.1' },
+          { kind: 'lan', host: '::ffff:c612:1' },
+          { kind: 'lan', host: '2001:2::1' },
+          { kind: 'lan', host: '10.0.0.5' },
+        ], 7);
+      }
+      throw new Error(`unexpected ${request.action}`);
+    };
+    w.reachableHosts = ['10.0.0.5'];
+    target = makeTarget();
+    controller = makeController();
+    controller.activate();
+    controller.receiveAnnounce(TARGET, { version: 1, enabled: true, revision: 7, authorized: true });
+    await flushControllerUntil(async () => (await states())[0]?.state === 'ready');
+    expect(w.probedHosts).toEqual(['10.0.0.5']);
+    expect(hostSpec()?.hostname).toBe('10.0.0.5');
+    expect(w.tunnelPorts.size).toBe(0);
+  });
+
+  it('falls back to tunnel when an older peer only sends fake IPs, and blocks when no tunnel is offered', async () => {
+    w.invokeOverride = async () => fakeStatus([
+      { kind: 'lan', host: '198.18.0.1' },
+      { kind: 'lan', host: '::ffff:198.18.0.1' },
+      { kind: 'lan', host: '2001:2::1' },
+    ], 8, ['tunnel']);
+    target = makeTarget();
+    controller = makeController();
+    controller.activate();
+    controller.receiveAnnounce(TARGET, { version: 1, enabled: true, revision: 8, authorized: true });
+    await flushControllerUntil(async () => (await states())[0]?.state === 'ready');
+    expect(w.probedHosts).toEqual([]);
+    expect(hostSpec()?.hostname).toBe('127.0.0.1');
+    expect(w.tunnelPorts.get(TARGET)).toBe(40_001);
+
+    controller.deactivate();
+    w.probedHosts = [];
+    w.tunnelPorts.clear();
+    w.hosts.clear();
+    await fs.rm(controllerRecordPath(), { force: true });
+    w.invokeOverride = async () => fakeStatus([{ kind: 'lan', host: '198.18.0.1' }], 9, []);
+    controller = makeController();
+    controller.activate();
+    controller.receiveAnnounce(TARGET, { version: 1, enabled: true, revision: 9, authorized: true });
+    await flushControllerUntil(async () => (await states())[0]?.state === 'unavailable');
+    expect(w.probedHosts).toEqual([]);
+    expect((await states())[0]).toMatchObject({ state: 'unavailable', reason: 'blocked', blocked: 'UNKNOWN', hostId: null });
+    expect(w.hosts.size).toBe(0);
+  });
+
+  async function reloadWhileOffline() {
+    w.targetOnline = false;
+    controller.deactivate();
+    controller = makeController();
+    controller.activate();
+    await flush();
+    w.targetOnline = true;
+  }
+
+  it('self-heals a persisted 198.18.0.1 endpoint on startup', async () => {
+    await seedFakeIpRecord('ready', '198.18.0.1');
+    const calls = w.invokes.length;
+    w.probedHosts = [];
+    w.reachableHosts = ['10.0.0.5'];
+    controller.deactivate();
+    controller = makeController();
+    controller.activate();
+    await flushUntil(() => hostSpec()?.hostname === '10.0.0.5');
+    expect(w.invokes.length).toBeGreaterThan(calls);
+    expect(w.probedHosts).not.toContain('198.18.0.1');
+    expect((await readControllerRecord()).targets[TARGET].endpoint).toMatchObject({ hostname: '10.0.0.5', transport: 'direct' });
+  });
+
+  it('breaks same-revision announce stickiness for a persisted 198.18.0.1 endpoint', async () => {
+    const revision = await seedFakeIpRecord('ready', '198.18.0.1');
+    await reloadWhileOffline();
+    expect(controller.deviceHostFor(ALIAS)).toEqual({ deviceId: TARGET, available: true });
+    expect((await readControllerRecord()).targets[TARGET].endpoint.hostname).toBe('198.18.0.1');
+    const calls = w.invokes.length;
+    w.probedHosts = [];
+    w.reachableHosts = ['10.0.0.5'];
+    w.invokeOverride = async () => fakeStatus([{ kind: 'lan', host: '198.18.0.1' }, { kind: 'lan', host: '10.0.0.5' }], revision);
+    controller.receiveAnnounce(TARGET, { version: 1, enabled: true, revision, authorized: true });
+    await flushUntil(() => hostSpec()?.hostname === '10.0.0.5');
+    expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);
+    expect(w.probedHosts).toEqual(['10.0.0.5']);
+    expect((await readControllerRecord()).targets[TARGET].endpoint).toMatchObject({ hostname: '10.0.0.5', transport: 'direct' });
+  });
+
+  it('refreshes instead of writing 198.18.0.1 back when a ready peer is renamed, and leaves non-ready targets idle', async () => {
+    const revision = await seedFakeIpRecord('ready', '198.18.0.1');
+    await reloadWhileOffline();
+    expect((await readControllerRecord()).targets[TARGET].endpoint.hostname).toBe('198.18.0.1');
+    const calls = w.invokes.length;
+    w.probedHosts = [];
+    w.reachableHosts = ['10.0.0.5'];
+    w.invokeOverride = async () => fakeStatus([{ kind: 'lan', host: '198.18.0.1' }, { kind: 'lan', host: '10.0.0.5' }], revision);
+    w.peerName = 'Studio Healed';
+    controller.peerRenamed(TARGET);
+    await flushUntil(() => hostSpecFor('cindy-studio-healed')?.hostname === '10.0.0.5');
+    expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);
+    expect(w.probedHosts).toEqual(['10.0.0.5']);
+    expect(w.hosts.has(ALIAS)).toBe(false);
+    expect(hostSpecFor('cindy-studio-healed')).toMatchObject({ displayName: 'Studio Healed', hostname: '10.0.0.5' });
+
+    const offCalls = w.invokes.length;
+    const offRecord = await readControllerRecord();
+    offRecord.targets[TARGET] = {
+      ...offRecord.targets[TARGET],
+      status: 'off',
+      endpoint: { ...offRecord.targets[TARGET].endpoint, hostname: '198.18.0.1', transport: 'direct' },
+    };
+    await fs.writeFile(controllerRecordPath(), JSON.stringify(offRecord, null, 2));
+    controller.deactivate();
+    controller = makeController();
+    controller.activate();
+    await flush();
+    w.peerName = 'Studio Quiet';
+    controller.peerRenamed(TARGET);
+    await flush();
+    expect(w.invokes).toHaveLength(offCalls);
+    expect(w.hosts.has('cindy-studio-quiet')).toBe(false);
+  });
+});
+
 describe('SSH access controller: reaching a device whose addresses do not answer', () => {
   const controllerRecord = async () =>
     JSON.parse((await readText(path.join(w.root, 'controller-profile', 'owners', 'owner-a', 'ssh-device-access.json')))!);
@@ -386,6 +568,74 @@ describe('SSH access controller: reaching a device whose addresses do not answer
     expect((await states())[0]).toMatchObject({ state: 'unavailable', reason: 'blocked', blocked: 'UNKNOWN', hostId: null });
     expect(w.tunnelPorts.size).toBe(0);
     expect(w.hosts.size).toBe(0);
+  });
+
+  it.each(['tunnel', 'direct', 'blocked'] as const)('rechecks a lost LAN route on same-revision reconnect and selects %s', async (route) => {
+    w.reachableHosts = ['10.0.0.5'];
+    w.targetNoTunnel = route === 'blocked';
+    await startReady();
+    expect(hostSpec()?.hostname).toBe('10.0.0.5');
+
+    const calls = w.invokes.length;
+    w.reachableHosts = route === 'direct' ? ['203.0.113.7'] : [];
+    target.peerOnline(w.self);
+    await flush();
+
+    if (route === 'blocked') {
+      expect((await states())[0]).toMatchObject({ state: 'unavailable', reason: 'blocked' });
+      expect(controller.deviceHostFor(ALIAS)?.available).toBe(false);
+    } else {
+      expect(hostSpec()).toMatchObject({
+        hostname: route === 'direct' ? '203.0.113.7' : '127.0.0.1',
+        port: route === 'direct' ? 22 : w.tunnelPorts.get(TARGET),
+        hostKeyAlias: `cindy-device-${TARGET}`,
+      });
+      expect(controller.deviceHostFor(ALIAS)?.available).toBe(true);
+    }
+    expect(w.tunnelPorts.size).toBe(route === 'tunnel' ? 1 : 0);
+    expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);
+  });
+
+  it('keeps the working tunnel when another SSH server answers on the cached LAN address', async () => {
+    w.reachableHosts = [];
+    await startReady();
+    const port = w.tunnelPorts.get(TARGET);
+    const calls = w.invokes.length;
+    w.otherSshHost = '10.0.0.5';
+    w.reachableHosts = [w.otherSshHost];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()).toMatchObject({ hostname: '127.0.0.1', port });
+    expect(w.tunnelPorts.get(TARGET)).toBe(port);
+    expect(w.invokes).toHaveLength(calls);
+  });
+
+  it('skips a mismatched first candidate when selecting a direct route after a tunnel', async () => {
+    w.reachableHosts = [];
+    await startReady();
+    w.otherSshHost = '203.0.113.7';
+    w.reachableHosts = [w.otherSshHost, '10.0.0.5'];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()).toMatchObject({ hostname: '10.0.0.5', port: 22, hostKeyFingerprint: HOST_KEY_FP });
+    expect(w.tunnelPorts.size).toBe(0);
+  });
+
+  it('returns to LAN after same-revision reconnects away from home and back', async () => {
+    w.reachableHosts = ['10.0.0.5'];
+    await startReady();
+    expect(hostSpec()?.hostname).toBe('10.0.0.5');
+
+    w.reachableHosts = [];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()?.hostname).toBe('127.0.0.1');
+
+    w.reachableHosts = ['10.0.0.5'];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()).toMatchObject({ hostname: '10.0.0.5', port: 22 });
+    expect(w.tunnelPorts.size).toBe(0);
   });
 
   it('goes back to a direct address once one answers and stops listening for the tunnel', async () => {

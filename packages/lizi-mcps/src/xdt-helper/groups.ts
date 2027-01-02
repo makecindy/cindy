@@ -8,6 +8,7 @@ export type GroupToolOutcome<T extends Record<string, unknown> = Record<string, 
   | { ok: false; errorCode: string; message: string; data?: Record<string, unknown> };
 
 export interface GroupChatToolCallbacks {
+  setAvatar?(input: { callerSessionId?: string; image: string }): Promise<GroupToolOutcome>;
   listGroups(input: {
     callerSessionId?: string;
     query?: string;
@@ -56,17 +57,22 @@ export interface GroupChatToolCallbacks {
     callerSessionId?: string;
     groupId?: string;
     text: string;
+    attachments?: string[];
+    pluginId?: string;
     quoteMessageId?: string;
     mentionActorIds?: string[];
     mentionAll?: boolean;
     asTeammate?: boolean;
     idempotencyKey?: string;
+    followReplies?: boolean;
   }): Promise<GroupToolOutcome>;
   replyThread(input: {
     callerSessionId?: string;
     groupId?: string;
     targetMessageId: string;
     text: string;
+    attachments?: string[];
+    pluginId?: string;
     mentionActorIds?: string[];
     alsoShareToMain?: boolean;
     asTeammate?: boolean;
@@ -94,6 +100,19 @@ const groupSelector = z
   .max(200)
   .optional()
   .describe('目标群的 group_id（UUID）或精确群名；在群内任务中省略则默认使用当前群。');
+
+const pluginId = z.string().regex(/^c[a-z0-9]{24}$/).optional().describe(
+  '发送插件卡片时填 ghost_market_search 返回的公开或有权访问的企业插件 plugin_id。不能用 ghost_id、本地或个人私有插件。可省略 text 单发卡片，配文对所有群成员可见。',
+);
+
+const groupAttachments = z
+  .array(z.string().trim().min(1).max(4096))
+  .min(1)
+  .max(20)
+  .optional()
+  .describe(
+    '要随消息发送的图片或文件附件列表（最多 20 个，单文件不超过 100 MB）。每项支持当前任务工作目录内的本地文件路径（相对或绝对路径，或 file:// / xdt-file://）、用户在私聊里发的文件本机路径，或当前会话可读的受管媒体地址（cindy-media:// / xdt-image://）。可省略 text 单发图片或文件；仅把本地路径或 cindy-media:// 写在 text 中不会被其他群成员看到。',
+  );
 
 const idempotencyKey = z
   .string()
@@ -138,7 +157,7 @@ export function registerGroupChatTools(
     name: 'get_group',
     category: 'groups',
     description:
-      '读取指定群聊的详情与完整成员列表（含每位人类成员、伙伴和群公共助手的 actor_id、角色与显示名）。' +
+      '读取指定群聊的详情与完整成员列表（含每位人类成员、伙伴和群公共助手的 actor_id、角色、显示名与头像链接 avatar_url）。' +
       '群内会话可省略 group_id；需要精确 @ 某位群成员或按成员筛选消息时可由此获取 actor_id。',
     inputShape: {
       group_id: groupSelector,
@@ -267,27 +286,37 @@ export function registerGroupChatTools(
     name: 'send_group_message',
     category: 'groups',
     description:
-      '在群主时间线发送消息，或引用回复某条消息（传 quote_message_id）。默认以登录用户身份发言。用户明确要求以当前伙伴身份发言时，传 as_teammate=true；从伙伴私聊或向其他群发言时指定 group_id。' +
-      '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。',
+      '在群主时间线发送消息、图片或文件附件，或引用回复某条消息（传 quote_message_id）。默认以登录用户身份发言。用户明确要求以当前伙伴身份发言时，传 as_teammate=true；从伙伴私聊或向其他群发言时指定 group_id。' +
+      '发图或发文件时把当前任务工作目录内文件路径或当前会话的 cindy-media:// / xdt-image:// 媒体地址传入 attachments（可省略 text 单发附件）；用户在私聊里发的文件可直接传它的本机路径。' +
+      '以伙伴身份主动 @ 其他伙伴时，teammate_execution_status=unconfirmed 表示消息已发出，无法确认对方是否开始处理。不要据此宣称对方已接手或重复发送。' +
+      '注意：若你要围绕某条消息新建讨论话题或回复已有话题，请用 reply_group_thread。' +
+      '需要群成员回答后才能继续当前任务时，传 follow_replies=true：发出后宿主跟进这条消息，他人在它的话题里回复或引用它回复时，把回复送回当前任务并唤醒继续。' +
+      '传了之后直接结束本轮等待，不要轮询群消息、不要建定时检查；回执里的 follow_replies.status=following 表示已开始跟进。',
     inputShape: {
       group_id: groupSelector,
-      text: z.string().trim().min(1).max(8000).describe('要发送的消息正文（支持 Markdown）。'),
+      text: z.string().trim().min(1).max(8000).optional().describe('消息正文（支持 Markdown），在发送附件或插件卡片时可省略。'),
+      attachments: groupAttachments,
+      plugin_id: pluginId,
       quote_message_id: z.string().uuid().optional().describe('要引用回复的目标消息 ID（会自动附带原消息引用卡）。'),
       mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表（可从 get_group 获取）。'),
       mention_all: z.boolean().optional().describe('是否 @所有人（须具备群主/管理员权限或群已开启成员 @所有人；as_teammate=true 时不可用）。'),
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份发送（须已加入目标群且本机为其宿主）；默认 false（以登录人类用户身份发送）。'),
       idempotency_key: idempotencyKey,
+      follow_replies: z.boolean().optional().describe('true=发出后跟进回复：他人在这条消息的话题里回复或引用它回复时，宿主把回复送回当前任务并唤醒（最多 3 天、5 次）。仅普通任务可用。'),
     },
     handler: async (args) =>
-      toResult(await callbacks.sendMessage({
+      !args.text && !args.plugin_id && !args.attachments?.length ? errorPayload('INVALID_PARAMS', '请提供消息正文、附件或插件编号。') : toResult(await callbacks.sendMessage({
         callerSessionId: caller(),
         ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
-        text: args.text,
+        text: args.text ?? '',
+        ...(args.attachments?.length ? { attachments: args.attachments } : {}),
+        ...(args.plugin_id ? { pluginId: args.plugin_id } : {}),
         ...(args.quote_message_id !== undefined ? { quoteMessageId: args.quote_message_id } : {}),
         ...(args.mention_actor_ids !== undefined ? { mentionActorIds: args.mention_actor_ids } : {}),
         ...(args.mention_all !== undefined ? { mentionAll: args.mention_all } : {}),
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
         ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
+        ...(args.follow_replies === true ? { followReplies: true } : {}),
       })),
   });
 
@@ -295,24 +324,29 @@ export function registerGroupChatTools(
     name: 'reply_group_thread',
     category: 'groups',
     description:
-      '在群内「生成新话题」或「回复已有话题」。默认以当前登录人类用户本人身份发言；用户明确要求以当前伙伴身份回复时，传 as_teammate=true；从伙伴私聊或向其他群回复时指定 group_id。' +
+      '在群内「生成新话题」或「回复已有话题」，支持同时附带图片或文件附件。默认以当前登录人类用户本人身份发言；用户明确要求以当前伙伴身份回复时，传 as_teammate=true；从伙伴私聊或向其他群回复时指定 group_id。' +
+      '发图或发文件时把当前任务工作目录内文件路径或当前会话的 cindy-media:// / xdt-image:// 媒体地址传入 attachments（可省略 text 单发附件）；用户在私聊里发的文件可直接传它的本机路径。' +
       'target_message_id 传主群普通消息 ID 时，自动围绕该消息开启新话题；传已有话题的根消息 ID 或话题内任意子回复 ID 时，自动归一到该话题根消息并追加回复；' +
       'also_share_to_main=true 时会将本次话题回复同步转发到主群时间线。',
     inputShape: {
       group_id: groupSelector,
       target_message_id: z.string().uuid().describe('要开启话题的主群消息 ID，或要回复的已有话题根消息 / 楼层消息 ID。'),
-      text: z.string().trim().min(1).max(8000).describe('话题回复正文（支持 Markdown）。'),
+      text: z.string().trim().min(1).max(8000).optional().describe('话题回复正文（支持 Markdown），在发送附件或插件卡片时可省略。'),
+      attachments: groupAttachments,
+      plugin_id: pluginId,
       mention_actor_ids: z.array(z.string().uuid()).max(100).optional().describe('要显式 @ 的群成员 actor_id 列表。'),
       also_share_to_main: z.boolean().optional().describe('是否同时将该话题回复转发到主群时间线，默认 false。'),
       as_teammate: z.boolean().optional().describe('仅伙伴会话可用：true=以当前伙伴自己的群成员身份回复（须已加入目标群且本机为其宿主）；默认 false。'),
       idempotency_key: idempotencyKey,
     },
     handler: async (args) =>
-      toResult(await callbacks.replyThread({
+      !args.text && !args.plugin_id && !args.attachments?.length ? errorPayload('INVALID_PARAMS', '请提供话题回复正文、附件或插件编号。') : toResult(await callbacks.replyThread({
         callerSessionId: caller(),
         ...(args.group_id !== undefined ? { groupId: args.group_id } : {}),
         targetMessageId: args.target_message_id,
-        text: args.text,
+        text: args.text ?? '',
+        ...(args.attachments?.length ? { attachments: args.attachments } : {}),
+        ...(args.plugin_id ? { pluginId: args.plugin_id } : {}),
         ...(args.mention_actor_ids !== undefined ? { mentionActorIds: args.mention_actor_ids } : {}),
         ...(args.also_share_to_main !== undefined ? { alsoShareToMain: args.also_share_to_main } : {}),
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
@@ -342,5 +376,16 @@ export function registerGroupChatTools(
         present: args.present,
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
       })),
+  });
+
+  const setAvatar = callbacks.setAvatar;
+  if (setAvatar) registry.register({
+    name: 'set_group_avatar',
+    category: 'groups',
+    description: '仅在当前云端群聊中，群主或管理员可通过群助手或自己的伙伴更换群头像。宿主居中裁剪并展示预览，每次须本人确认。取消后不要重试。',
+    inputShape: {
+      image: z.string().trim().min(1).max(256).describe('本次会话生成或用户选定图片的 cindy-media://blobs/ 地址，原样传入。'),
+    },
+    handler: async ({ image }) => toResult(await setAvatar({ callerSessionId: caller(), image })),
   });
 }

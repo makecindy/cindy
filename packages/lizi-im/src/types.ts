@@ -54,7 +54,7 @@ export interface IMHost {
 
 export interface IMHostFileStaging {
   stage(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom' | 'dingtalk';
     buffer: Uint8Array;
     fileName: string;
   }): Promise<{ absPath: string; discard: () => Promise<void> }>;
@@ -136,6 +136,7 @@ export interface IMMessageEvent {
   text: string;
   invoked?: boolean;
   speaker?: { id: string; name: string; username?: string; isOwner: boolean };
+  verifiedOwnerRespondentId?: string;
   ambient?: boolean;
   protectedContent?: boolean;
   attachments: IMAttachment[];
@@ -152,6 +153,7 @@ export interface IMMessageEvent {
     unavailableAttachments?: string[];
   };
   imessageReplyGuid?: string;
+  feishuTopicParentId?: string;
   feishuReplyAttachments?: AttachmentRef[];
   replyThread?: { rootMessageId: string; threadId: string; parentMessageId?: string };
   raw?: unknown;
@@ -159,6 +161,7 @@ export interface IMMessageEvent {
 }
 
 export interface IMCardActionEvent {
+  actorIsOwner?: boolean;
   actorId?: string;
   channelName: string;
   senderId: string;
@@ -177,12 +180,12 @@ export type IMErrorCode =
   | 'secret-unavailable';
 
 export type IMStatus =
-  | { kind: 'idle' }
+  | { kind: 'idle'; resumeKey?: string }
   | { kind: 'connecting' }
-  | { kind: 'connected'; appId: string }
-  | { kind: 'conflict'; appId: string }
+  | { kind: 'connected'; appId: string; resumeKey?: string }
+  | { kind: 'conflict'; appId: string; resumeKey?: string }
   | { kind: 'offline'; appId: string }
-  | { kind: 'error'; reason: string; code?: IMErrorCode };
+  | { kind: 'error'; reason: string; code?: IMErrorCode; resumeKey?: string };
 
 export interface InteractiveCardButton {
   id: string;
@@ -196,6 +199,12 @@ export interface InteractiveCardSpec {
   body: string;
   buttons: InteractiveCardButton[];
   buttonLayout?: 'row' | 'list';
+  verbatim?: InteractiveCardVerbatim;
+}
+
+export interface InteractiveCardVerbatim {
+  text: string;
+  full: string;
 }
 
 export type StreamingPlanItemStatus = 'pending' | 'in_progress' | 'completed';
@@ -246,6 +255,7 @@ export interface SendFileResult {
     | 'TOO_LARGE'
     | 'UPLOAD_FAIL'
     | 'SEND_FAIL'
+    | 'FILE_ACCESS_DENIED'
     | 'SEND_REJECTED'
     | `SEND_REJECTED:${number}`;
   messageId?: string;

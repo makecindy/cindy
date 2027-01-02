@@ -8,6 +8,7 @@ export type OrcaCreationRosterWorker = Pick<WorkerInfo, 'workerId' | 'sessionId'
 
 export interface OrcaActiveTeamRoster<Worker extends OrcaCreationRosterWorker = OrcaCreationRosterWorker> {
   teamId: string | null;
+  failedLocalTeam?: { id: string; createdAt: number; completedAt: number; workerCleanupConfirmed: boolean };
   workers: readonly Worker[];
 }
 
@@ -37,7 +38,7 @@ export function rosterTeamId(leadSessionId: string, workers: readonly WorkerInfo
 async function readEmptyRosterTeam(
   leadSessionId: string,
   { deviceId, isCurrent }: NonNullable<ReturnType<typeof readRoute>>,
-): Promise<{ teamId: string | null } | null> {
+): Promise<Omit<OrcaActiveTeamRoster, 'workers'> | null> {
   const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : window.electronAPI.localDb.orcaWorkflows;
   const team = await workflows.getByLeadSession(leadSessionId);
   if (!isCurrent() || (team && team.leadSessionId !== leadSessionId)) return null;
@@ -45,8 +46,22 @@ async function readEmptyRosterTeam(
   if (team) {
     const lead = await getSessionFor(leadSessionId);
     if (!isCurrent() || lead.id !== leadSessionId || lead.status !== 'active' || lead.orcaRole === 'lead') return null;
+    if (!deviceId && !window.electronAPI.hostClientMode && lead.orcaRole == null
+        && team.status === 'failed' && team.id && team.completedAt) {
+      return {
+        teamId: null,
+        failedLocalTeam: {
+          id: team.id, createdAt: Date.parse(team.createdAt), completedAt: Date.parse(team.completedAt),
+          workerCleanupConfirmed: team.localWorkerCleanupConfirmed === true,
+        },
+      };
+    }
   }
   return { teamId: null };
+}
+
+function isEndedTeamStatus(status: string | undefined): boolean {
+  return status === 'completed' || status === 'cancelled' || status === 'failed';
 }
 
 export async function isOrcaCreationTeamEnded(
@@ -61,7 +76,24 @@ export async function isOrcaCreationTeamEnded(
     const workflows = route.deviceId ? orcaWorkflowsForDevice(route.deviceId) : window.electronAPI.localDb.orcaWorkflows;
     const team = await workflows.getByWorkerSession(workerSessionId);
     return route.isCurrent() && team?.leadSessionId === leadSessionId && team.id === teamId
-      && (team.status === 'completed' || team.status === 'cancelled' || team.status === 'failed');
+      && isEndedTeamStatus(team.status);
+  } catch {
+    return false;
+  }
+}
+
+export async function isOrcaCreationTeamEndedByLead(
+  leadSessionId: string,
+  teamId: string,
+  expectedDeviceId: string | null,
+): Promise<boolean> {
+  const route = readRoute(leadSessionId, expectedDeviceId);
+  if (!route) return false;
+  try {
+    const workflows = route.deviceId ? orcaWorkflowsForDevice(route.deviceId) : window.electronAPI.localDb.orcaWorkflows;
+    const team = await workflows.getByLeadSession(leadSessionId);
+    return route.isCurrent() && team?.leadSessionId === leadSessionId && team.id === teamId
+      && isEndedTeamStatus(team.status);
   } catch {
     return false;
   }

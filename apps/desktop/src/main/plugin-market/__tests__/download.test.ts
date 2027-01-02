@@ -7,10 +7,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
 
 const fetchMock = vi.hoisted(() => vi.fn());
+const warn = vi.hoisted(() => vi.fn());
 const host = vi.hoisted(() => ({ packaged: false, endpoint: 'http://127.0.0.1:43340' }));
 vi.mock('electron', () => ({ app: { get isPackaged() { return host.packaged; } } }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => host.endpoint }));
 vi.mock('../../downloader/http', () => ({ requestResponse: fetchMock }));
+vi.mock('../../logger.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => ({ ...actual.createLogger(scope), warn: (...args: unknown[]) => warn(scope, ...args) }),
+  };
+});
 vi.mock('../../downloader/retry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../downloader/retry')>();
   const withRetry: typeof actual.withRetry = (operation, options) =>
@@ -63,6 +71,7 @@ afterEach(async () => {
     retryDelays.length = 0;
     vi.restoreAllMocks();
     fetchMock.mockReset();
+    warn.mockClear();
     vi.useRealTimers();
     for (const file of files.splice(0)) fs.rmSync(file, { force: true, recursive: true });
   }
@@ -191,6 +200,7 @@ describe('downloadVerifiedPlugin', () => {
       ),
     ).rejects.toMatchObject({ code: 'GHOST_DOWNLOAD_FAILED' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(warn.mock.calls).toEqual([['plugin-market-download', 'plugin market package download failed', { code: 'HTTP_5XX', httpStatus: 503 }]]);
   });
 
   it('recovers when a retry succeeds', async () => {
@@ -201,6 +211,7 @@ describe('downloadVerifiedPlugin', () => {
     const file = target();
     await downloadVerifiedPlugin('https://downloads.example.test/a', expected(bytes), file);
     expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it.each([0, -1, NaN, 1.5])('rejects invalid release size %s', async (sizeBytes) => {
@@ -244,13 +255,16 @@ describe('downloadVerifiedPlugin', () => {
   it('sanitizes native network errors including signed URLs', async () => {
     fetchMock.mockRejectedValue(new Error('net::ERR_FAILED https://private.test/?secret=signed'));
     const file = target();
-    await expect(
-      downloadVerifiedPlugin('https://downloads.example.test/a', expected(Buffer.from('a')), file),
-    ).rejects.toMatchObject({
+    const error = await downloadVerifiedPlugin('https://downloads.example.test/a', expected(Buffer.from('a')), file)
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
       code: 'GHOST_DOWNLOAD_FAILED',
-      message: expect.not.stringContaining('signed'),
+      message: '[GHOST_DOWNLOAD_FAILED] Plugin download failed',
     });
+    expect(error).not.toHaveProperty('cause');
     expect(fs.existsSync(file)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(warn.mock.calls).toEqual([['plugin-market-download', 'plugin market package download failed', { code: 'NETWORK' }]]);
   });
 
   it('times out while waiting for headers', async () => {

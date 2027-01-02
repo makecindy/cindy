@@ -1,4 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { DeviceLinkError } from '@cindy/device-link';
+import { attachmentFailureKey } from '@/session/attachmentFailure';
 import { i18n } from '@/i18n';
 import {
   filePreviewFailureKind,
@@ -10,11 +12,11 @@ beforeAll(async () => {
 });
 
 describe('filePreviewFailure', () => {
-  it('replaces the raw source-missing code with the shared friendly copy', () => {
+  it('describes a missing file without assuming it is an image', () => {
     const error = new Error('[MEDIA_FETCH_FAILED] [MEDIA_SOURCE_MISSING] Media source is missing on this Host');
     expect(filePreviewFailureKind(error)).toBe('sourceMissing');
     const text = filePreviewFailureText(error);
-    expect(text).toBe(i18n.t('message.lightbox.sourceMissing'));
+    expect(text).toBe(i18n.t('files.presentation.preview.failure.notFound'));
     expect(text).not.toContain('MEDIA_SOURCE_MISSING');
     expect(text).not.toContain('MEDIA_FETCH_FAILED');
   });
@@ -30,6 +32,19 @@ describe('filePreviewFailure', () => {
       .toBe(i18n.t('message.lightbox.deviceOffline'));
   });
 
+  it('points to Agent-Net settings when the remote media peer is unavailable', () => {
+    const failures = [
+      new DeviceLinkError('MEDIA_FETCH_FAILED', 'AGENT_NET_MEDIA_PEER_UNAVAILABLE'),
+      new Error('[MEDIA_FETCH_FAILED] AGENT_NET_MEDIA_PEER_UNAVAILABLE'),
+      { code: 'AGENT_NET_MEDIA_PEER_UNAVAILABLE', message: 'unavailable' },
+    ];
+    for (const error of failures) {
+      expect(attachmentFailureKey(error)).toBe('message.lightbox.agentNetUnavailable');
+      expect(filePreviewFailureKind(error)).toBe('remoteError');
+      expect(filePreviewFailureText(error)).toBe(i18n.t('message.lightbox.agentNetUnavailable'));
+    }
+  });
+
   it('localizes other remote failures without leaking the internal code', () => {
     const text = filePreviewFailureText(new Error('[ACCESS_REVOKED] revoked'));
     expect(text).toBe(i18n.t('deviceLink.remoteError.accessRevoked'));
@@ -40,4 +55,15 @@ describe('filePreviewFailure', () => {
     expect(filePreviewFailureKind('下载失败')).toBe('plain');
     expect(filePreviewFailureText('下载失败')).toBe('下载失败');
   });
+});
+
+it.each([
+  ['MEDIA_SOURCE_MISSING', 'files.presentation.preview.failure.notFound'],
+  ['ENOENT', 'files.presentation.preview.failure.notFound'],
+  ['DEVICE_OFFLINE', 'message.lightbox.deviceOffline'],
+  ['PERMISSION_DENIED', 'files.presentation.preview.failure.forbidden'],
+  ['OTHER', 'deviceLink.remoteError.mediaFetchFailed'],
+])('shows a localized attachment failure without raw diagnostics for %s', (code, key) => {
+  expect(attachmentFailureKey(Object.assign(new Error('internal path'), { code }))).toBe(key);
+  expect(i18n.exists(key)).toBe(true);
 });

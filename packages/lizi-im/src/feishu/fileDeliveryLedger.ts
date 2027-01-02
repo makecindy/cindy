@@ -46,6 +46,7 @@ export interface FileDeliveryEntry {
 }
 export class FileDeliveryLedger {
   private tail: Promise<unknown> = Promise.resolve();
+  private readonly safeRollbacks = new Map<string, { reason: string; assertStorageCurrent: () => void }>();
   constructor(private readonly storage: {
     read(): string | null;
     write(value: string): void;
@@ -85,6 +86,21 @@ export class FileDeliveryLedger {
     });
     return changed;
   }
+  private safeRetryReason(entry: FileDeliveryEntry): string | undefined {
+    const rollback = this.safeRollbacks.get(entry.key);
+    if (!rollback) return;
+    if (entry.state !== 'sending' || entry.messageId) {
+      this.safeRollbacks.delete(entry.key);
+      return;
+    }
+    try {
+      rollback.assertStorageCurrent();
+    } catch {
+      this.safeRollbacks.delete(entry.key);
+      return;
+    }
+    return rollback.reason;
+  }
   pending(): Promise<FileDeliveryEntry[]> {
     return this.recoveryEntries().then(entries => entries.filter(e => e.state === 'pending' && e.payload));
   }
@@ -92,11 +108,18 @@ export class FileDeliveryLedger {
     const run = this.tail.then(() => {
       const ledger = this.read();
       let changed = this.compact(ledger);
+      const entries: FileDeliveryEntry[] = [];
       for (const entry of ledger.entries) {
+        const reason = this.safeRetryReason(entry);
+        if (reason !== undefined) {
+          entries.push({ ...entry, state: 'pending', reason });
+          continue;
+        }
         if (entry.state === 'sending') { entry.state = 'uncertain'; entry.reason = 'DELIVERY_UNKNOWN'; changed = true; }
+        if (entry.state !== 'sent') entries.push(entry);
       }
       if (changed) this.storage.write(JSON.stringify(ledger));
-      return ledger.entries.filter(e => e.state !== 'sent');
+      return entries;
     });
     this.tail = run.catch(() => undefined);
     return run;
@@ -131,9 +154,10 @@ export class FileDeliveryLedger {
       const archived = this.storage.readReceipt?.(key);
       if (archived) return { ok: true, messageId: archived };
       let entry = ledger.entries.find(e => e.key === key);
+      const canRetry = entry !== undefined && this.safeRetryReason(entry) !== undefined;
       if (entry?.state === 'sent') return entry.messageId
         ? { ok: true, messageId: entry.messageId } : { ok: false, reason: 'DELIVERY_UNKNOWN' };
-      if (entry?.state === 'sending' || entry?.state === 'uncertain') {
+      if (!canRetry && (entry?.state === 'sending' || entry?.state === 'uncertain')) {
         entry.state = 'uncertain'; save();
         return { ok: false, reason: 'DELIVERY_UNKNOWN' };
       }
@@ -151,6 +175,7 @@ export class FileDeliveryLedger {
         save();
       }
       entry.state = 'sending'; save();
+      this.safeRollbacks.delete(key);
       let receipt: FileDeliveryReceipt;
       try { receipt = await send(); }
       catch { receipt = { ok: false, reason: 'DELIVERY_UNKNOWN' }; }
@@ -164,7 +189,14 @@ export class FileDeliveryLedger {
         receipt = { ok: false, reason: entry.reason };
       }
       assertStorageCurrent();
-      this.storage.write(JSON.stringify(ledger));
+      try {
+        this.storage.write(JSON.stringify(ledger));
+      } catch (error) {
+        if (entry.state === 'pending' && entry.reason !== undefined) {
+          this.safeRollbacks.set(key, { reason: entry.reason, assertStorageCurrent });
+        }
+        throw error;
+      }
       return receipt;
     });
     this.tail = run.catch(() => undefined);

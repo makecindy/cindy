@@ -3,6 +3,7 @@ export { decodeBotAvatarImage, validateBotAvatarBuffer } from './botAvatarBytes.
 import path from 'node:path';
 import { app } from 'electron';
 import { writeBlob } from '../../cindy-media/blobStore.desktop.js';
+import { withBlobIngestShared } from '../../cindy-media/blobIngestGate.js';
 import { recordBlob, type LedgerDb } from '../../cindy-media/ledger.js';
 import { toSdrAvatarImage } from '../../hdrAvatarToSdr.js';
 
@@ -17,11 +18,14 @@ export async function storeTeammateAvatarImage(
   validateBotAvatarBuffer(image.buffer);
   const sdr = await toSdrAvatarImage(image);
   assertCurrent();
-  const written = await writeBlob({ buffer: sdr.buffer, mimeType: validateBotAvatarBuffer(sdr.buffer) });
-  assertCurrent();
-  await recordBlob({ hash: written.hash, ext: written.ext, mimeType: written.mimeType, bytes: written.bytes, isCache: false }, db);
-  assertCurrent();
-  return written;
+  return withBlobIngestShared(async () => {
+    assertCurrent();
+    const written = await writeBlob({ buffer: sdr.buffer, mimeType: validateBotAvatarBuffer(sdr.buffer) });
+    assertCurrent();
+    await recordBlob({ hash: written.hash, ext: written.ext, mimeType: written.mimeType, bytes: written.bytes, isCache: false }, db);
+    assertCurrent();
+    return written;
+  });
 }
 
 export async function readDefaultTeammatePortrait(index: number): Promise<{ buffer: Buffer; mimeType: string }> {

@@ -1,3 +1,5 @@
+import type { ModelGroupSessionStart } from '../../model-groups/sessionStart';
+import { remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -643,6 +645,84 @@ function providerRoutingContext(
   };
 }
 
+const capacityRequest = {
+  leadSessionId: 'lead-1', role: 'developer', label: 'developer-1', modelGroup: 'coding', initialTask: 'Build',
+};
+
+function capacityFixture() {
+  const first = { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: 'desk-a' };
+  const second = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'xd', agentDeviceId: 'desk-b' };
+  const token = 'receipt';
+  const retryNext = vi.fn<ModelGroupSessionStart['retryNext']>()
+    .mockResolvedValueOnce({ token, route: second }).mockResolvedValue(null);
+  const discardRejectedStart = vi.fn();
+  const { deps } = createDeps({
+    modelGroupStart: { prepare: async () => ({ token, route: first }), retryNext, discardRejectedStart },
+  });
+  return { deps, retryNext, discardRejectedStart, service: createOrcaWorkerCreationService(deps) };
+}
+
+async function rejectedOpen(limit: string): Promise<never> {
+  const invoke = remoteAgentInvoker('desk', async () => ({
+    ok: false, error: { code: 'IPC_ERROR', message: `[REMOTE_AGENT_BUSY] [${limit}] remote task limit` },
+  }));
+  await invoke([{ op: 'open' }]);
+  throw new Error('Expected a rejected open');
+}
+
+it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('revalidates the next Worker source after %s within the same reservation', async limit => {
+  const { deps, service, discardRejectedStart } = capacityFixture();
+  vi.mocked(deps.bootstrapSession).mockImplementationOnce(() => rejectedOpen(limit));
+  const result = await service.createWorker(capacityRequest);
+  expect(result).toMatchObject({ ok: true, resolved: { agent: 'codex', model: 'gpt-5.5', agentDeviceId: 'desk-b' } });
+  expect(deps.bootstrapSession).toHaveBeenCalledTimes(2);
+  expect(deps.bootstrapSession).toHaveBeenNthCalledWith(1, expect.objectContaining({ agentDeviceId: 'desk-a', id: WORKER_SESSION_ID }));
+  expect(deps.bootstrapSession).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    agentDeviceId: 'desk-b', agentKind: 'codex', id: WORKER_SESSION_ID, modelGroupStart: 'receipt',
+  }));
+  expect(deps.reserveWorkerCreation).toHaveBeenCalledOnce();
+  expect(deps.releaseWorkerCreationReservation).toHaveBeenCalledOnce();
+  expect(deps.addOrUpdateWorker).toHaveBeenCalledOnce();
+  expect(discardRejectedStart).not.toHaveBeenCalled();
+});
+
+it('releases the single reservation without a Worker when all eligible sources are full', async () => {
+  const { deps, service, discardRejectedStart } = capacityFixture();
+  vi.mocked(deps.bootstrapSession).mockImplementation(() => rejectedOpen('TOTAL_LIMIT'));
+  expect(await service.createWorker(capacityRequest)).toMatchObject({
+    ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: expect.stringContaining('capacity'),
+  });
+  expect(deps.bootstrapSession).toHaveBeenCalledTimes(2);
+  expect(deps.addOrUpdateWorker).not.toHaveBeenCalled();
+  expect(deps.reserveWorkerCreation).toHaveBeenCalledOnce();
+  expect(deps.releaseWorkerCreationReservation).toHaveBeenCalledOnce();
+  expect(discardRejectedStart).toHaveBeenCalledExactlyOnceWith('receipt', WORKER_SESSION_ID);
+});
+
+it('stops before opening the fallback when Worker creation is cancelled before route selection', async () => {
+  const { deps, service, retryNext } = capacityFixture();
+  let cancelled = false;
+  vi.mocked(deps.bootstrapSession).mockImplementationOnce(async () => {
+    cancelled = true;
+    return rejectedOpen('DEVICE_LIMIT');
+  });
+  const result = await service.createWorker(capacityRequest, async () => {
+    if (cancelled) throw new Error('creation cancelled');
+  });
+  expect(result).toMatchObject({ ok: false, message: 'creation cancelled' });
+  expect(retryNext).not.toHaveBeenCalled();
+  expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  expect(deps.releaseWorkerCreationReservation).toHaveBeenCalledOnce();
+});
+
+it.each(['[REMOTE_AGENT_BUSY] [DEVICE_LIMIT]', 'timeout', 'cancelled'])('does not retry an unconfirmed startup error %s', async message => {
+  const { deps, service, retryNext } = capacityFixture();
+  vi.mocked(deps.bootstrapSession).mockRejectedValueOnce(new Error(message));
+  expect(await service.createWorker(capacityRequest)).toMatchObject({ ok: false, errorCode: 'INTERNAL', message });
+  expect(retryNext).not.toHaveBeenCalled();
+  expect(deps.releaseWorkerCreationReservation).toHaveBeenCalledOnce();
+});
+
 it('boots a Worker with the selected group route and leaves the first dispatch receipt on that Worker', async () => {
   const { deps } = createDeps({
     modelGroupStart: {
@@ -660,6 +740,35 @@ it('boots a Worker with the selected group route and leaves the first dispatch r
   expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
     id: WORKER_SESSION_ID, agentKind: 'claude-code', model: 'claude-sonnet-4-6', modelGroupStart: 'group-receipt',
   }));
+});
+
+it.each([
+  { modelGroup: 'src:luna', routeTaskEffort: 'low', context: { effort: 'low', taskEffort: true }, resultEffort: 'low' },
+  { modelGroup: 'custom-luna', routeTaskEffort: 'xhigh', context: { effort: 'xhigh', taskEffort: true }, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: 'future-tier', context: undefined, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: undefined, context: undefined, resultEffort: 'high' },
+  { modelGroup: 'src:luna', routeTaskEffort: null, context: undefined, resultEffort: 'low' },
+  { modelGroup: 'src:luna', routeTaskEffort: null, context: undefined, resultEffort: 'low', withoutFallback: true },
+])('resolves a Worker route once with the expected effort for $routeTaskEffort on $modelGroup', async ({
+  modelGroup, routeTaskEffort, context, resultEffort, withoutFallback,
+}) => {
+  const prepare = vi.fn(async () => ({
+    token: 'group-receipt',
+    route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null, effort: resultEffort },
+  }));
+  const { deps } = createDeps({ modelGroupStart: { prepare } });
+  const result = await createOrcaWorkerCreationService(deps).createWorker({
+    leadSessionId: 'lead-1', role: 'developer', label: 'developer-1',
+    ...(withoutFallback ? {} : { agent: 'claude-code' as const, model: 'claude-sonnet-4-6', providerId: 'xd' }),
+    effort: 'medium', modelGroup, routeTaskEffort,
+  });
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(modelGroup, {
+    keptModelName: withoutFallback ? 'gpt-5.5' : 'claude-sonnet-4-6',
+    ...(context ? { context } : {}),
+    onResolveError: expect.any(Function),
+  });
+  expect(result).toMatchObject({ ok: true, resolved: { effort: resultEffort } });
+  expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ effort: resultEffort, modelGroupStart: 'group-receipt' }));
 });
 
 it('creates an MCP Worker from modelGroup without concrete agent, keeps explicit effort, and fails closed when unavailable', async () => {
@@ -964,7 +1073,7 @@ describe('Worker creation rollback after bootstrap', () => {
 
 describe('plugin engine Worker', () => {
   const PROVIDER = 'acp-plugin:dsh-acp:dsh';
-  const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', permissionMode: 'bypassPermissions' }));
+  const admitted = () => vi.fn(() => ({ model: 'dsh-pro', effort: '', fastMode: false, permissionMode: 'bypassPermissions' }));
 
   it('uses the selected companion route rather than temporary Worker preferences', async () => {
     const admit = admitted();
@@ -983,6 +1092,60 @@ describe('plugin engine Worker', () => {
     })).resolves.toMatchObject({ ok: true, resolved: { agent: 'acp', model: 'dsh-pro', providerId: PROVIDER } });
     expect(deps.getProviderRoutingContext).not.toHaveBeenCalled();
     expect(linkBotToCollabSession).toHaveBeenCalledWith('buddy', WORKER_SESSION_ID);
+  });
+
+  it.each([
+    { available: true, expectedModel: 'dsh-pro', expectedEffort: 'low' },
+    { available: false, expectedModel: 'saved-model', expectedEffort: 'medium' },
+  ])('keeps the plugin companion on ACP without stale effort when route availability is $available', async ({
+    available, expectedModel, expectedEffort,
+  }) => {
+    const prepare = vi.fn(async () => ({
+      token: 'team-route-receipt',
+      route: available
+        ? { agentKind: 'acp' as const, model: 'dsh-pro', providerId: PROVIDER, agentDeviceId: null, effort: 'low' }
+        : undefined,
+    }));
+    const admit = vi.fn(({ model, effort }: { model: string; effort?: unknown }) => ({
+      model, effort: typeof effort === 'string' ? effort : 'medium', fastMode: false, permissionMode: 'auto',
+    }));
+    const { deps, service } = createDeps({
+      modelGroupStart: { prepare },
+      admitPluginEngineWorker: admit,
+      linkBotToCollabSession: vi.fn(async () => true),
+      resolveBotWorkerSpec: vi.fn(async (botId: string) => ({
+        ok: true as const, botId, displayName: 'Buddy', agent: 'acp' as const, model: 'saved-model',
+        providerId: PROVIDER, effort: 'high' as const, modelGroup: 'team-route',
+      })),
+    });
+    const result = await service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'developer', botId: 'buddy',
+      agent: 'acp', model: 'saved-model', providerId: PROVIDER, modelGroup: 'team-route', routeTaskEffort: null,
+    });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('team-route', expect.not.objectContaining({ context: expect.anything() }));
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: PROVIDER, model: expectedModel, effort: available ? 'low' : undefined,
+    }));
+    expect(result).toMatchObject({ ok: true, resolved: { agent: 'acp', model: expectedModel, effort: expectedEffort } });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'acp', model: expectedModel, effort: expectedEffort, modelGroupStart: 'team-route-receipt',
+    }));
+  });
+
+  it('treats Fast as a preference when a model group chooses the plugin engine', async () => {
+    const admit = vi.fn(({ model }: { model: string; fastMode?: unknown; carriedFastMode?: unknown }) => ({
+      model, effort: 'medium', fastMode: false, permissionMode: 'auto',
+    }));
+    const { service } = createDeps({
+      modelGroupStart: { prepare: vi.fn(async () => ({
+        token: 'receipt', route: { agentKind: 'acp' as const, model: 'plain', providerId: PROVIDER, agentDeviceId: null },
+      })) },
+      admitPluginEngineWorker: admit,
+    });
+    expect(await service.createWorker({ leadSessionId: 'lead-1', role: 'developer', label: 'developer', modelGroup: 'r', fast: true }))
+      .toMatchObject({ ok: true, resolved: { agent: 'acp', model: 'plain' } });
+    expect(admit).toHaveBeenCalledWith(expect.objectContaining({ carriedFastMode: true }));
+    expect(admit.mock.calls[0]![0].fastMode).toBeUndefined();
   });
 
   it('rejects companion creation when the host cannot bind companion identity', async () => {
@@ -1052,7 +1215,7 @@ describe('plugin engine Worker', () => {
   });
 
   it('supports remote/shared agentDeviceId and remote executionDeviceId on plugin engine Workers', async () => {
-    const admit = vi.fn(async () => ({ model: 'dsh-pro', effort: 'high', permissionMode: 'bypassPermissions' }));
+    const admit = vi.fn(async () => ({ model: 'dsh-pro', effort: 'high', fastMode: false, permissionMode: 'bypassPermissions' }));
     const { deps, service } = createDeps({ admitPluginEngineWorker: admit });
     const remoteAgent = await service.createWorker({
       leadSessionId: 'lead-1', role: 'developer', label: 'developer', agent: 'acp',
@@ -2552,6 +2715,28 @@ describe('OrcaWorkerCreationService', () => {
     }));
   });
 
+  it.each(['requested', 'remembered', 'inherited'] as const)(
+    'keeps %s Fast off while the Grok account has not reported it', async source => {
+      const { service, deps } = createDeps({
+        getAvailableModels: vi.fn(() => [{ id: 'xai/grok-4.7', efforts: ['high'], defaultEffort: 'high', supportsFastMode: undefined }]),
+        getWorkerDefaults: vi.fn(() => ({ model: 'xai/grok-4.7', providerId: 'grok-work',
+          ...(source === 'remembered' ? { fastMode: true } : {}) })),
+        getLeadSessionRow: vi.fn(async () => ({
+          id: 'lead-1', agentKind: 'codex' as const, workspaceKind: 'project' as const, workingDir: '/repo',
+          model: 'xai/grok-4.7', effort: 'high', permissionMode: 'default', fastMode: source === 'inherited',
+          providerId: 'grok-work', remoteHostId: null,
+        })),
+        getProviderRoutingContext: vi.fn(async () => providerRoutingContext({
+          codex: [{ id: 'grok-work', name: 'Work', models: ['xai/grok-4.7'], fastModels: [] }],
+        })),
+      });
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1', role: 'reviewer', agent: 'codex', label: 'reviewer',
+        ...(source === 'requested' ? { fast: true } : {}),
+      })).resolves.toMatchObject({ ok: true, resolved: { model: 'xai/grok-4.7', fastMode: false } });
+      expect(deps.buildCreateOptsWithStderr).toHaveBeenCalledWith(expect.objectContaining({ fastMode: false }));
+    });
+
   it('honors an explicit fast request for a Pi worker on a fast-capable model', async () => {
     const { deps, service } = createDeps({
       getAvailableModels: vi.fn((agent: AgentKind) => (
@@ -3836,6 +4021,54 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
     expect(deps.createSessionId).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: 'execution device', params: { executionDeviceId: 'other-pc' }, message: 'a Lead on an SSH host cannot place Workers on other devices' },
+    { name: 'worktree', params: { worktree: { sourceBranch: 'release' } }, message: 'Worker worktree requires a local project' },
+    { name: 'dialogue', params: { workerDialogue: true }, message: 'Worker dialogue requires local execution without project or worktree options' },
+    { name: 'plugin engine', params: { agent: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'dsh-pro' }, message: 'plugin engines are not supported for SSH Lead Workers' },
+  ] as const)('rejects an SSH saved-team member with $name before creating a session', async ({ params, message }) => {
+    const { service, deps } = createDeps({
+      getLeadSessionRow: vi.fn(async () => remoteLeadRow),
+      openRemoteWorker: vi.fn(), recordRemoteWorker: vi.fn(), discardRemoteWorker: vi.fn(),
+    });
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'reviewer', agent: 'codex', label: 'reviewer', model: 'gpt-5.5', ...params,
+    })).resolves.toMatchObject({
+      ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining(message),
+    });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.createSessionId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'companion', params: { agent: 'codex', model: 'gpt-5.5', botId: 'buddy', useCreationPrefs: false },
+      message: 'Companion Workers are not supported for SSH Lead Workers' },
+    { name: 'model group', params: { modelGroup: 'coding', useCreationPrefs: false },
+      message: 'Model groups are not supported for SSH Lead Workers' },
+  ] as const)('rejects an SSH saved-team member with a valid $name before resolving or creating a session', async ({ params, message }) => {
+    const resolveBotWorkerSpec = vi.fn(async (botId: string) => ({
+      ok: true as const, botId, displayName: 'Buddy', agent: 'codex' as const,
+    }));
+    const linkBotToCollabSession = vi.fn(async () => true);
+    const prepare = vi.fn(async () => ({
+      token: 'ssh-group',
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+    }));
+    const { service, deps } = createDeps({
+      getLeadSessionRow: vi.fn(async () => remoteLeadRow),
+      resolveBotWorkerSpec, linkBotToCollabSession, modelGroupStart: { prepare },
+    });
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', ...params,
+    })).resolves.toMatchObject({
+      ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining(message),
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(linkBotToCollabSession).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.createSessionId).not.toHaveBeenCalled();
+  });
+
   it('still allows SSH-compatible models for a remote lead', async () => {
     const { service } = createDeps({
       getLeadSessionRow: vi.fn(async () => remoteLeadRow),
@@ -4480,5 +4713,370 @@ describe('Worker hidden inheritance and workspace placement', () => {
       workingDir: '/repos/other',
     }));
     expect(vi.mocked(deps.bootstrapSession).mock.lastCall?.[0]).not.toHaveProperty('projectDir');
+  });
+
+  describe('ACP Lead automatic inheritance in create_worker / create_workers', () => {
+    const LOCAL_PROVIDER = 'acp-plugin:_ns__local__alpha:main';
+    const MARKET_PROVIDER = 'acp-plugin:_root__alpha:main';
+
+    const makeAlphaView = (overrides: Partial<PluginEngineView> = {}): PluginEngineView => ({
+      key: '_ns__local__alpha:main',
+      providerId: LOCAL_PROVIDER,
+      ghostId: '_ns__local__alpha',
+      harnessId: 'main',
+      name: 'Alpha',
+      availability: { state: 'available', version: '1.0.0' },
+      models: [
+        { id: 'alpha-pro', displayName: 'Alpha Pro', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+        { id: 'alpha-lite', displayName: 'Alpha Lite', efforts: ['low'] },
+      ],
+      permissionModes: [
+        { id: 'default', displayName: 'Default' },
+        { id: 'bypassPermissions', displayName: 'Allow all' },
+      ],
+      defaultPermissionMode: 'default',
+      ...overrides,
+    });
+
+    const acpLeadSnapshot = (overrides: Partial<Parameters<typeof buildOrcaLeadSessionSnapshot>[0]> = {}) =>
+      buildOrcaLeadSessionSnapshot({
+        id: 'lead-1',
+        agentKind: 'acp',
+        workspaceKind: 'project',
+        workingDir: '/repo',
+        model: 'alpha-pro',
+        effort: 'high',
+        permissionMode: 'default',
+        fastMode: false,
+        providerId: LOCAL_PROVIDER,
+        remoteHostId: null,
+        ...overrides,
+      });
+
+    it('inherits local Lead ACP engine, model, and compatible effort before remembered UI selection', async () => {
+      const view = makeAlphaView();
+      const { deps, service } = createDeps({
+        getCreationSelection: vi.fn(() => ({
+          agent: 'codex' as const,
+          model: 'gpt-5.4',
+          providerId: 'openai',
+          agentDeviceId: null,
+          effort: 'medium' as const,
+          fast: false,
+        })),
+        readLocalPluginEngines: vi.fn(async () => [view]),
+        admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [view]),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot()),
+      });
+
+      const omitted = await service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'local-acp-1',
+        useCreationPrefs: true,
+      });
+      expect(omitted).toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: LOCAL_PROVIDER, model: 'alpha-pro', effort: 'high' },
+      });
+
+      const localExplicit = await service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'local-acp-2',
+        agentDeviceId: null,
+        useCreationPrefs: true,
+      });
+      expect(localExplicit).toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: LOCAL_PROVIDER, model: 'alpha-pro', effort: 'high' },
+      });
+      expect(deps.getCreationSelection).not.toHaveBeenCalled();
+    });
+
+    it('falls back to default model on local ACP engine when lead model is absent, and falls back to remembered when default is disallowed or engine unavailable', async () => {
+      const viewWithDefault = makeAlphaView({
+        models: [{ id: 'alpha-lite', displayName: 'Alpha Lite', efforts: ['low'] }],
+      });
+      const { service: svcDefault } = createDeps({
+        readLocalPluginEngines: vi.fn(async () => [viewWithDefault]),
+        admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [viewWithDefault]),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot({ model: 'alpha-removed', effort: 'high' })),
+      });
+      await expect(svcDefault.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'acp-default-model',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: LOCAL_PROVIDER, model: 'default', effort: null },
+      });
+
+      const remembered = {
+        agent: 'codex' as const,
+        model: 'gpt-5.5',
+        providerId: 'xd',
+        agentDeviceId: null,
+        effort: 'medium' as const,
+        fast: false,
+      };
+      const unavailableView = makeAlphaView({ availability: { state: 'unavailable' } });
+      const { service: svcFallback } = createDeps({
+        getCreationSelection: vi.fn(() => remembered),
+        readLocalPluginEngines: vi.fn(async () => [unavailableView]),
+        admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [unavailableView]),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot()),
+      });
+      await expect(svcFallback.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'fallback-remembered',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        defaults: { source: 'memory' },
+        resolved: { agent: 'codex', model: 'gpt-5.5', providerId: 'xd' },
+      });
+    });
+
+    it('resolves model-only local request to ACP when offered by Lead engine and falls back to built-in inference otherwise', async () => {
+      const view = makeAlphaView();
+      const { service } = createDeps({
+        getCreationSelection: vi.fn(() => ({
+          agent: 'codex' as const,
+          model: 'gpt-5.4',
+          providerId: 'openai',
+          agentDeviceId: null,
+          effort: 'medium' as const,
+          fast: false,
+        })),
+        readLocalPluginEngines: vi.fn(async () => [view]),
+        admitPluginEngineWorker: async (target) => admitPluginEngineSwitchTarget(target, [view]),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot()),
+      });
+
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'acp-by-model',
+        model: 'alpha-lite',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: LOCAL_PROVIDER, model: 'alpha-lite' },
+      });
+
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'builtin-by-model',
+        model: 'claude-sonnet-4-6',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6' },
+      });
+
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'acp-bad-effort',
+        model: 'alpha-lite',
+        effort: 'high',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
+
+      const hostRoutedProvider = 'acp-plugin:_ns__local__alpha:main@xai';
+      const hostRoutedView = makeAlphaView({
+        models: [],
+        hostModelRouting: { protocols: ['openai-responses'] },
+      });
+      const { service: hostRoutedService } = createDeps({
+        getCreationSelection: vi.fn(() => ({
+          agent: 'codex' as const,
+          model: 'gpt-5.5',
+          providerId: 'xd',
+          agentDeviceId: null,
+          effort: 'medium' as const,
+          fast: false,
+        })),
+        readLocalPluginEngines: vi.fn(async () => [hostRoutedView]),
+        readLocalPluginHostCatalog: vi.fn(async () => ({
+          providers: [{
+            id: 'xai',
+            name: 'xAI',
+            connected: true,
+            source: 'builtin' as const,
+            auth: { method: 'oauth' as const, native: 'xai' as const },
+            agents: ['codex' as const],
+            routing: {
+              codex: {
+                upstream: 'https://api.x.ai/v1',
+                wireProtocol: 'openai-responses' as const,
+                authStrategy: 'oauth-passthrough' as const,
+              },
+            },
+            models: {
+              codex: [
+                { id: 'grok-3', name: 'Grok 3', status: 'active' as const, mode: 'chat' as const, contextWindow: 128000, defaultEnabled: true, efforts: ['low' as const, 'high' as const], defaultEffort: 'high' as const },
+                { id: 'grok-4', name: 'Grok 4', status: 'active' as const, mode: 'chat' as const, contextWindow: 128000, defaultEnabled: true, efforts: ['low' as const, 'high' as const], defaultEffort: 'high' as const },
+              ],
+            },
+          }],
+        })),
+        admitPluginEngineWorker: vi.fn(async (target) => ({
+          model: target.model,
+          effort: typeof target.effort === 'string' ? target.effort : '',
+          fastMode: false,
+          permissionMode: 'default',
+        })),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot({ providerId: hostRoutedProvider, model: 'grok-3' })),
+      });
+      await expect(hostRoutedService.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'host-routed-alt-model',
+        model: 'grok-4',
+        effort: 'high',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: hostRoutedProvider, model: 'grok-4', effort: 'high' },
+      });
+      await expect(hostRoutedService.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'host-routed-bad-effort',
+        model: 'grok-4',
+        effort: 'max',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: false,
+        errorCode: 'INVALID_PARAMS',
+      });
+      await expect(hostRoutedService.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'host-routed-builtin-model',
+        model: 'claude-sonnet-4-6',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'claude-code', model: 'claude-sonnet-4-6' },
+      });
+    });
+
+    it('inherits same ACP engine on remote executionDeviceId before remoteWorkerModel and falls back cleanly otherwise', async () => {
+      const openRemoteWorker = vi.fn(async (input: Parameters<NonNullable<OrcaWorkerCreationDeps['openRemoteWorker']>>[0]) => ({
+        ok: true as const,
+        proxySessionId: `proxy-${input.label}`,
+        proxySession: {
+          title: input.title,
+          agentKind: (input.agent === 'claude-code' ? 'cc' : input.agent) as 'cc' | 'codex' | 'pi' | 'acp',
+          model: input.model ?? 'fallback',
+          effort: input.effort ?? null,
+          permissionMode: input.permissionMode,
+          fastMode: false,
+          providerId: input.providerId ?? null,
+        },
+        remoteSessionId: `remote-${input.label}`,
+        agent: input.agent,
+        model: input.model ?? 'fallback',
+        providerId: input.providerId ?? null,
+        workingDir: '/remote/repo',
+      }));
+      let remoteSupport: Awaited<ReturnType<NonNullable<OrcaWorkerCreationDeps['readRemotePluginEngineSupport']>>> = {
+        supportsPluginEngines: true,
+        pluginEngines: [{
+          providerId: MARKET_PROVIDER,
+          available: true,
+          models: [
+            { id: 'default' },
+            { id: 'alpha-pro', efforts: ['low', 'high'] },
+          ],
+        }],
+      };
+      const { service } = createDeps({
+        readCollaborationSettings: () => ({
+          workerSoftLimit: 3,
+          workerHardLimit: 5,
+          remoteWorkerModel: { agent: 'codex', model: 'gpt-5.4', effort: 'medium' },
+        }),
+        readRemotePluginEngineSupport: vi.fn(async () => remoteSupport),
+        openRemoteWorker,
+        recordRemoteWorker: vi.fn(async () => undefined),
+        discardRemoteWorker: vi.fn(async () => undefined),
+        getLeadSessionRow: vi.fn(async () => acpLeadSnapshot()),
+      });
+
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'remote-acp-exact',
+        executionDeviceId: 'studio',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        executionDeviceId: 'studio',
+        resolved: { agent: 'acp', providerId: MARKET_PROVIDER, model: 'alpha-pro', effort: 'high' },
+      });
+
+      remoteSupport = {
+        supportsPluginEngines: true,
+        pluginEngines: [{
+          providerId: MARKET_PROVIDER,
+          available: true,
+          models: [{ id: 'default' }, { id: 'alpha-other' }],
+        }],
+      };
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'remote-acp-default-model',
+        executionDeviceId: 'studio',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'acp', providerId: MARKET_PROVIDER, model: 'default', effort: null },
+      });
+
+      remoteSupport = { supportsPluginEngines: false, pluginEngines: [] };
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'remote-fallback-default',
+        executionDeviceId: 'studio',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        defaults: { source: 'remote-default' },
+        resolved: { agent: 'codex', model: 'gpt-5.4', effort: 'medium' },
+      });
+
+      remoteSupport = {
+        supportsPluginEngines: true,
+        pluginEngines: [{
+          providerId: MARKET_PROVIDER,
+          available: true,
+          models: [{ id: 'default' }, { id: 'alpha-pro', efforts: ['high'] }],
+        }],
+      };
+      await expect(service.createWorker({
+        leadSessionId: 'lead-1',
+        role: 'developer',
+        label: 'remote-explicit-override',
+        executionDeviceId: 'studio',
+        agent: 'codex',
+        model: 'gpt-5.4',
+        useCreationPrefs: true,
+      })).resolves.toMatchObject({
+        ok: true,
+        resolved: { agent: 'codex', model: 'gpt-5.4' },
+      });
+    });
   });
 });

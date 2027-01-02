@@ -16,6 +16,16 @@ import { SETTINGS_DIVIDER, SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSec
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 const shared = (name: string) => `bots.groupChat.settings.${name}`;
 export const ACCESS_LABELS = { none: key('accessNone'), chat: key('accessChat'), tools: key('accessTools') } as const;
+const OWNED_ACCESS_HINTS = {
+  none: key('accessNoneHint'),
+  chat: key('ownedMemberAccessChatHint'),
+  tools: key('ownedMemberAccessToolsHint'),
+} as const;
+const MEMBER_ACCESS_HINTS = {
+  none: key('memberAccessNoneHint'),
+  chat: key('memberAccessChatHint'),
+  tools: key('memberAccessToolsHint'),
+} as const;
 
 export interface MemberActions {
   mention?(member: BotGroupMemberView): void;
@@ -71,11 +81,16 @@ function MemberRow({ member, group, owner, manager, busy, actions }: {
       );
     }
   };
+  const guestAccess = member.guestAccess ?? 'chat';
+  const accessHint = bot && !assistant && !paused
+    ? (mine ? t(OWNED_ACCESS_HINTS[guestAccess], { name: member.name }) : t(MEMBER_ACCESS_HINTS[guestAccess]))
+    : null;
   const orgInfo = !bot
     ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : null))
     : null;
+  const botOwner = bot && !assistant ? member.ownerName?.trim() : '';
   const hint = assistant ? t(key('assistantHint')) : bot
-    ? `${t(key('teammateTag'))} · ${t(paused ? key('paused') : ACCESS_LABELS[member.guestAccess ?? 'chat'])}`
+    ? `${botOwner ? t(key('companionOf'), { name: botOwner }) : t(key('teammateTag'))} · ${t(paused ? key('paused') : ACCESS_LABELS[member.guestAccess ?? 'chat'])}`
     : [t(key(member.role ?? 'member')), orgInfo].filter(Boolean).join(' · ');
   const avatarNode = <BotAvatar bot={member} size="sm" className={paused ? 'h-8 w-8 opacity-60' : 'h-8 w-8'} />;
   const titleText = mentionable ? (
@@ -111,7 +126,13 @@ function MemberRow({ member, group, owner, manager, busy, actions }: {
         </button>
       ) : avatarNode}
       title={member.external ? <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5"><span>{titleText}</span><BotGroupExternalBadge /></span> : titleText}
-      tag={member.isSelf ? t(key('you')) : undefined} hint={hint}
+      tag={member.isSelf ? t(key('you')) : undefined}
+      hint={accessHint ? (
+        <span className="flex flex-col gap-0.5">
+          <span>{hint}</span>
+          <span>{accessHint}</span>
+        </span>
+      ) : hint}
       trailing={menuable ? <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
           <button type="button" aria-label={name} data-testid="chat-group-member-menu" disabled={busy}

@@ -2,6 +2,13 @@ export type {
   ListSparseProfilesResp,
   WorktreeSparseProfileOption,
 } from '../../shared/worktreeSparseProfile';
+export type {
+  WorktreeBaseRefreshBlockedReason,
+  WorktreeBaseRefreshResult,
+  WorktreeBaseStaleCode,
+  WorktreeBaseStaleInfo,
+} from '../../shared/worktreeBaseRefresh';
+import type { WorktreeBaseStaleInfo } from '../../shared/worktreeBaseRefresh';
 
 export interface WorktreeMeta {
   sessionId: string;
@@ -11,10 +18,12 @@ export interface WorktreeMeta {
   branch: string;
   sourceBranch: string;
   createdAt: string;
+  pendingCommit?: string;
   quarantinePath?: string;
   sparseProfile?: string;
   multiboxEnv?: Record<string, string>;
   multiboxWarnings?: string[];
+  baseStale?: WorktreeBaseStaleInfo;
 }
 
 export type WorktreeErrorKind =

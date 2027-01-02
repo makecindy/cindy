@@ -7,8 +7,8 @@ import { NavigationContext, NavigationProvider, NavigationRouteContext, useFocus
 import { SharedTaskListProvider, SharedTaskListContent } from '@/session/SharedTaskList';
 import { SessionDrawerNavigationContext } from '@/session/SessionDrawerNavigationContext';
 import { useRemoteSessionStoreVisibility } from '@/session/remoteSessionStore';
-const state = vi.hoisted(() => ({ segments: ['companions', 'groups', '[groupId]'], persistent: true, mounts: 0, unmounts: 0 }));
-vi.mock('react-native', () => ({ View: ({ children, pointerEvents }: any) => <div data-input={pointerEvents}>{children}</div>, StyleSheet: { hairlineWidth: 1 } }));
+const state = vi.hoisted(() => ({ segments: ['companions', 'groups', '[groupId]'], persistent: true, sidebarCollapsed: false, column: null as null | { dismissed: boolean }, mounts: 0, unmounts: 0 }));
+vi.mock('react-native', () => ({ View: ({ children, pointerEvents, style }: any) => <div data-input={pointerEvents} data-width={style?.width}>{children}</div>, StyleSheet: { hairlineWidth: 1, create: (styles: any) => styles } }));
 vi.mock('expo-router', () => ({ useSegments: () => state.segments }));
 vi.mock('expo-router/react-navigation', async () => {
   const React = await import('react');
@@ -73,8 +73,9 @@ vi.mock('@/session/NativeResidentHistory', () => ({
   NativeTaskDrawerHost: ({ children, surfaceId }: any) => <div data-native-host={surfaceId}>{children}</div>,
   NativeHistorySlot: ({ surfaceId, onDock }: any) => <button data-native-slot={surfaceId} onClick={onDock}>dock</button>,
 }));
-vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ insets: { top: 0, left: 0 } }) }));
-vi.mock('@/session/ResidentHomeList', () => ({ LocalHomeList: ({ children }: any) => children, useSessionPaneLayout: () => ({ persistent: state.persistent }) }));
+vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 1194, insets: { top: 0, left: 0 } }) }));
+vi.mock('@/session/ResidentHomeList', () => ({ LocalHomeList: ({ children }: any) => children, useSessionPaneLayout: () => ({ persistent: state.persistent, sidebarCollapsed: state.sidebarCollapsed }), useSlidingSidebarColumn: () => state.column }));
+vi.mock('@/session/sessionPaneMotion', () => ({ useSessionPaneMotion: () => state.column && {}, PaneColumnClip: ({ width, children }: any) => <div data-clip={width}>{children}</div> }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: { surface: 'white', border: 'gray' } }) }));
 vi.mock('@/theme/wallpaper', () => ({ useWallpaper: () => ({ selected: 'none' }) }));
 const groupAction = vi.fn(() => true), taskAction = vi.fn(() => true);
@@ -106,7 +107,7 @@ function Owner({ name, active = true, onDock }: { name: 'group' | 'task'; active
 }
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  state.segments = ['companions', 'groups', '[groupId]']; state.persistent = true; state.mounts = 0; state.unmounts = 0;
+  state.segments = ['companions', 'groups', '[groupId]']; state.persistent = true; state.sidebarCollapsed = false; state.column = null; state.mounts = 0; state.unmounts = 0;
   groupNav.isFocused = () => true; taskNav.isFocused = () => true;
   groupAction.mockClear(); taskAction.mockClear(); host = document.createElement('div'); root = createRoot(host);
 });
@@ -244,4 +245,41 @@ it('pauses RemoteSessionStoreSubscriptionGate while the shared task list is inac
 
   renderList(false);
   expect(readActive.current?.()).toBe(false);
+});
+
+it('hides the native column slot on iOS while sidebarCollapsed is true without unmounting the retained list', () => {
+  const show = () => act(() => root.render(<RootHost><Owner name="task" active={!state.sidebarCollapsed} /></RootHost>));
+  show();
+  const input = host.querySelector('input')!;
+  expect(host.querySelector('[data-native-slot]')).not.toBeNull();
+  act(() => (host.querySelector('[data-select]') as HTMLElement).click());
+  state.sidebarCollapsed = true;
+  show();
+  expect(host.querySelector('[data-native-slot]')).toBeNull();
+  expect(host.querySelector('input')).toBe(input);
+  expect(input.value).toBe('kept search');
+  state.sidebarCollapsed = false;
+  show();
+  expect(host.querySelector('[data-native-slot]')).not.toBeNull();
+  expect(host.querySelector('input')).toBe(input);
+  expect(state.mounts).toBe(1);
+  expect(state.unmounts).toBe(0);
+});
+
+it('slides the same native slot away and back, ignoring input while it is dismissed', () => {
+  const show = (dismissed: boolean, sidebarCollapsed: boolean) => {
+    Object.assign(state, { column: { dismissed }, sidebarCollapsed });
+    act(() => root.render(<RootHost><Owner name="task" /></RootHost>));
+    return host.querySelector<HTMLElement>('[data-clip="1194"] [data-native-slot]')!;
+  };
+  const slot = show(false, false);
+  expect(slot.parentElement!.dataset.input).toBe('auto');
+  expect(slot.parentElement!.dataset.width).toBe('400');
+  for (const settled of [false, true]) {
+    expect(show(true, settled)).toBe(slot);
+    expect(slot.parentElement!.dataset.input).toBe('none');
+  }
+  expect(show(false, true)).toBe(slot);
+  expect(slot.parentElement!.dataset.input).toBe('auto');
+  expect([state.mounts, state.unmounts]).toEqual([1, 0]);
 });

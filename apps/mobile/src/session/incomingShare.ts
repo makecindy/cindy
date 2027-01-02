@@ -52,6 +52,9 @@ let unassignedBatchesSnapshot: readonly IncomingShareBatch[] = [];
 const pendingBatches: Array<IncomingShareBatch & { cleanupOwner?: symbol }> = [];
 const listeners = new Set<() => void>();
 let unsubscribeOwner: (() => void) | undefined;
+let activeAccountWatchers = 0;
+let lastStartupObservedOwner: MobileAuthOwnerGeneration | null = null;
+let pendingStartupRejection: { key: string | null } | null = null;
 let rejectedNativeSnapshots = new WeakMap<IncomingShareNative, string | null>();
 const pendingNativeReads = new Set<Set<string>>();
 const dismissedNativeIds = new Map<string, number>();
@@ -162,26 +165,31 @@ function acknowledgeBatch(batch: IncomingShareBatch): boolean {
 function canRetainShareOwner(
   owner: MobileAuthOwnerGeneration,
   current: MobileAuthOwnerGeneration,
-  restored?: MobileAuthOwnerGeneration,
+  retainedSource?: MobileAuthOwnerGeneration,
 ): boolean {
   if (owner.switching || current.switching) return false;
   return (owner.accountKey === current.accountKey && owner.generation === current.generation)
     || (!owner.accountKey && !!current.accountKey && current.generation === owner.generation + 1)
-    || (!!restored && owner.accountKey === restored.accountKey && owner.generation === restored.generation);
+    || (!!retainedSource && owner.accountKey === retainedSource.accountKey && owner.generation === retainedSource.generation);
 }
 
 function observeIncomingShareOwner(
   listener: (previous: MobileAuthOwnerGeneration, current: MobileAuthOwnerGeneration,
-    restored?: MobileAuthOwnerGeneration) => void,
+    retainedSource?: MobileAuthOwnerGeneration) => void,
   previous = getMobileAuthOwner(),
 ): () => void {
   let switching = !!previous.switching;
   const changed = () => {
     const current = getMobileAuthOwner();
     if (current.switching) { switching = true; return; }
-    const restored = switching && !previous.switching && previous.accountKey === current.accountKey
+    const sameOwner = previous.accountKey === current.accountKey;
+    const firstLogin = !previous.accountKey && !!current.accountKey;
+    const retainedSource = switching
+      && !previous.switching
+      && current.generation === previous.generation + 2
+      && (sameOwner || firstLogin)
       ? previous : undefined;
-    listener(previous, current, restored);
+    listener(previous, current, retainedSource);
     previous = current;
     switching = false;
   };
@@ -192,10 +200,10 @@ function observeIncomingShareOwner(
 function updateIncomingShareOwner(
   _previous: MobileAuthOwnerGeneration,
   owner: MobileAuthOwnerGeneration,
-  restored?: MobileAuthOwnerGeneration,
+  retainedSource?: MobileAuthOwnerGeneration,
 ): void {
   const discarded = pendingBatches.filter((batch) => {
-    return !canRetainShareOwner(batch.owner, owner, restored);
+    return !canRetainShareOwner(batch.owner, owner, retainedSource);
   });
   for (const batch of discarded) {
     pendingBatches.splice(pendingBatches.indexOf(batch), 1);
@@ -222,10 +230,12 @@ type IncomingShareNative = {
   clearSharedPayloads(expected: SharePayload[]): void;
   discardSharedPayloads?(expected: SharePayload[]): void;
   rejectUnreadableSharedPayloads?(): void;
+  cancelPendingSharedPayloads?(): void;
 };
 
 function nativeSnapshotKey(native: IncomingShareNative, raw: SharePayload[]): string {
-  return native.getSharedPayloadId?.(raw) ?? JSON.stringify(raw);
+  return native.getSharedPayloadId?.(raw)
+    ?? JSON.stringify(native.getUnfilteredLegacyPayloads?.(raw) ?? raw);
 }
 
 function resolveIncomingSharePayloads(raw: SharePayload[]): ResolvedSharePayload[] {
@@ -256,26 +266,67 @@ function discardNativeShare(native: IncomingShareNative, raw: SharePayload[], id
   if (observedId !== undefined) forgetShareFirstSeen(observedId);
 }
 
+export function recordStartupIncomingShareRejection(key: string | null): object {
+  const token = { key };
+  pendingStartupRejection = token;
+  return token;
+}
+
+export function clearStartupIncomingShareRejection(token?: object): void {
+  if (!token || pendingStartupRejection === token) {
+    pendingStartupRejection = null;
+  }
+}
+
+export function watchIncomingShareAccountBoundary(
+  onBoundary: () => void,
+  previous = getMobileAuthOwner(),
+): () => void {
+  return observeIncomingShareOwner((prev, current, retainedSource) => {
+    if (activeAccountWatchers === 0) {
+      lastStartupObservedOwner = current;
+      if (!canRetainShareOwner(prev, current, retainedSource)) {
+        onBoundary();
+      }
+    }
+  }, previous);
+}
+
 export function watchIncomingShareAccount(
   native: IncomingShareNative,
   previous = getMobileAuthOwner(),
 ): () => void {
-  return observeIncomingShareOwner((previous, current, restored) => {
-    if (!canRetainShareOwner(previous, current, restored)) {
+  let stopped = false;
+  activeAccountWatchers += 1;
+  const effectivePrevious = lastStartupObservedOwner
+    && lastStartupObservedOwner.generation > previous.generation
+    ? lastStartupObservedOwner
+    : previous;
+  const stop = observeIncomingShareOwner((previous, current, retainedSource) => {
+    if (!canRetainShareOwner(previous, current, retainedSource)) {
+      try { native.cancelPendingSharedPayloads?.(); } catch { }
       let raw: SharePayload[] | undefined;
       try {
         raw = native.getSharedPayloads();
         discardNativeShare(native, raw);
+        pendingStartupRejection = null;
         rejectedNativeSnapshots.delete(native);
         void deleteIncomingSharedFiles(raw.filter(isFilePayload).map((payload) => payload.value)).catch(() => undefined);
       } catch {
+        pendingStartupRejection = null;
         rejectedNativeSnapshots.set(native, raw ? nativeSnapshotKey(native, raw) : null);
         if (raw === undefined) {
           try { native.rejectUnreadableSharedPayloads?.(); } catch { }
         }
       }
     }
-  }, previous);
+  }, effectivePrevious);
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    activeAccountWatchers = Math.max(0, activeAccountWatchers - 1);
+    stop();
+  };
 }
 
 function refreshCurrentBatch(): void {
@@ -622,6 +673,22 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
   if (nativeId !== undefined && completed?.has(nativeId)) return;
   const cancelled = !!native.isCancelledSharedPayloads?.(raw);
   if (raw.length === 0 && !cancelled && native.isConfirmedEmptyShareRead?.(raw) === false) return;
+  if (pendingStartupRejection !== null) {
+    const rejected = pendingStartupRejection.key;
+    if (rejected === null || rejected === nativeSnapshotKey(native, raw)) {
+      try { discardNativeShare(native, raw); } catch { return; }
+      pendingStartupRejection = null;
+      if (cancelled) {
+        const cancelledId = nativeId;
+        if (cancelledId) invalidateCancelledIncomingShareBatch(cancelledId, raw);
+        else void deleteIncomingSharedFiles(raw.filter(isFilePayload).map((payload) => payload.value)).catch(() => undefined);
+      } else if (raw.length > 0) {
+        void deleteIncomingSharedFiles(raw.filter(isFilePayload).map((payload) => payload.value)).catch(() => undefined);
+      }
+      return;
+    }
+    pendingStartupRejection = null;
+  }
   if (rejectedNativeSnapshots.has(native)) {
     const rejected = rejectedNativeSnapshots.get(native);
     if (rejected === null || rejected === nativeSnapshotKey(native, raw)) {
@@ -785,8 +852,8 @@ export function selectIncomingShareUploadCandidates(
         name,
         size,
         mimeType: payload.contentMimeType?.trim() || payload.mimeType?.trim() || undefined,
-        resolve: async () => {
-          const resolved = await resolvePastedImageAsset(uri, index);
+        resolve: async (signal) => {
+          const resolved = await resolvePastedImageAsset(uri, index, { signal });
           return {
             uri: resolved.uri,
             name: replaceImageExtension(name),
@@ -813,6 +880,9 @@ export function selectIncomingShareUploadCandidates(
 export function __resetIncomingShareForTest(): void {
   unsubscribeOwner?.();
   unsubscribeOwner = undefined;
+  activeAccountWatchers = 0;
+  lastStartupObservedOwner = null;
+  pendingStartupRejection = null;
   currentBatch = null;
   unassignedBatchesSnapshot = [];
   pendingBatches.length = 0;

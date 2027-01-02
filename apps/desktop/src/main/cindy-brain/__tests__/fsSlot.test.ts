@@ -13,6 +13,7 @@ import {
   GHOST_FS_WATCH_IGNORE_PATTERNS,
   GhostFsSlot,
   GhostFsWatchRingBuffer,
+  isInsideDir,
   validateFsRelPath,
   workdirWriteVerdict,
   type FsSlotDeps,
@@ -173,7 +174,7 @@ describe('GhostFsSlot', () => {
   it.each(['before-write', 'accepted-write'] as const)('retirement drains real data fs at %s without reviving the old caller', async point => {
     const { deps } = makeHarness(dataRoot);
     const reached = deferredSignal(), release = deferredSignal();
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     gate.admit(GHOST_ID);
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const originalMkdir = fs.promises.mkdir, originalWrite = fs.promises.writeFile;
@@ -216,7 +217,7 @@ describe('GhostFsSlot', () => {
         planModeEnabled: false, remoteHostId: null, reviewAction } });
       const broadcast = vi.fn();
       const bridge = new GhostGrantConfirmBridge({ broadcast });
-      const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }),
         invalidate: id => bridge.invalidate(id), revoke: async () => {} });
       const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
         getSessionSnapshot: async (...args) => {
@@ -257,7 +258,7 @@ describe('GhostFsSlot', () => {
     const broadcast = vi.fn((_channel: string, _payload: unknown) => asked.resolve());
     const bridge = new GhostGrantConfirmBridge({ broadcast });
     const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null } });
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }),
       invalidate: id => bridge.invalidate(id), revoke: async () => {} });
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
       requestWriteConfirm: (id, payload) => bridge.request(id, payload) });
@@ -275,7 +276,7 @@ describe('GhostFsSlot', () => {
     const asked = deferredSignal(), answer = deferredSignal();
     const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
       confirm: async () => { asked.resolve(); await answer.promise; return { confirmed: true }; } });
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     gate.admit(GHOST_ID);
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'old.txt', content: 'old' });
@@ -984,7 +985,7 @@ describe('GhostFsSlot', () => {
     let changed!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
     deps.getCallSignal = () => lifetime.signal;
     deps.watchDirectory = async (_root, emit) => { changed = emit; return close; };
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
     const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
@@ -1467,4 +1468,57 @@ describe('GhostFsSlot', () => {
       await unsubscribePromise;
     }
   }, 15_000);
+
+  it('allows workdir list, read, and write when session workingDir is the filesystem root while still rejecting symlink escapes', async () => {
+    const realWorkdir = await fs.promises.realpath(workdir);
+    const fsRoot = path.parse(realWorkdir).root;
+    const relWorkdir = path.relative(fsRoot, realWorkdir).split(path.sep).join('/');
+    await fs.promises.writeFile(path.join(realWorkdir, 'seed.txt'), 'from-root', 'utf8');
+
+    const { slot } = makeHarness(dataRoot, {
+      session: { workingDir: fsRoot, permissionMode: 'acceptEdits', planModeEnabled: false, remoteHostId: null },
+    });
+
+    const listed = await slot.handleFsRequest(GHOST_ID, {
+      root: 'workdir', op: 'list', callId: 'call-1', path: relWorkdir,
+    });
+    expect(listed).toMatchObject({ ok: true, op: 'list' });
+
+    const read = await slot.handleFsRequest(GHOST_ID, {
+      root: 'workdir', op: 'read', callId: 'call-1', path: `${relWorkdir}/seed.txt`,
+    });
+    expect(read).toMatchObject({ ok: true, op: 'read', content: 'from-root' });
+
+    const written = await slot.handleFsRequest(GHOST_ID, {
+      root: 'workdir', op: 'write', callId: 'call-1', path: `${relWorkdir}/out.txt`, content: 'written-at-root',
+    });
+    expect(written).toMatchObject({ ok: true, op: 'write' });
+    expect(await fs.promises.readFile(path.join(realWorkdir, 'out.txt'), 'utf8')).toBe('written-at-root');
+
+    const outside = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ghost_outside_')));
+    try {
+      await fs.promises.symlink(outside, path.join(realWorkdir, 'escape'), 'junction');
+      const { slot: scopedSlot } = makeHarness(dataRoot, {
+        session: { workingDir: realWorkdir, permissionMode: 'acceptEdits', planModeEnabled: false, remoteHostId: null },
+      });
+      const escapedWrite = await scopedSlot.handleFsRequest(GHOST_ID, {
+        root: 'workdir', op: 'write', callId: 'call-1', path: 'escape/pwn.txt', content: 'nope',
+      });
+      expect(escapedWrite).toMatchObject({ ok: false, message: 'path 越界' });
+      expect(fs.existsSync(path.join(outside, 'pwn.txt'))).toBe(false);
+    } finally {
+      await fs.promises.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('evaluates isInsideDir for posix root and win32 drive roots with case folding', () => {
+    expect(isInsideDir('/', '/dir/file.txt', path.posix)).toBe(true);
+    expect(isInsideDir('/', '/', path.posix)).toBe(true);
+    expect(isInsideDir('/a', '/ab/file.txt', path.posix)).toBe(false);
+    expect(isInsideDir('C:\\', 'C:\\dir\\file.txt', path.win32)).toBe(true);
+    expect(isInsideDir('C:\\', 'C:\\', path.win32)).toBe(true);
+    expect(isInsideDir('C:\\Work', 'c:\\work\\sub\\file.txt', path.win32)).toBe(true);
+    expect(isInsideDir('C:\\', 'D:\\file.txt', path.win32)).toBe(false);
+    expect(isInsideDir('C:\\a', 'C:\\ab\\file.txt', path.win32)).toBe(false);
+  });
 });

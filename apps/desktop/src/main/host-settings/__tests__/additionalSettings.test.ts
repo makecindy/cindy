@@ -61,6 +61,7 @@ vi.mock('../../wecomGroupNotification.js', () => ({
 vi.mock('../../local-themes/loader.js', () => ({
   loadLocalThemesSync: () => ({ success: true, themes: [] }),
 }));
+import * as attachment from '../../attachedClientDataCore.js';
 import { getHostSettings, updateHostSettings } from '../index.js';
 import { additionalNativeOperations, configureAdditionalNativeOperations } from '../additionalRuntime.js';
 import { nativeSettingsOperations } from '../additionalNative.js';
@@ -115,6 +116,19 @@ describe('expanded settings use the real native stores', () => {
     context.owner = 'second'; context.generation++;
     await expect(updateHostSettings(caller, cross)).rejects.toThrow();
     expect(readMemorySettings().codex).toBe(true);
+  });
+  it('keeps attached privacy mutations on the signed window route', async () => {
+    const file = path.join(context.root, 'analytics-settings.json');
+    const initial = JSON.stringify({ privacyConsentAccepted: true, analyticsEnabled: true });
+    fs.writeFileSync(file, initial);
+    const mutation = await request('privacy', { set: { analyticsEnabled: false } });
+    const attached = vi.spyOn(attachment, 'getActiveAttachedClientData').mockReturnValue(
+      { profileDir: context.root } as attachment.AttachedClientDataLayout,
+    );
+    try {
+      expect(await updateHostSettings(caller, mutation)).toMatchObject({ saved: false, code: 'UNSUPPORTED_CAPABILITY' });
+      expect(fs.readFileSync(file, 'utf8')).toBe(initial);
+    } finally { attached.mockRestore(); }
   });
   it('preserves consent records and never exposes them as editable fields', async () => {
     const file = path.join(context.root, 'analytics-settings.json');

@@ -8,11 +8,11 @@ import {
 } from '@cindy/slack-hook-protocol';
 
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { companionUnavailableSessionId } from './companionDispatchFailure.js';
 
 const FILE_VERSION = 1;
-const DEFAULT_MAX_ENTRIES = 2_000;
 const MAX_ENTRY_BYTES = 8_000_000;
-const DEFAULT_MAX_FILE_BYTES = 32_000_000;
+export const HOOK_REQUEST_LEDGER_LIMITS = { entries: 2_000, fileBytes: 32_000_000 } as const;
 export const HOOK_TERMINAL_DELIVERY_TTL_MS = 24 * 60 * 60_000;
 
 export function terminalDeliveryExpired(
@@ -81,7 +81,14 @@ function isTurnEnd(value: unknown): value is TurnEndPayload {
   return parsed.ok && parsed.message.type === 'turn.end';
 }
 
-function isTerminalRecord(value: unknown): value is HookTerminalRecord {
+function isCompanionUnavailableTerminal(requestId: string, ack: TaskAckPayload, turnEnd: TurnEndPayload): boolean {
+  return ack.result === 'accepted'
+    && ack.sessionId === companionUnavailableSessionId(requestId)
+    && turnEnd.status === 'error'
+    && turnEnd.sessionId === null;
+}
+
+export function isTerminalRecord(value: unknown): value is HookTerminalRecord {
   if (!isRecord(value)) return false;
   if (
     typeof value.connectionId !== 'string' ||
@@ -110,7 +117,8 @@ function isTerminalRecord(value: unknown): value is HookTerminalRecord {
   return (
     value.turnEnd !== undefined &&
     value.turnEnd.requestId === value.requestId &&
-    value.turnEnd.sessionId === value.ack.sessionId
+    (value.turnEnd.sessionId === value.ack.sessionId
+      || isCompanionUnavailableTerminal(value.requestId, value.ack, value.turnEnd))
   );
 }
 
@@ -141,8 +149,8 @@ export function createHookRequestLedger(deps: {
   now?: () => number;
   releaseMedia?: (media: HookMediaReference[]) => Promise<void>;
 }): HookRequestLedger {
-  const maxEntries = Math.max(1, Math.floor(deps.maxEntries ?? DEFAULT_MAX_ENTRIES));
-  const maxFileBytes = Math.max(1_024, Math.floor(deps.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES));
+  const maxEntries = Math.max(1, Math.floor(deps.maxEntries ?? HOOK_REQUEST_LEDGER_LIMITS.entries));
+  const maxFileBytes = Math.max(1_024, Math.floor(deps.maxFileBytes ?? HOOK_REQUEST_LEDGER_LIMITS.fileBytes));
   const pendingTtlMs = Math.max(0, Math.floor(deps.pendingTtlMs ?? HOOK_TERMINAL_DELIVERY_TTL_MS));
   const now = deps.now ?? Date.now;
   let cachedEntries: HookTerminalRecord[] | undefined;

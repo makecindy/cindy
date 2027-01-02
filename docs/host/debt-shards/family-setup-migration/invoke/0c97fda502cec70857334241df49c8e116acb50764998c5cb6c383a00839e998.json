@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "setup-migration:first-run-guide",
+  "row": "| `setup-migration:first-run-guide` | invoke | contract | — | 0 | `setup-migration/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -93,6 +93,19 @@ export function registerActiveViewedSession(
   };
 }
 
+export function isDeviceSessionViewed(deviceId: string): boolean {
+  const rowPrefix = sessionAttentionRowKey('', deviceId);
+  for (const rowKey of activeViewedTokens.keys()) {
+    if (rowKey.startsWith(rowPrefix)) return true;
+  }
+  for (const entries of viewedSources.values()) {
+    for (const entry of entries) {
+      if (entry.visible && entry.deviceId === deviceId && isDataOwnerGenerationCurrent(entry.owner)) return true;
+    }
+  }
+  return false;
+}
+
 export function isManualUnreadHeld(sessionId: string, deviceId?: string | null): boolean {
   return manualUnreadHeldRows.has(sessionAttentionRowKey(sessionId, deviceId));
 }
@@ -147,6 +160,7 @@ export function useViewedSessionSource(sessionId: string | undefined): string | 
 }
 
 const listeners = new Set<() => void>();
+const completionListeners = new Set<(sessionId: string) => void>();
 const attentionMap = new Map<string, AttentionKind>();
 const errorAttentionExpiresAt = new Map<string, number>();
 const MAX_ERROR_EXPIRY_TIMER_MS = 2_147_483_647;
@@ -597,6 +611,13 @@ function sendRemoteReceipt(
   });
 }
 
+export function hasPendingRemoteReceiptRetry(deviceId: string): boolean {
+  for (const pending of pendingRemoteReceipts.values()) {
+    if (pending.transportRetry?.deviceId === deviceId) return true;
+  }
+  return false;
+}
+
 export function flushPendingRemoteReceiptsForDevice(deviceId: string): void {
   if (!deviceId || unresponsiveDevicesStore.has(deviceId)) return;
   receiptFlushSeqByDevice.set(deviceId, (receiptFlushSeqByDevice.get(deviceId) ?? 0) + 1);
@@ -611,6 +632,7 @@ export function clearSystemSessionAttention(
   sessionId: string,
   intent: AttentionClearIntent = 'passive',
   deviceId?: string | null,
+  options?: { dismissReadCompletions?: boolean; expectedCompletionToken?: string },
 ): void {
   const explicitDeviceId = deviceId || undefined;
   const indexedDeviceId = getSessionDeviceId(sessionId);
@@ -621,7 +643,12 @@ export function clearSystemSessionAttention(
   if (typeof window === 'undefined') return;
   if (!explicitDeviceId) {
     const clear = window.electronAPI?.notificationClearSessionAttention;
-    if (clear) void clear(sessionId, intent).catch(() => undefined);
+    if (clear) {
+      const request = options?.dismissReadCompletions && indexedDeviceId === undefined
+        ? clear(sessionId, intent, options.expectedCompletionToken, { dismissReadCompletions: true })
+        : clear(sessionId, intent);
+      void request.catch(() => undefined);
+    }
   }
   if (explicitDeviceId && indexedDeviceId !== explicitDeviceId) {
     if (intent === 'explicit' || getRemoteSessionActivity(sessionId, explicitDeviceId)?.attention) {
@@ -662,8 +689,14 @@ function clearSystemAttention(
   sessionId: string,
   intent: AttentionClearIntent,
   deviceId?: string | null,
+  options?: { dismissReadCompletions?: boolean; expectedCompletionToken?: string },
 ): void {
-  clearSystemSessionAttention(sessionId, intent, deviceId);
+  clearSystemSessionAttention(sessionId, intent, deviceId, options);
+}
+
+export function subscribeSessionCompletion(listener: (sessionId: string) => void): () => void {
+  completionListeners.add(listener);
+  return () => { completionListeners.delete(listener); };
 }
 
 export function subscribeSessionAttention(listener: () => void): () => void {
@@ -792,6 +825,9 @@ export function addSessionAttention(
       errorAttentionExpiresAt.set(sessionId, now + SESSION_ERROR_ATTENTION_TTL_MS);
       scheduleErrorExpiryTimer();
     }
+  }
+  if (kind === 'done') {
+    for (const listener of completionListeners) listener(sessionId);
   }
   if (attentionMap.get(sessionId) === kind) return;
   localManualUnreadRequestIds.delete(sessionId);
@@ -947,6 +983,8 @@ export function clearSessionAttention(
     intent?: AttentionClearIntent;
     deviceId?: string | null;
     releaseManualHold?: boolean;
+    dismissReadCompletions?: boolean;
+    expectedCompletionToken?: string;
   } = {},
 ): boolean {
   const intent = options.intent ?? 'passive';
@@ -980,7 +1018,12 @@ export function clearSessionAttention(
   if (removed) emit();
   if (removed || intent === 'explicit') persistDoneState([sessionId]);
   if (removed || intent === 'explicit') {
-    clearSystemAttention(sessionId, intent);
+    clearSystemAttention(
+      sessionId,
+      intent,
+      undefined,
+      options.dismissReadCompletions ? options : undefined,
+    );
   }
   return removed;
 }

@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { SettingsRow } from '@/components/ui/settings-rows';
 import { prepareTabGroupReset } from '@/features/right-sidebar/tabGroups';
+import { clearAllRightTabsPreferredWidths } from '@/layout/rightTabsWidthPrefs';
 
 export function LayoutResetControl() {
   const setting = useSettingDefinition(additionalSettings.layout);
@@ -25,6 +26,7 @@ export function LayoutResetControl() {
     try {
       const result = await window.electronAPI.layout.reset(resetTabGroups.token);
       if (resetTabGroups.finish(result.persisted)) {
+        clearAllRightTabsPreferredWidths();
         toast.success(t('settings.appearance.layout.resetSuccess'));
       } else {
         toast.error(t('settings.appearance.layout.resetFailed'));

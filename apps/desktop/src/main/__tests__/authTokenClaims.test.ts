@@ -27,6 +27,16 @@ describe('decodeAccessTokenOrgSlug', () => {
     expect(decodeAccessTokenOrgSlug('not-a-jwt')).toBeNull();
     expect(decodeAccessTokenOrgSlug('a.@@invalid-base64@@.c')).toBeNull();
   });
+
+  it('memoizes repeated lookups and updates when the token changes', () => {
+    const first = fakeJwt({ orgSlug: 'alpha' });
+    const second = fakeJwt({ orgSlug: 'beta' });
+    expect(decodeAccessTokenOrgSlug(first)).toBe('alpha');
+    expect(decodeAccessTokenOrgSlug(first)).toBe('alpha');
+    expect(decodeAccessTokenOrgSlug(second)).toBe('beta');
+    expect(decodeAccessTokenOrgSlug(null)).toBeNull();
+    expect(decodeAccessTokenOrgSlug(first)).toBe('alpha');
+  });
 });
 
 describe('accessTokenRefreshDelayMs', () => {

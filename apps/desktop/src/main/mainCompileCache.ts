@@ -4,6 +4,7 @@ import { constants, enableCompileCache, flushCompileCache, getCompileCacheDir } 
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createLogger } from './logger.js';
+import { isPathInsideForbiddenProfile } from './attachedClientDataCore.js';
 
 const log = createLogger('main-compile-cache');
 
@@ -43,6 +44,7 @@ export interface MainCompileCacheInstall {
 export interface MainCompileCacheOptions extends MainCompileCacheInstall {
   userDataDir: string;
   buildId: string;
+  forbiddenProfileDir?: string;
 }
 
 export interface MainCompileCacheRuntime {
@@ -92,11 +94,17 @@ export function startMainCompileCache(
 ): MainCompileCache {
   const root = path.join(options.userDataDir, CACHE_ROOT_DIR_NAME);
   const ownRoot = path.join(root, options.isPackaged ? PACKAGED_DIR : SOURCE_DIR);
+  const forbidden = isPathInsideForbiddenProfile(
+    root,
+    options.forbiddenProfileDir,
+    options.platform,
+    runtime.realpath,
+  );
   let status = 'not-allowed';
   let enabled = false;
   let preEnabled = false;
   let flushable = false;
-  const install = canonicalInstall(options, runtime);
+  const install = forbidden ? null : canonicalInstall(options, runtime);
   if (install && mainCompileCacheAllowed(install)) {
     try {
       const result = runtime.enableCompileCache(path.join(ownRoot, options.buildId)).status;
@@ -108,7 +116,7 @@ export function startMainCompileCache(
       status = 'failed';
       log.warn('compile cache unavailable', { error: error instanceof Error ? error.name : 'unknown' });
     }
-  } else if (runtime.getCompileCacheDir()) {
+  } else if (!forbidden && runtime.getCompileCacheDir()) {
     status = 'enabled-by-environment';
     preEnabled = true;
   }
@@ -127,7 +135,10 @@ export function startMainCompileCache(
       }
     },
     async pruneUnused() {
-      if (preEnabled) return;
+      if (preEnabled || forbidden) return;
+      if (isPathInsideForbiddenProfile(root, options.forbiddenProfileDir, options.platform, runtime.realpath)) {
+        return;
+      }
       await removeEntries(ownRoot, (name) => name !== keep);
       await removeEntries(root, (name) => name !== PACKAGED_DIR && name !== SOURCE_DIR);
     },

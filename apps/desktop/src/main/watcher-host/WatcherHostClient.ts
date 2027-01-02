@@ -62,6 +62,7 @@ export class WatcherHostClient {
   private disposed = false;
   private stableTimer: ReturnType<typeof setTimeout> | null = null;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly restartBackoffWaiters = new Set<() => void>();
 
   constructor(deps: WatcherHostClientDeps) {
     this.deps = deps;
@@ -83,6 +84,9 @@ export class WatcherHostClient {
     }
     const subId = this.nextSubId++;
     await this.rpc({ id: 0, op: 'subscribe', subId, dir, ignore });
+    if (this.disposed || this.degraded) {
+      return { unsubscribe: async () => undefined };
+    }
     this.subs.set(subId, { subId, dir, ignore, onEvents, onError });
     return { unsubscribe: () => this.unsubscribeById(subId) };
   }
@@ -90,10 +94,7 @@ export class WatcherHostClient {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.restartTimer) {
-      clearTimeout(this.restartTimer);
-      this.restartTimer = null;
-    }
+    this.clearRestartTimer();
     if (this.stableTimer) {
       clearTimeout(this.stableTimer);
       this.stableTimer = null;
@@ -150,6 +151,12 @@ export class WatcherHostClient {
   }
 
   private rpc(req: WatcherHostRequest): Promise<void> {
+    if (this.disposed) {
+      return Promise.reject(new Error('watcher host client disposed'));
+    }
+    if (this.degraded) {
+      return Promise.reject(new Error('watcher host degraded'));
+    }
     const child = this.ensureChild();
     const id = this.nextRpcId++;
     const msg: WatcherHostRequest = { ...req, id };
@@ -159,7 +166,13 @@ export class WatcherHostClient {
       }, RPC_TIMEOUT_MS);
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
-      child.postMessage(msg);
+      try {
+        child.postMessage(msg);
+      } catch (err) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -259,7 +272,7 @@ export class WatcherHostClient {
       `watcher host exited unexpectedly (code=${code}), restarting in ${delay}ms (attempt ${this.consecutiveCrashes}/${MAX_CONSECUTIVE_CRASHES}, subs=${this.subs.size})`,
     );
     this.restartTimer = setTimeout(() => {
-      this.restartTimer = null;
+      this.finishRestartTimer();
       void this.resubscribeAll();
     }, delay);
     this.restartTimer.unref?.();
@@ -275,7 +288,7 @@ export class WatcherHostClient {
   private armRestartBackoffOnly(delay: number): void {
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = setTimeout(() => {
-      this.restartTimer = null;
+      this.finishRestartTimer();
     }, delay);
     this.restartTimer.unref?.();
   }
@@ -283,21 +296,35 @@ export class WatcherHostClient {
   private waitForRestartBackoff(): Promise<void> | null {
     if (!this.restartTimer) return null;
     return new Promise<void>((resolve) => {
-      const check = () => {
-        if (!this.restartTimer) resolve();
-        else setTimeout(check, 10).unref?.();
-      };
-      check();
+      this.restartBackoffWaiters.add(resolve);
     });
+  }
+
+  private clearRestartTimer(): void {
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.restartTimer = null;
+    this.releaseRestartBackoffWaiters();
+  }
+
+  private finishRestartTimer(): void {
+    this.restartTimer = null;
+    this.releaseRestartBackoffWaiters();
+  }
+
+  private releaseRestartBackoffWaiters(): void {
+    const waiters = [...this.restartBackoffWaiters];
+    this.restartBackoffWaiters.clear();
+    for (const resolve of waiters) resolve();
   }
 
   private async resubscribeAll(): Promise<void> {
     if (this.disposed || this.degraded) return;
     for (const sub of [...this.subs.values()]) {
-      if (!this.subs.has(sub.subId)) continue;
+      if (this.disposed || this.degraded || !this.subs.has(sub.subId)) continue;
       try {
         await this.rpc({ id: 0, op: 'subscribe', subId: sub.subId, dir: sub.dir, ignore: sub.ignore });
       } catch (err) {
+        if (this.disposed || this.degraded) return;
         const message = `watcher host resubscribe failed: ${String(err)}`;
         this.deps.log.warn('resubscribe failed after watcher host restart', {
           dir: sub.dir,

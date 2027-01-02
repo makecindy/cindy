@@ -4,13 +4,27 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { getRemoteDesktopProbeHub, type RemoteDesktopProbeApi } from '../remoteDesktopProbeCache';
+import {
+  getRemoteDesktopProbeHub,
+  remoteDesktopAvailabilityError,
+  RETRYABLE_PROBE_REASONS,
+  type RemoteDesktopProbeApi,
+} from '../remoteDesktopProbeCache';
 import i18n from '@/i18n';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { toast } from '@/lib/toast';
 import { ContentHeader } from '@/components/layout/ContentHeader';
 import { TaskRemoteDesktopButton } from '../TaskRemoteDesktopButton';
+
+it('allows retry after a secure transport refusal and keeps the old-version hint for unsupported channels', () => {
+  const reason = remoteDesktopAvailabilityError(
+    new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required'),
+  );
+  expect(reason).toBe('remoteDesktop.encryptionRequired');
+  expect(RETRYABLE_PROBE_REASONS.has(reason)).toBe(true);
+  expect(remoteDesktopAvailabilityError(new Error('[CHANNEL_NOT_ALLOWED] unsupported'))).toBe('remoteDesktop.upgrade');
+});
 
 const fixture = vi.hoisted(() => ({
   devices: [] as DeviceLinkDeviceView[] | null,
@@ -81,6 +95,21 @@ function unavailable() {
   expect(toast.info).toHaveBeenCalledWith(button.getAttribute('aria-label'), { duration: 8000 });
   return button;
 }
+
+it.each(['win32', 'darwin'])('only prepares a reachable Windows viewer on intent from %s', async (platform) => {
+  const prepare = vi.fn(async () => {});
+  Object.assign(window.electronAPI, { platform, prepareRemoteDesktop: prepare });
+  render(<TaskRemoteDesktopButton deviceId="remote" />);
+  const button = screen.getByRole('button', { name: 'Checking remote desktop…' });
+  fireEvent.mouseEnter(button);
+  expect(prepare).not.toHaveBeenCalled();
+  await act(async () => {});
+  expect(prepare).not.toHaveBeenCalled();
+  fireEvent.mouseEnter(button);
+  expect(prepare).toHaveBeenCalledTimes(platform === 'win32' ? 1 : 0);
+  expect(open).not.toHaveBeenCalled();
+  expect(invoke).toHaveBeenCalledOnce();
+});
 
 it('checks the computer, then opens its remote desktop', async () => {
   render(<TaskRemoteDesktopButton deviceId="remote" />);
@@ -165,6 +194,21 @@ it('does not recheck a definitive refusal on hover', async () => {
   fireEvent.mouseEnter(screen.getByRole('button'));
   await act(async () => {});
   expect(invoke).toHaveBeenCalledOnce();
+});
+
+it('hides the task shortcut while the computer says it has no remote desktop and restores it after an upgrade', async () => {
+  invoke.mockRejectedValue(
+    new Error("Error invoking remote method 'device-link:invoke': Error: [NOT_SUPPORTED] requestRemoteDesktop is not available on this Host"),
+  );
+  const view = render(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(screen.queryByRole('button')).toBeNull();
+  invoke.mockResolvedValue(capabilities);
+  fixture.devices = [{ ...device(), appVersion: '2' }];
+  view.rerender(<TaskRemoteDesktopButton deviceId="remote" />);
+  await act(async () => {});
+  expect(screen.getByRole('button', { name: 'Open remote desktop' })).toBeTruthy();
+  expect(invoke).toHaveBeenCalledTimes(2);
 });
 
 it('coalesces repeated clicks and explains a failed open in StrictMode', async () => {

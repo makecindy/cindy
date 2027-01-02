@@ -15,6 +15,10 @@
   ],
   "patches": [
     {
+      "file": "extension/src/browser-control-state.ts",
+      "desc": "expose live state to the synchronous Windows ownership boundary"
+    },
+    {
       "file": "extension/src/browser/cdp.ts",
       "desc": "let callers create automation-only tabs without activating the headed browser window"
     },
@@ -45,6 +49,10 @@
     {
       "file": "extension/src/browser/chrome.ts",
       "desc": "close Windows Chrome via CDP and wait for actual process exit before force-stop"
+    },
+    {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "wait briefly for managed Chrome process exit after SIGKILL"
     },
     {
       "file": "extension/src/browser/chrome.ts",
@@ -172,7 +180,11 @@
     },
     {
       "file": "extension/src/browser/server-context.availability.ts",
-      "desc": "register verified Windows Chrome before using the managed route"
+      "desc": "verify Windows launch ownership and retire failed managed Chrome restarts"
+    },
+    {
+      "file": "extension/src/browser/server-context.availability.ts",
+      "desc": "retry transient local macOS CDP failures before replacing a managed browser"
     },
     {
       "file": "extension/src/browser/server-context.selection.ts",
@@ -204,7 +216,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "08a3ca81c72e518b2c6886547d59d8f6c8611522e6327d040459db2b0fd73964",
+  "contentHash": "1826c132afda78f0bc969ca1840f62ec01da5f9a672c8c55594b1dbfd8f8853a",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

@@ -11,7 +11,7 @@ import {
   type CreateWorkerPopoverProps,
 } from '../../../src/renderer/features/cc-agent/CreateWorkerPopover';
 import { OrcaTeamEnableDialog, useOrcaTeamEnableRun } from '../../../src/renderer/features/cc-agent/OrcaTeamEnableDialog';
-import { OrcaTeamProgressViewContext } from '../../../src/renderer/features/cc-agent/OrcaTeamEnableChatCard';
+import { OrcaTeamCardActionsContext } from '../../../src/renderer/features/cc-agent/OrcaTeamEnableChatCard';
 import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
 import { ChatInput } from '../../../src/renderer/components/new-chat/ChatInput';
 import { useAttachments } from '../../../src/renderer/hooks/useAttachments';
@@ -126,13 +126,13 @@ function TeamChat({ viewId }: { viewId: string }) {
     listener => makerChatStore.subscribe('fixture-lead', listener),
     () => makerChatStore.getSnapshot('fixture-lead'),
   );
-  return <OrcaTeamProgressViewContext.Provider value={viewId}>
+  return <OrcaTeamCardActionsContext.Provider value={{ viewId }}>
     <div className="mx-auto w-full max-w-[760px] px-5 pt-8">
       {snapshot.messages.map(row => row.systemCardType && (
         <SystemCard key={row.clientId} cardType={row.systemCardType} data={row.systemCardData} sessionId="fixture-lead" />
       ))}
     </div>
-  </OrcaTeamProgressViewContext.Provider>;
+  </OrcaTeamCardActionsContext.Provider>;
 }
 
 function makeV5ComparisonRun(scenario: string, viewId: string, translate: (key: string) => string) {
@@ -423,7 +423,7 @@ function Fixture({ scenario }: { scenario: string }) {
   const [open, setOpen] = useState(scenario !== 'team-enable');
   const [enableFirst] = useState(createOrcaEnableRequest);
   const viewId = 'fixture-lead-view';
-  const { run } = useOrcaTeamEnableRun('fixture-lead', viewId);
+  const { blockingRun } = useOrcaTeamEnableRun('fixture-lead', viewId);
   const addWorker = scenario === 'add-worker';
   const newTaskTeam = scenario === 'new-task-worker-project';
   const remote = scenario === 'remote' || scenario === 'permission-remote-window-unavailable';
@@ -442,7 +442,8 @@ function Fixture({ scenario }: { scenario: string }) {
       submitLabel: t('orca.createWorker.enableCollabSubmit'),
       requireWorkerPermissionModeSupport: true,
     }),
-    executionDevicesEnabled: !remote,
+    sshRemote: scenario === 'ssh-favorite',
+    executionDevicesEnabled: !remote && scenario !== 'ssh-favorite',
     teamEnable: newTaskTeam ? {
       leadName: 'Cindy',
       newTask: {
@@ -457,13 +458,17 @@ function Fixture({ scenario }: { scenario: string }) {
   };
   return (
     <>
-    <button type="button" data-ui-page-control onClick={() => run ? orcaTeamEnableRuns.view(run, viewId) : setOpen(true)}>
+    <button type="button" data-ui-page-control onClick={() => blockingRun ? orcaTeamEnableRuns.view(blockingRun, viewId) : setOpen(true)}>
       Reopen
     </button>
     {scenario === 'team-enable' && <TeamChat viewId={viewId} />}
     {addWorker || scenario === 'draft' || newTaskTeam
       ? <CreateWorkerPopover {...props} />
-      : <OrcaTeamEnableDialog {...props} viewId={viewId} eligible={!remote} leadName="Cindy" enableFirst={enableFirst} onFirstCreated={() => {}} />}
+      : <OrcaTeamEnableDialog {...props} viewId={viewId}
+          favoritesContext={scenario === 'ssh-favorite'
+            ? { leadSessionId: 'fixture-lead', leadIsOnCurrentComputer: true, sshRemote: true }
+            : undefined}
+          eligible={!remote} leadName="Cindy" enableFirst={enableFirst} onFirstCreated={() => {}} />}
     </>
   );
 }
@@ -473,7 +478,7 @@ const capabilities = {
     ...model,
     displayName: model.name,
   })),
-  effortLevels: [],
+  effortLevels: [{ id: 'low', displayName: 'Low' }, { id: 'high', displayName: 'High' }],
   hasFastMode: false,
   supportsOrcaWorkerPermissionMode: true,
   permissionModes: [
@@ -516,15 +521,21 @@ void mountPage({
         ? { ...member, worktreeBranch: 'cindy/fixture-researcher' }
         : member);
     const pausedAppend = Promise.withResolvers<void>();
+    let rollbackAt: string | undefined;
     let rejectReviewer = teamEntry && (ctx.case === 'partial' || ctx.case.startsWith('append-partial'));
     let rejectDeveloper = ctx.case === 'append-permission-retry';
     const permissionDefault = ctx.case === 'permission-default' || ctx.case === 'permission-default-unavailable';
     const remoteWindowUnavailable = ctx.case === 'permission-remote-window-unavailable';
-    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || newTask || appendEntry) {
+    if (permissionDefault || remoteWindowUnavailable || ctx.case === 'reopen-draft' || newTask || appendEntry || ctx.case === 'ssh-favorite') {
       setDataOwnerGeneration('fixture-owner');
     }
     const owner = getDataOwnerGeneration();
     if (permissionDefault) localStorage.setItem('workerCreationPrefs', JSON.stringify({ workerPermissionMode: 'auto' }));
+    const favorite = ctx.case === 'ssh-favorite' ? {
+      ...appendFavorite,
+      members: appendFavorite.members.map(member => member.role === 'developer'
+        ? { ...member, agentDeviceId: 'share:studio' } : member),
+    } : appendFavorite;
     const savedUnavailable = ctx.case === 'saved-unavailable';
     commitProvidersSnapshot(beginProvidersRefresh(), {
       dataOwnerId: owner.dataOwnerId,
@@ -539,8 +550,8 @@ void mountPage({
         ? { ...lead, directory: '/projects/gone', baseRepo: null, branch: null, exists: false }
         : lead;
     return {
-      ...(appendEntry ? { orcaSavedTeams: {
-        get: async () => ({ ok: true, snapshot: { revision: 1, favorites: [appendFavorite], legacyImport: null }, canImport: false }),
+      ...(appendEntry || ctx.case === 'ssh-favorite' ? { orcaSavedTeams: {
+        get: async () => ({ ok: true, snapshot: { revision: 1, favorites: [favorite], legacyImport: null }, canImport: false }),
         apply: forbid('save an append plan'),
         onChanged: subscription('savedTeams'),
       } } : {}),
@@ -579,7 +590,12 @@ void mountPage({
         send: forbid('maker.send'),
         enableOrca: teamEntry
           ? async (_lead: string, options: { label: string }) => {
+              if (ctx.case === 'first-rollback') throw new Error('[ORCA_ENABLE_ROLLED_BACK] First Worker rolled back');
               await firstReceipt.promise;
+              if (ctx.case === 'local-rollback' && !rollbackAt) {
+                rollbackAt = new Date().toISOString();
+                throw new Error('[INTERNAL] Failed to create first member');
+              }
               return addTeamWorker(options.label);
             }
           : forbid('maker.enableOrca'),
@@ -591,7 +607,7 @@ void mountPage({
         getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
         onGlobalShortcutTrigger: subscription('shortcut'),
       } } : {}),
-      ghosts: { listSync: () => ({ ghosts: [] }) },
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
       deviceLink: {
         ...(newTask ? {
           getState: async () => ({ linkStatus: 'online' }),
@@ -634,7 +650,12 @@ void mountPage({
         },
       },
       localDb: {
-        ...(teamEntry ? { sessions: { list: async () => [] } } : {}),
+        ...(teamEntry ? { sessions: {
+          list: async () => [],
+          ...(ctx.case === 'local-rollback' ? {
+            get: async () => ({ id: 'fixture-lead', status: 'active', orcaRole: null }),
+          } : {}),
+        } } : {}),
         ...(ctx.case === 'buddies' ? {
           bots: { list: async () => buddies },
         } : {}),
@@ -642,7 +663,10 @@ void mountPage({
           ...(teamEntry || draftProjects ? {
             listWorkersByLeads: async () => ({ 'fixture-lead': appendEntry ? appendWorkers : teamWorkers }),
             getCollaborationSettings: async () => appendEntry ? { workerHardLimit: ['append-composer-limit', 'append-composer-archive'].includes(ctx.case) ? 2 : ctx.case === 'append-hard-limit' ? 3 : 6, workerSoftLimit: 4 } : { workerHardLimit: 5, workerSoftLimit: 3 },
-            getByLeadSession: async () => null,
+            getByLeadSession: async () => rollbackAt ? {
+              id: 'rolled-back', leadSessionId: 'fixture-lead', status: 'failed', createdAt: rollbackAt, completedAt: rollbackAt,
+              localWorkerCleanupConfirmed: true,
+            } : null,
             archiveWorker: async (_leadSessionId: string, workerId: string) => {
               const index = appendWorkers.findIndex(member => member.id === workerId);
               if (index === -1) throw new Error('Fixture worker not found');
@@ -733,6 +757,6 @@ void mountPage({
     const draftScenario = ctx.page === 'orca-new-task-worker-project' ? 'new-task-worker-project' : ctx.case;
     return ctx.page === 'orca-team-enable' && (ctx.case === 'new-task' || ctx.case === 'new-task-cancel')
       ? <NewTaskTeamFixture />
-      : <Fixture scenario={ctx.page === 'orca-team-enable' ? 'team-enable' : draftScenario} />;
+      : <Fixture scenario={ctx.page === 'orca-team-enable' && ctx.case !== 'ssh-favorite' ? 'team-enable' : draftScenario} />;
   },
 });

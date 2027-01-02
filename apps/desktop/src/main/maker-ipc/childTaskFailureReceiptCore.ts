@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { AgentEvent } from '@cindy/maker-core';
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   isAccountUsageLimitReachedText,
   isProviderSafetyRefusalError,
   parseAgentErrorCode,
@@ -16,7 +18,7 @@ import { isModelGroupConnectionOutOfCredit } from './botCandidateRecovery.js';
 import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
 import { readTaskResponsibilities } from './botTaskResponsibility.js';
 import type { ProductTurnFailureOwner } from './productTurnFailureOwner.js';
-import { resolveWorkerTerminalOutcome } from './sessionTurnActivityTracker.js';
+import { resolveProductTerminalOutcome } from './sessionTurnActivityTracker.js';
 import { runTaskActionRequest } from './taskActionAuthorization.js';
 import { waitForPendingTeammateTaskCreation } from './teammateRefusalReceipt.js';
 
@@ -87,6 +89,7 @@ function collectErrorText(error: unknown, data: RawErrorShape | null): string {
 export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTerminalFailureKind | null {
   if (error == null) return null;
   const data = asRecord(error);
+  if (data?.reason === ACP_ACTION_REQUIRED_REASON || data?.reason === ACP_POLICY_REFUSAL_REASON) return null;
   const text = collectErrorText(error, data);
   const reason = typeof data?.reason === 'string' ? data.reason : '';
   const sdkError = typeof data?.sdkError === 'string' ? data.sdkError : '';
@@ -155,8 +158,9 @@ export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTermi
 export function classifyChildTaskTerminalEventFailure(
   event: AgentEvent,
 ): ChildTaskTerminalFailureKind | null {
-  const outcome = resolveWorkerTerminalOutcome(event);
-  if (outcome.status !== 'error') return null;
+  const outcome = resolveProductTerminalOutcome(event);
+  const eventReason = asRecord(event.data)?.reason;
+  if (outcome.status !== 'error' || eventReason === ACP_ACTION_REQUIRED_REASON || eventReason === ACP_POLICY_REFUSAL_REASON) return null;
   return (
     classifyChildTaskTerminalFailure(event.data) ??
     (outcome.diagnostic ? classifyChildTaskTerminalFailure(outcome.diagnostic) : null)

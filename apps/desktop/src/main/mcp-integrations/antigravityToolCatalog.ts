@@ -7,7 +7,9 @@ import {
   isJSONRPCErrorResponse, isJSONRPCRequest, isJSONRPCResultResponse,
   type JSONRPCMessage, type RequestId, type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
+import type { Logger } from '@cindy/maker-core';
 import { ANTIGRAVITY_MCP_CLIENT_NAME } from '@cindy/maker-shared/branding';
+import { readAcpMcpInvocationId } from '@cindy/maker-core';
 import {
   collectNativeToolMedia,
   type NativeToolMedia,
@@ -27,6 +29,7 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['ghost_info', 'Inspect a Cindy plugin and its tools.'],
     ['ghost_call', 'Call a Cindy plugin tool.'],
     ['ghost_manual', 'Read a Cindy plugin manual.'],
+    ['ghost_market_search', 'Search plugin market.'],
     ['ghost_list', 'List installed Cindy plugins.'],
     ['connect_account', 'Show the sign-in button for a plugin or service account.'],
   ],
@@ -155,6 +158,32 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
   };
   const candidates = compacted.filter(tool => Number.isFinite(rank(tool.name)))
     .sort((a, b) => rank(a.name) - rank(b.name));
+  if (serverName === 'cindy_helper') {
+    const gateway = candidates.filter(tool => tool.name === 'list_tools' || tool.name === 'call_tool');
+    const questions = candidates.filter(tool => tool.name === 'ask_user_question_async');
+    const fallback = [describeDeclaration, runDeclaration];
+    if (sum([...gateway, ...questions, ...fallback]) > budgetBytes) {
+      const selected: Tool[] = [];
+      let remaining = budgetBytes;
+      for (const group of [fallback, questions, gateway]) {
+        const minimal = group.map(tool => ({ ...tool, description: undefined }));
+        const bytes = sum(minimal);
+        if (bytes > remaining) break;
+        remaining -= bytes;
+        selected.unshift(...minimal);
+      }
+      for (const tool of selected) {
+        const description = summaries.get(tool.name) ?? fallback.find(entry => entry.name === tool.name)?.description;
+        const extra = declarationBytes({ ...tool, description }) - declarationBytes(tool);
+        if (extra <= remaining) {
+          tool.description = description;
+          remaining -= extra;
+        }
+      }
+      const declared = new Set(selected.map(tool => tool.name));
+      return { tools: selected, hidden: own.filter(tool => !declared.has(tool.name)).map(tool => tool.name) };
+    }
+  }
   let used = declarationBytes(describeDeclaration) + declarationBytes(runDeclaration);
   const direct = new Set<string>();
   for (const tool of candidates) {
@@ -182,10 +211,36 @@ function textResult(text: string, isError = false) {
 export interface ObservedMcpToolCallResult {
   serverName: string;
   toolName: string;
+  invocationId?: string;
   input: unknown;
   fullText: string;
   isError: boolean;
   processMedia?: NativeToolMedia[];
+}
+
+export interface AntigravityCatalogClientDiagnostic {
+  clientNameExactMatch: boolean;
+  catalogTransportSelected: boolean;
+}
+
+export interface AntigravityCatalogProjectionDiagnostic {
+  budgetBytes: number;
+  hiddenToolCount: number;
+  originalToolCount: number;
+  projectedToolCount: number;
+  originalBytes: number;
+  projectedBytes: number;
+  compressed: boolean;
+  projectionSkipped: boolean;
+}
+
+export interface AntigravityCatalogDiagnostics {
+  onClientMatch?: (diagnostic: AntigravityCatalogClientDiagnostic) => void;
+  onToolsListProjection?: (diagnostic: AntigravityCatalogProjectionDiagnostic) => void;
+}
+
+function serializedToolListBytes(tools: Tool[]): number {
+  return Buffer.byteLength(JSON.stringify(tools), 'utf8');
 }
 
 const MAX_IN_FLIGHT_OBSERVED_CALLS = 256;
@@ -238,13 +293,21 @@ function extractMcpToolResponse(
   return null;
 }
 
+type CatalogFootprint = (bytes: number, trimmed: boolean) => void;
+
 class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTransport {
-  private readonly inFlightToolCalls = new Map<RequestId, { toolName: string; input: unknown }>();
+  private readonly listing = new AsyncLocalStorage<RequestId>();
+  private readonly inFlightToolCalls = new Map<RequestId, {
+    toolName: string;
+    input: unknown;
+    invocationId?: string | null;
+  }>();
 
   constructor(
     options: StreamableHTTPServerTransportOptions,
     protected readonly observedServerName: string,
     private readonly onToolCallResult?: (receipt: ObservedMcpToolCallResult) => void,
+    private readonly onCatalogFootprint?: CatalogFootprint,
   ) {
     super(options);
   }
@@ -252,21 +315,42 @@ class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTranspor
   override set onmessage(handler: Transport['onmessage']) {
     super.onmessage = handler && ((message, extra) => {
       if (this.onToolCallResult && isJSONRPCRequest(message) && message.method === 'tools/call') {
-        const params = message.params as { name?: unknown; arguments?: unknown } | undefined;
+        const params = message.params as { name?: unknown; arguments?: unknown; _meta?: unknown } | undefined;
         if (typeof params?.name === 'string' && params.name.length > 0) {
           if (this.inFlightToolCalls.size >= MAX_IN_FLIGHT_OBSERVED_CALLS && !this.inFlightToolCalls.has(message.id)) {
             const oldest = this.inFlightToolCalls.keys().next().value;
             if (oldest !== undefined) this.inFlightToolCalls.delete(oldest);
           }
-          this.inFlightToolCalls.set(message.id, { toolName: params.name, input: params.arguments });
+          this.inFlightToolCalls.set(message.id, {
+            toolName: params.name,
+            input: params.arguments,
+            invocationId: readAcpMcpInvocationId(params._meta),
+          });
         }
+      }
+      if (isJSONRPCRequest(message) && message.method === 'tools/list') {
+        return this.listing.run(message.id, () => handler(message, extra));
       }
       return handler(message, extra);
     });
   }
   override get onmessage(): Transport['onmessage'] { return super.onmessage; }
 
+  protected projectTools(tools: Tool[]): Tool[] { return tools; }
+
   override send(message: JSONRPCMessage, options?: TransportSendOptions) {
+    const listId = this.listing.getStore();
+    if (listId !== undefined && isJSONRPCResultResponse(message) && listId === message.id && Array.isArray(message.result.tools)) {
+      const original = message.result.tools as Tool[];
+      const tools = this.projectTools(original);
+      const result = { ...message.result, tools };
+      return super.send({ ...message, result }, options).then(() => {
+        this.onCatalogFootprint?.(
+          Buffer.byteLength(JSON.stringify(result), 'utf8'),
+          tools.length !== original.length || tools.some((tool, index) => tool !== original[index]),
+        );
+      });
+    }
     if (
       this.onToolCallResult &&
       (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) &&
@@ -276,11 +360,12 @@ class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTranspor
       if (pending) {
         this.inFlightToolCalls.delete(message.id);
         const extracted = extractMcpToolResponse(message);
-        if (extracted) {
+        if (extracted && pending.invocationId !== null) {
           this.onToolCallResult({
             serverName: this.observedServerName,
             toolName: pending.toolName,
             input: pending.input,
+            ...(pending.invocationId ? { invocationId: pending.invocationId } : {}),
             fullText: extracted.fullText,
             isError: extracted.isError,
             ...(extracted.processMedia?.length ? { processMedia: extracted.processMedia } : {}),
@@ -298,7 +383,6 @@ class ObservedStreamableHTTPServerTransport extends StreamableHTTPServerTranspor
 }
 
 class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport {
-  private readonly listing = new AsyncLocalStorage<RequestId>();
   private readonly definitions = new Map<string, Definition>();
   private hidden = new Set<string>();
   private helpers = false;
@@ -308,8 +392,11 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
     private readonly serverName: string,
     private readonly budgetBytes: number,
     onToolCallResult?: (receipt: ObservedMcpToolCallResult) => void,
+    private readonly diagnostics?: AntigravityCatalogDiagnostics,
+    private readonly logger?: Pick<Logger, 'info'>,
+    onCatalogFootprint?: CatalogFootprint,
   ) {
-    super(options, serverName, onToolCallResult);
+    super(options, serverName, onToolCallResult, onCatalogFootprint);
   }
 
   private unknownTool(name: unknown) {
@@ -319,8 +406,11 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
   private localResult(name: unknown, args: Record<string, unknown>) {
     if (name === DESCRIBE_TOOL) {
       if (args.name === undefined) {
+        const preferred = this.serverName === 'cindy_helper' ? PREFERRED.cindy_helper : undefined;
         return textResult(JSON.stringify([...this.definitions.values()].map(tool => ({
-          name: tool.name, summary: summarize(tool.description), declared: !this.hidden.has(tool.name),
+          name: tool.name,
+          summary: preferred?.find(([name]) => name === tool.name)?.[1] ?? summarize(tool.description),
+          declared: !this.hidden.has(tool.name),
         }))));
       }
       const definition = typeof args.name === 'string' ? this.definitions.get(args.name) : undefined;
@@ -335,7 +425,6 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
   override set onmessage(handler: Transport['onmessage']) {
     super.onmessage = handler && ((message, extra) => {
       if (!isJSONRPCRequest(message)) return handler(message, extra);
-      if (message.method === 'tools/list') return this.listing.run(message.id, () => handler(message, extra));
       const params = message.params as { name?: unknown; arguments?: unknown } | undefined;
       if (!this.helpers || message.method !== 'tools/call' || (params?.name !== DESCRIBE_TOOL && params?.name !== RUN_TOOL)) {
         return handler(message, extra);
@@ -366,20 +455,42 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
   }
   override get onmessage(): Transport['onmessage'] { return super.onmessage; }
 
-  override send(message: JSONRPCMessage, options?: TransportSendOptions) {
-    const listId = this.listing.getStore();
-    if (listId !== undefined && isJSONRPCResultResponse(message) && listId === message.id && Array.isArray(message.result.tools)) {
-      const original = message.result.tools as Tool[];
-      this.definitions.clear();
-      for (const { name, description, inputSchema } of original) this.definitions.set(name, { name, description, inputSchema });
-      const projection = original.some(tool => tool.name === DESCRIBE_TOOL || tool.name === RUN_TOOL)
-        ? { tools: original, hidden: [] }
-        : projectAntigravityCatalog(this.serverName, original, this.budgetBytes);
-      this.hidden = new Set(projection.hidden);
-      this.helpers = projection.tools !== original && projection.tools.some(tool => tool.name === DESCRIBE_TOOL);
-      return super.send({ ...message, result: { ...message.result, tools: projection.tools } }, options);
+  protected override projectTools(original: Tool[]): Tool[] {
+    const beforeBytes = original.reduce((total, tool) => total + declarationBytes(tool), 0);
+    this.definitions.clear();
+    for (const { name, description, inputSchema } of original) this.definitions.set(name, { name, description, inputSchema });
+    const projectionSkipped = original.some(tool => tool.name === DESCRIBE_TOOL || tool.name === RUN_TOOL);
+    const projection = projectionSkipped
+      ? { tools: original, hidden: [] }
+      : projectAntigravityCatalog(this.serverName, original, this.budgetBytes);
+    const afterBytes = projection.tools.reduce((total, tool) => total + declarationBytes(tool), 0);
+    this.logger?.info('antigravity tool catalog projection', {
+      serverName: this.serverName,
+      toolCount: original.length,
+      declaredToolCount: projection.tools.length,
+      hiddenToolCount: projection.hidden.length,
+      budgetBytes: this.budgetBytes,
+      beforeBytes,
+      afterBytes,
+    });
+    this.hidden = new Set(projection.hidden);
+    this.helpers = projection.tools !== original && projection.tools.some(tool => tool.name === DESCRIBE_TOOL);
+    const onToolsListProjection = this.diagnostics?.onToolsListProjection;
+    if (onToolsListProjection) {
+      const originalBytes = serializedToolListBytes(original);
+      const projectedBytes = serializedToolListBytes(projection.tools);
+      onToolsListProjection({
+        budgetBytes: this.budgetBytes,
+        hiddenToolCount: projection.hidden.length,
+        originalToolCount: original.length,
+        projectedToolCount: projection.tools.length,
+        originalBytes,
+        projectedBytes,
+        compressed: projectedBytes < originalBytes,
+        projectionSkipped,
+      });
     }
-    return super.send(message, options);
+    return projection.tools;
   }
 
   override close(): Promise<void> {
@@ -396,16 +507,33 @@ export function createCatalogTransport(
   serverNames: readonly string[],
   options: StreamableHTTPServerTransportOptions,
   onToolCallResult?: (receipt: ObservedMcpToolCallResult) => void,
+  diagnostics?: AntigravityCatalogDiagnostics,
+  logger?: Pick<Logger, 'info'>,
+  onCatalogFootprint?: CatalogFootprint,
 ): StreamableHTTPServerTransport {
-  if (clientName === ANTIGRAVITY_CLIENT_NAME) {
+  const clientHit = clientName === ANTIGRAVITY_CLIENT_NAME;
+  diagnostics?.onClientMatch?.({
+    clientNameExactMatch: clientHit,
+    catalogTransportSelected: clientHit,
+  });
+  logger?.info('antigravity tool catalog transport', {
+    serverName,
+    clientHit,
+    serverCount: serverNames.length,
+    ...(clientHit ? { budgetBytes: antigravityServerBudget(serverName, serverNames) } : {}),
+  });
+  if (clientHit) {
     return new AntigravityCatalogTransport(
       options,
       serverName,
       antigravityServerBudget(serverName, serverNames),
       onToolCallResult,
+      diagnostics,
+      logger,
+      onCatalogFootprint,
     );
   }
-  return onToolCallResult
-    ? new ObservedStreamableHTTPServerTransport(options, serverName, onToolCallResult)
+  return onToolCallResult || onCatalogFootprint
+    ? new ObservedStreamableHTTPServerTransport(options, serverName, onToolCallResult, onCatalogFootprint)
     : new StreamableHTTPServerTransport(options);
 }

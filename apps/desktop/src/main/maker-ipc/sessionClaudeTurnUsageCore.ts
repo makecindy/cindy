@@ -1,11 +1,11 @@
 import { companyModelTokens, takeCompanyTurn } from '../usage/companyTokenFacts.js';
-import { captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { captureSessionTurnUsageContext, decideSessionTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 
 import { createLogger } from '../logger.js';
 import { readClaudeApiKey } from './turnUsagePorts.js';
-import { recordSessionTurnSpend } from './turnUsagePorts.js';
+import { recordSessionTurnSpend, recordSessionTurnTokens } from './turnUsagePorts.js';
 import { recordSchedulerTurnCost, recordTurnUsageOnMessage } from './turnUsagePorts.js';
 import { recordModelMismatchOnMessage } from './turnUsagePorts.js';
 import {
@@ -20,6 +20,7 @@ import { getReferenceModelPricing, getCodexProviderSubscriptionValuePrice } from
 import {
   ClaudeOutputLagTimingGuard,
   computeModelUsageDeltas,
+  modelUsageTokenCount,
   type ModelUsageCumulative,
   type ModelUsageDeltaEntry,
 } from '../usage/modelUsageDelta.js';
@@ -99,7 +100,9 @@ export function recordSessionClaudeTurnUsage(
 ) {
   if (event.type === 'done' && event.source === 'claude-code') {
     let capacityBooking: Promise<void> | undefined;
-    const turnContext = deps.turnUsageContextBySession.get(session.id) ?? captureTurnUsageContext(session.id, undefined, 'claude-code', session.model);
+    let turnContext = deps.turnUsageContextBySession.get(session.id) ?? captureSessionTurnUsageContext(session, 'claude-code');
+    const decision = decideSessionTurnUsageContext(session, 'claude-code', turnContext);
+    const decided = decision instanceof Promise ? decision.then(context => { turnContext = context; }) : undefined;
     deps.turnUsageContextBySession.delete(session.id);
     const modelPromise =
       deps.turnModelPromiseBySession.get(session.id) ?? deps.readSessionModelForUsage(session.id);
@@ -221,7 +224,7 @@ export function recordSessionClaudeTurnUsage(
             (observedClaudeRoute != null
               ? observedClaudeRoute === 'subscription'
               : !readClaudeApiKey())));
-      const billingRoute: BillingRoute = session.remoteHostId
+      const billingRoute: BillingRoute = session.remoteHostId || turnContext.deviceRouteUnknown
         ? 'unknown'
         : isClaudeSubscriptionSession
           ? 'subscription'
@@ -246,24 +249,27 @@ export function recordSessionClaudeTurnUsage(
         turnContext.selectedModel && turnContext.selectedModel !== 'unknown'
           ? turnContext.selectedModel
           : undefined;
-      const { observedClaudeRoute, billingRoute } = resolveClaudeRouteMeta();
-      const mismatchProviderName = resolveModelMismatchProviderName({
-        providerId: turnContext.providerId,
-        providerName: turnContext.providerName,
-        subscriptionKind: turnContext.subscriptionKind,
-        observedClaudeRoute,
-        officialAnthropicApi: turnContext.officialAnthropicApi,
-        billingRoute,
-      });
+      const readMismatchProviderName = () => {
+        const { observedClaudeRoute, billingRoute } = resolveClaudeRouteMeta();
+        return resolveModelMismatchProviderName({
+          providerId: turnContext.providerId,
+          providerName: turnContext.providerName,
+          subscriptionKind: turnContext.subscriptionKind,
+          observedClaudeRoute,
+          officialAnthropicApi: turnContext.officialAnthropicApi,
+          billingRoute,
+        });
+      };
+      const mismatchProviderName = decided ? decided.then(readMismatchProviderName) : readMismatchProviderName();
       const selectedModelPromise = effectiveSelectedModel
         ? Promise.resolve(effectiveSelectedModel)
         : modelPromise;
       void selectedModelPromise
-        .then((selectedModel) => {
+        .then(async (selectedModel) => {
           const mismatch = detectClaudeModelMismatch(
             selectedModel,
             actualEntries,
-            mismatchProviderName,
+            mismatchProviderName instanceof Promise ? await mismatchProviderName : mismatchProviderName,
           );
           if (mismatch) {
             return recordModelMismatchOnMessage({
@@ -283,6 +289,7 @@ export function recordSessionClaudeTurnUsage(
       const recordedAt = Date.now();
       const deltas = modelUsageDeltas ?? [];
       capacityBooking = (async () => {
+        if (decided) await decided;
         const {
           sessionProviderForBilling,
           observedClaudeRoute,
@@ -335,6 +342,8 @@ export function recordSessionClaudeTurnUsage(
           cacheReadTokensDelta: item.deltas.cacheReadTokens,
           cacheCreateTokensDelta: item.deltas.cacheCreateTokens,
         }));
+        const tokenDelta = resolvedUsageDeltas.reduce((sum, delta) => sum + modelUsageTokenCount(delta), 0);
+        if (tokenDelta > 0) void recordSessionTurnTokens(session.id, tokenDelta);
         const modelUsageWrites: Promise<unknown>[] = [];
         let hasSubscriptionValueRow = false;
         let hasUnpricedNonStandardUsage = false;
@@ -492,6 +501,7 @@ export function recordSessionClaudeTurnUsage(
       const rawDelta =
         prevReportedCost === undefined ? 0 : Math.max(0, cumulative - prevReportedCost);
       void (async () => {
+        if (decided) await decided;
         let resolvedModel = 'unknown';
         try {
           const model = await modelPromise;
@@ -526,7 +536,7 @@ export function recordSessionClaudeTurnUsage(
           providerId,
           turnContext.accessKind,
         );
-        const route: BillingRoute = session.remoteHostId
+        const route: BillingRoute = session.remoteHostId || turnContext.deviceRouteUnknown
           ? 'unknown'
           : turnContext.subscriptionKind === 'claude' || observedRoute === 'subscription'
             ? 'subscription'

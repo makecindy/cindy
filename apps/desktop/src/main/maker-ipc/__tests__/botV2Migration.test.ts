@@ -66,6 +66,8 @@ vi.mock('../globalMemoryTidyRuntime.js', () => ({
 }));
 
 import { carryLegacyTodos, migrateTeammateToV2, migrateTeammatesToV2 } from '../botV2Migration.js';
+import { localBuddies } from '../localBuddies.js';
+import { buddiesWithUnconvertedRoutines } from '../v1RoutineHandoverCore.js';
 import { getDbClient } from '../../localDb/client/current.js';
 import { todoCheckRoutineId } from '../../bot-autonomy/todoCheckRoutine.js';
 
@@ -109,6 +111,29 @@ it('carries the teammate\'s own routines, drops retired built-ins and holds impo
   expect(h.moveMemory).toHaveBeenCalledWith({ botId: BOT, ownerRoot: h.root, workspace: path.join(home, 'workspace') });
 });
 
+it('converts routines an older version added after the upgrade and stops reporting them', async () => {
+  const file = path.join(h.root, 'routines', 'routines.json');
+  const save = (routines: Routine[]) => fs.writeFile(file, JSON.stringify({ routines, runs: [], next: {} }));
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  h.routines = [];
+  await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('migrated');
+  const added = [routine('added-later', { triggers: [] }), routine('follow', { builtin: 'follow-up' })];
+  h.routines = added;
+  await save(added);
+  vi.mocked(getDbClient).mockReturnValue({ drizzle: { select: () => ({ from: () => ({ where: async () => [{ id: BOT, name: 'Ada' }] }) }) } } as never);
+  const waiting = async () => buddiesWithUnconvertedRoutines(h.root, await localBuddies());
+  expect(await waiting()).toEqual([{ id: BOT, name: 'Ada' }]);
+  h.write.mockImplementationOnce(() => { throw new Error('disk full'); });
+  await expect(migrateTeammateToV2(BOT, h.root)).rejects.toThrow('disk full');
+  h.remove.mockImplementation((id: string) => save(added.filter(item => item.id !== id)));
+  await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('already');
+  expect(h.write).toHaveBeenLastCalledWith('added-later', false);
+  await save([added[1]!]);
+  expect(await waiting()).toEqual([]);
+  const archived = JSON.parse(await fs.readFile(path.join(h.root, 'bots', BOT, 'v1-archive', 'routines.json'), 'utf8')) as Routine[];
+  expect(archived.map(row => row.id)).toEqual(['added-later', 'follow']);
+});
+
 it('turns project mode back on for an upgraded teammate whose switch was turned off', async () => {
   await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('migrated');
   h.updateProfile.mockReset();
@@ -136,6 +161,38 @@ it('carries the open todos a V1 computer uploaded into the project, once', async
   const carryover = await fs.readFile(path.join(h.root, 'bots', BOT, 'workspace', 'CARRYOVER.md'), 'utf8');
   expect(carryover.match(/Ship the fix/g)).toHaveLength(1);
   expect(carryover).not.toContain('Done one');
+});
+
+it.each([
+  ['GBK', Buffer.from('2d20bcbcc4dccbb5c3f70a', 'hex')],
+  ['UTF-16 without a BOM', Buffer.from('- my own notes\n', 'utf16le')],
+])('keeps %s rules and carryover files untouched and puts the open todos in a new file once', async (_encoding, original) => {
+  const workspace = path.join(h.root, 'bots', BOT, 'workspace');
+  await fs.mkdir(workspace, { recursive: true });
+  await fs.writeFile(path.join(workspace, 'AGENTS.md'), original);
+  await fs.writeFile(path.join(workspace, 'CARRYOVER.md'), original);
+  const items = [{ title: 'Ship the fix', status: 'open' }];
+  await carryLegacyTodos(BOT, h.root, items);
+  await carryLegacyTodos(BOT, h.root, items);
+  for (const name of ['AGENTS.md', 'CARRYOVER.md']) {
+    expect((await fs.readFile(path.join(workspace, name))).toString('hex')).toBe(original.toString('hex'));
+  }
+  expect((await fs.readFile(path.join(workspace, 'CARRYOVER-2.md'), 'utf8')).match(/Ship the fix/g)).toHaveLength(1);
+  expect((await fs.readdir(workspace)).sort()).toEqual(['AGENTS.md', 'CARRYOVER-2.md', 'CARRYOVER.md']);
+});
+
+it('points readable rules at the new carryover file when the first one is not UTF-8', async () => {
+  const home = path.join(h.root, 'bots', BOT);
+  const workspace = path.join(home, 'workspace');
+  await fs.mkdir(workspace, { recursive: true });
+  await fs.writeFile(path.join(workspace, 'AGENTS.md'), 'my own rules\n');
+  const original = Buffer.from('2d20bcbcc4dccbb5c3f70a', 'hex');
+  await fs.writeFile(path.join(workspace, 'CARRYOVER.md'), original);
+  await fs.writeFile(path.join(home, 'todos.v1.json'), JSON.stringify({ items: [{ title: 'Ship it', status: 'open' }] }));
+  await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('migrated');
+  expect((await fs.readFile(path.join(workspace, 'CARRYOVER.md'))).equals(original)).toBe(true);
+  await expect(fs.readFile(path.join(workspace, 'CARRYOVER-2.md'), 'utf8')).resolves.toContain('Ship it');
+  await expect(fs.readFile(path.join(workspace, 'AGENTS.md'), 'utf8')).resolves.toMatch(/^my own rules\n[^]*`CARRYOVER-2\.md`/);
 });
 
 it('keeps routine runs, reports unreadable files and adds to an existing carryover', async () => {

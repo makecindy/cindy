@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
-import { ChevronRight } from 'lucide-react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import type { MobileUsageWidgetSnapshot as Snapshot } from '@cindy/maker-shared/device-link-contract';
+import type {
+  MobileUsageWidgetProviderBalance as ProviderBalance,
+  MobileUsageWidgetRoute as Route,
+  MobileUsageWidgetSnapshot as Snapshot,
+} from '@cindy/maker-shared/device-link-contract';
 import { buildAllComputersUsageView, type AllComputersUsageView } from './allComputersUsage';
+import { MainWindowOptionButton } from '@/components/MobilePrimitives';
+import { quotaOverviewSources, quotaTabs } from './usageQuota';
 import { UsageQuotaColumns } from './UsageQuotaColumns';
 import { CountUp, useOpeningMotion } from './usageOpeningMotion';
 import { Text } from '@/components/AppText';
@@ -95,19 +101,23 @@ function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: stri
     { label: 'Pi', color: colors.taskTagTeal, index: 2 },
     { label: pluginEngine, color: colors.taskTagPurple, index: 4 },
     { label: other, color: colors.taskTagGray, index: 3 }].map(bucket => ({
-    ...bucket, rest: false, value: (day: Snapshot['usage']['daily'][number]) => (day.tokens[bucket.index] ?? 0),
+    ...bucket, rest: bucket.index === 3, value: (day: Snapshot['usage']['daily'][number]) => (day.tokens[bucket.index] ?? 0),
   }));
 }
+
+type ModelTotal = { name: string; tokens: number };
 
 function usageSeries(usage: Snapshot['usage'], colors: ThemeColors, other: string, pluginEngine: string) {
   const buckets = chartBuckets(usage, colors, other, pluginEngine).map(bucket => ({ ...bucket,
     tokens: usage.daily.reduce((total, day) => total + bucket.value(day), 0) })).filter(bucket => bucket.tokens > 0);
-  if (buckets.length <= 4) return buckets;
+  if (buckets.length <= 4) return { series: buckets, hidden: [] as ModelTotal[] };
   const kept = new Set(buckets.filter(bucket => !bucket.rest).sort((a, b) => b.tokens - a.tokens).slice(0, 3));
   const merged = buckets.filter(bucket => !kept.has(bucket));
-  return [...buckets.filter(bucket => kept.has(bucket)), { label: other, color: colors.taskTagGray, index: -1, rest: true,
+  const hidden = merged.filter(bucket => !bucket.rest).map(bucket => ({ name: bucket.label, tokens: bucket.tokens }));
+  const series = [...buckets.filter(bucket => kept.has(bucket)), { label: other, color: colors.taskTagGray, index: -1, rest: true,
     tokens: sum(merged.map(bucket => bucket.tokens)),
     value: (day: Snapshot['usage']['daily'][number]) => sum(merged.map(bucket => bucket.value(day))) }];
+  return { series, hidden };
 }
 
 function HistoryBars({ snapshot, small = false }: { snapshot: Snapshot; small?: boolean }) {
@@ -115,7 +125,7 @@ function HistoryBars({ snapshot, small = false }: { snapshot: Snapshot; small?: 
   const days = snapshot.usage.daily.slice(-30);
   const max = Math.max(1, ...days.map(day => sum(day.tokens)));
   const { t } = useTranslation();
-  const series = usageSeries(snapshot.usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
+  const { series } = usageSeries(snapshot.usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
   const height = small ? 28 : 108;
   const average = days.length ? days.reduce((total, day) => total + sum(day.tokens), 0) / days.length : 0;
   return <View style={{ flexDirection: 'row', gap: small ? 2 : 3, height, alignItems: 'flex-end' }}>
@@ -137,29 +147,77 @@ function TokenScope({ scope, name }: { scope: Snapshot['usage']['scope']; name?:
   </Text>;
 }
 
+const DRAWER_PAGE_SIZE = 4;
+
 export function DrawerUsage({ onOpen }: { onOpen(): void }) {
   const state = useAutomaticUsage();
   const snapshot = state?.kind === 'snapshot' ? state.snapshot : null;
   const { t, i18n } = useTranslation();
   const s = useThemedStyles(styles);
   const { colors } = useTheme();
-  const accounts = snapshot?.sources.filter(source => source.kind === 'subscription') ?? [];
-  const preview = accounts.slice(0, 4);
+  const [allSubscriptions, setAllSubscriptions] = useState(false);
+  const [page, setPage] = useState(0);
+  const overviewAccounts = snapshot ? quotaOverviewSources(snapshot).filter(source => source.kind === 'subscription') : [];
+  const allAccounts = snapshot ? snapshot.sources.filter(source => source.kind === 'subscription') : [];
+  const showingAll = allSubscriptions && allAccounts.length > 0;
+  const accounts = showingAll ? allAccounts : overviewAccounts;
+  const pageCount = showingAll ? Math.max(1, Math.ceil(allAccounts.length / DRAWER_PAGE_SIZE)) : 1;
+  const currentPage = Math.min(page, pageCount - 1);
+  const preview = showingAll
+    ? allAccounts.slice(currentPage * DRAWER_PAGE_SIZE, (currentPage + 1) * DRAWER_PAGE_SIZE)
+    : accounts.slice(0, DRAWER_PAGE_SIZE);
+  const activeScope = snapshot?.routing?.scopes.find(scope => scope.id === snapshot.routing?.defaultScope);
   const day = snapshot?.usage.daily.at(-1);
   const staleNotice = useStaleNotice(snapshot);
   const opening = useOpeningMotion();
+  const chooseMode = (next: boolean, event: { stopPropagation?: () => void }) => {
+    event.stopPropagation?.();
+    if (next && allAccounts.length === 0) return;
+    setAllSubscriptions(next);
+    setPage(0);
+  };
+  const turnPage = (event: { stopPropagation?: () => void }) => {
+    event.stopPropagation?.();
+    setPage((currentPage + 1) % pageCount);
+  };
   return <Pressable accessibilityRole="button" onPress={onOpen} testID="home.chromeDrawer.usage"
     style={({ pressed }) => [s.drawer, pressed && { backgroundColor: colors.surfaceChip }]}>
     <View style={s.between}><Text style={s.section}>{t('devices.usageTitle')}</Text>
       <ChevronRight size={iconSize.md} color={colors.textSecondary} /></View>
-    {snapshot && preview.length > 0 ? <View style={s.compactPlans}>
-      <View style={s.between}><Text style={s.meta}>{t('devices.usagePlans')}</Text>
+    {snapshot && (accounts.length > 0 || allAccounts.length > 0) ? <View style={s.compactPlans}>
+      <View style={s.between}><Text style={s.meta}>{showingAll
+        ? t('devices.usageAllSubscriptions')
+        : activeScope?.id === 'routes' ? activeScope.label : t('devices.usagePlans')}</Text>
         <View style={s.legendItem}>
           {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}
-          {accounts.length > preview.length && <Text style={s.meta}>+{accounts.length - preview.length}</Text>}
+          {!showingAll && accounts.length > preview.length && <Text style={s.meta}>+{accounts.length - preview.length}</Text>}
         </View></View>
-      <UsageQuotaColumns sources={preview} strings={snapshot.strings} compact stale={!!staleNotice} palette="panel"
-        opening={opening} locale={snapshot.locale} />
+      <View style={s.modeRow}>
+        <Pressable accessibilityRole="tab" accessibilityState={{ selected: !showingAll }}
+          testID="home.chromeDrawer.usage.mode.summary" onPress={event => chooseMode(false, event)}
+          style={[s.modeOption, !showingAll && s.modeOptionActive]}>
+          <Text numberOfLines={1} style={[s.modeLabel, !showingAll && s.modeLabelActive]}>{t('devices.usageSummary')}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="tab" accessibilityState={{ selected: showingAll, disabled: allAccounts.length === 0 }}
+          testID="home.chromeDrawer.usage.mode.all" onPress={event => chooseMode(!showingAll, event)}
+          style={[s.modeOption, showingAll && s.modeOptionActive]}>
+          <Text numberOfLines={1} style={[s.modeLabel, showingAll && s.modeLabelActive]}>{t('devices.usageAllSubscriptions')}</Text>
+        </Pressable>
+      </View>
+      {preview.length > 0 && <UsageQuotaColumns sources={preview} strings={snapshot.strings} compact stale={!!staleNotice} palette="panel"
+        opening={opening} locale={snapshot.locale} />}
+      {showingAll && pageCount > 1 && <View style={s.pagerRow}>
+        <Text style={s.meta} testID="home.chromeDrawer.usage.page">{currentPage + 1}/{pageCount}</Text>
+        <Pressable accessibilityRole="button" testID="home.chromeDrawer.usage.nextPage"
+          accessibilityLabel={t(currentPage + 1 >= pageCount ? 'devices.usagePageFirst' : 'devices.usagePageNext')}
+          accessibilityValue={{ text: t('devices.usagePageProgress', { page: currentPage + 1, count: pageCount }) }}
+          onPress={turnPage} style={s.pagerButton}>
+          <Text numberOfLines={1} style={s.pagerLabel}>
+            {t(currentPage + 1 >= pageCount ? 'devices.usagePageFirst' : 'devices.usagePageNext')}
+          </Text>
+          <ChevronRight size={iconSize.xs} color={colors.textSecondary} />
+        </Pressable>
+      </View>}
     </View> : null}
     {day && state?.kind === 'snapshot' ? <View style={preview.length > 0 ? s.usageDivider : undefined}>
       <View style={s.between}>
@@ -191,6 +249,42 @@ function dailyEstimateLabel(
   return missing ? formatted + ' · ' + t('session.menu.usage.partialEstimate') : formatted;
 }
 
+function OtherModels({ total, hidden, tail, children }: {
+  total: number; hidden: ModelTotal[]; tail?: ModelTotal[]; children: React.ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const { t, i18n } = useTranslation();
+  const { colors } = useTheme();
+  const s = useThemedStyles(styles);
+  const rows = [...hidden];
+  if (expanded) {
+    let missing = total - sum(hidden.map(row => row.tokens));
+    if (Array.isArray(tail) && tail.every(row => typeof row?.name === 'string' && row.name.trim()
+      && Number.isFinite(row.tokens) && row.tokens > 0)) {
+      const reported = sum(tail.map(row => row.tokens));
+      if (reported <= missing) {
+        rows.push(...tail);
+        missing -= reported;
+      }
+    }
+    rows.sort((a, b) => b.tokens - a.tokens);
+    if (missing > 0) rows.push({ name: t('message.usageCost.unavailable'), tokens: missing });
+  }
+  return <View>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}
+      style={[s.between, s.otherToggle]}>
+      {children}
+      <ChevronRight size={iconSize.sm} color={colors.textSecondary} style={expanded ? s.expanded : undefined} />
+    </Pressable>
+    {expanded && <View style={s.details}>
+      {rows.map(({ name, tokens }, index) => <View key={index} style={s.between}>
+        <Text style={[s.meta, s.modelName]}>{name}</Text>
+        <Text style={s.meta}>{compact(tokens, i18n.language)}</Text>
+      </View>)}
+    </View>}
+  </View>;
+}
+
 function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -198,7 +292,7 @@ function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string 
   const { usage, strings } = snapshot;
   const day = usage.daily.at(-1);
   const money = (amount: number) => snapshot.moneySymbol + amount.toLocaleString(i18n.language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const grouped = usageSeries(usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
+  const { series: grouped, hidden } = usageSeries(usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
   const series = [...grouped].sort((a, b) => (a.index < 0 ? 1 : b.index < 0 ? -1 : b.tokens - a.tokens));
   const periodTotal = usage.daily.reduce((total, item) => total + sum(item.tokens), 0);
   return <View style={s.card}>
@@ -214,29 +308,92 @@ function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string 
       <View style={s.breakdown}>
         <View style={s.between}><Text style={s.section}>{t('session.menu.usage.totalTokens')}</Text>
           <Text style={s.section}>{compact(periodTotal, i18n.language)}</Text></View>
-        {series.map((item, index) => <View key={index} style={s.between}>
-          <View style={s.legendItem}><View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: item.color }} />
-            <Text style={s.meta}>{item.label}</Text></View>
-          <Text style={s.meta}>{Math.round(item.tokens / periodTotal * 100)}% · {compact(item.tokens, i18n.language)}</Text>
-        </View>)}
+        {series.map(item => {
+          const label = <>
+            <View style={[s.legendItem, s.modelName]}><View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: item.color }} />
+              <Text style={[s.meta, s.modelName]}>{item.label}</Text></View>
+            <Text style={s.meta}>{Math.round(item.tokens / periodTotal * 100)}% · {compact(item.tokens, i18n.language)}</Text>
+          </>;
+          return item.rest
+            ? <OtherModels key={item.index} total={item.tokens} hidden={hidden} tail={usage.otherModelTokens}>{label}</OtherModels>
+            : <View key={item.index} style={s.between}>{label}</View>;
+        })}
       </View>
     </> : <Text style={s.meta}>{t('session.menu.usage.unavailable')}</Text>}
   </View>;
+}
+
+function QuotaBrowser({ snapshot, accounts, stale }: {
+  snapshot: Snapshot; accounts: Snapshot['sources']; stale: boolean;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const s = useThemedStyles(styles);
+  const [selection, setSelection] = useState<{ scope: string; path: string[] }>();
+  const tabs = quotaTabs(snapshot, accounts);
+  const active = tabs.find(tab => tab.id === selection?.scope)
+    ?? tabs.find(tab => tab.id === snapshot.routing?.defaultScope) ?? tabs[0];
+  let rows: Route[] = active?.sources ?? accounts;
+  const path: Route[] = [];
+  if (active && selection?.scope === active.id) {
+    for (const id of selection.path) {
+      const node = rows.find(row => row.id === id);
+      if (!node?.children?.length) break;
+      path.push(node);
+      rows = node.children;
+    }
+  }
+  const parent = path.at(-1);
+  const navigate = (nodes: Route[]) => {
+    if (active) setSelection({ scope: active.id, path: nodes.map(node => node.id) });
+  };
+  return <>
+    {tabs.length > 1 && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.tabs}>
+      {tabs.map(tab => <MainWindowOptionButton key={tab.id} label={tab.label} accessibilityRole="tab"
+        testID={`usage.quota.${tab.id}`} selected={tab === active}
+        onPress={() => setSelection({ scope: tab.id, path: [] })} />)}
+    </ScrollView>}
+    {parent && <Pressable accessibilityRole="button" testID="usage.quota.back"
+      accessibilityLabel={t('shared.back')} onPress={() => navigate(path.slice(0, -1))} style={s.back}>
+      <ChevronLeft size={iconSize.md} color={colors.textPrimary} />
+      <Text numberOfLines={1} style={s.deviceName}>{parent.title ?? parent.name}</Text>
+      <Text style={s.meta}>{parent.value}{parent.unit}</Text>
+    </Pressable>}
+    <UsageQuotaColumns sources={rows} strings={snapshot.strings} stale={stale}
+      onOpen={node => navigate([...path, node])} />
+  </>;
+}
+
+function ProviderBalances({ rows }: {
+  rows?: (ProviderBalance & { deviceId?: string; deviceName?: string })[];
+}) {
+  const s = useThemedStyles(styles);
+  const { t, i18n } = useTranslation();
+  return <>{rows?.map(row => (
+    <View key={JSON.stringify([row.deviceId, row.providerId, row.currency])}>
+      <View style={s.between}>
+        <Text style={[s.meta, { flexShrink: 1 }]}>{row.deviceName ? `${row.name} · ${row.deviceName}` : row.name}</Text>
+        <Text style={s.meta}>{`${row.currency} ${row.totalBalance}`}</Text>
+      </View>
+      <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(row.fetchedAtMs).toLocaleString(i18n.language) })}</Text>
+    </View>
+  ))}</>;
 }
 
 export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
   const { t, i18n } = useTranslation();
   const s = useThemedStyles(styles);
   const { user } = useAuth();
-  const { sources, strings } = snapshot;
+  const { sources } = snapshot;
   const staleNotice = useStaleNotice(snapshot);
   const accounts = sources.filter(source => source.kind === 'subscription');
+  const hasQuota = accounts.length > 0 || snapshot.routing?.scopes.some(scope =>
+    scope.sources.some(source => source.kind === 'subscription'));
   return <View style={{ gap: spacing.lg }}>
-    {name ? <Text style={s.section}>{name}</Text> : null}
-    {accounts.length > 0 && <View style={s.card}>
+    {hasQuota && <View style={s.card}>
       <View style={s.between}><Text style={s.section}>{t('devices.usagePlans')}</Text>
         {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}</View>
-      <UsageQuotaColumns sources={accounts} strings={strings} stale={!!staleNotice} />
+      <QuotaBrowser snapshot={snapshot} accounts={accounts} stale={!!staleNotice} />
     </View>}
     <UsageTokenCard snapshot={snapshot} name={name} />
     {sources.filter(source => source.kind === 'balance' && (source.value != null || source.label != null)).map(source => (
@@ -245,6 +402,7 @@ export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: 
         <Text style={s.meta}>{source.value ?? source.label}</Text>
       </View>
     ))}
+    <ProviderBalances rows={snapshot.providerBalances} />
     {snapshot.updatedAtMs != null && <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(snapshot.updatedAtMs).toLocaleString(i18n.language) })}</Text>}
   </View>;
 }
@@ -284,7 +442,7 @@ export function AllComputersUsageDashboard({
             <Text style={s.deviceName} numberOfLines={1}>{section.deviceName}</Text>
             {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}
           </View>
-          <UsageQuotaColumns sources={section.sources} strings={section.snapshot.strings} stale={!!staleNotice} />
+          <QuotaBrowser snapshot={section.snapshot} accounts={section.sources} stale={!!staleNotice} />
         </View>;
       })}
       {(view.outdatedDevices.length > 0 || view.waitingDevices.length > 0) && (
@@ -313,6 +471,7 @@ export function AllComputersUsageDashboard({
         <Text style={s.meta}>{item.source.value ?? item.source.label}</Text>
       </View>;
     })}
+    <ProviderBalances rows={view.providerBalances} />
     {view.latestUpdatedAtMs != null && (
       <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(view.latestUpdatedAtMs).toLocaleString(i18n.language) })}</Text>
     )}
@@ -323,10 +482,20 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   card: { backgroundColor: c.surfaceElevated, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, paddingHorizontal: spacing.lg, paddingVertical: spacing.xl, gap: spacing.lg },
   drawer: { backgroundColor: c.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, borderRadius: radius.container, padding: spacing.lg, gap: spacing.md },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  tabs: { flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
+  back: { flexDirection: 'row', gap: spacing.xs, alignItems: 'center', minHeight: 44 },
   scope: { flexShrink: 1, textAlign: 'right' },
   usageStrip: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.xl },
   spark: { flex: 1, paddingBottom: spacing.xs },
   compactPlans: { gap: spacing.sm },
+  modeRow: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', padding: 2, borderRadius: radius.pill, backgroundColor: c.surfaceChip },
+  modeOption: { minHeight: 32, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radius.pill, justifyContent: 'center', flexShrink: 1 },
+  modeOptionActive: { backgroundColor: c.surfaceElevated },
+  modeLabel: { fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, color: c.textSecondary },
+  modeLabelActive: { color: c.textPrimary },
+  pagerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: spacing.sm },
+  pagerButton: { flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 36, paddingHorizontal: spacing.sm, borderRadius: radius.pill, backgroundColor: c.surfaceChip, flexShrink: 1 },
+  pagerLabel: { fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, color: c.textPrimary, flexShrink: 1 },
   usageDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, paddingTop: spacing.sm },
   deviceSection: { gap: spacing.md },
   deviceSectionDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, paddingTop: spacing.lg },
@@ -339,4 +508,8 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   hero: { fontSize: typeScale.largeTitle, lineHeight: lineHeight.largeTitle, fontWeight: fontWeight.semibold, color: c.textPrimary, fontVariant: ['tabular-nums'] },
   breakdown: { gap: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, paddingTop: spacing.md },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  modelName: { flex: 1 },
+  otherToggle: { minHeight: 44 },
+  expanded: { transform: [{ rotate: '90deg' }] },
+  details: { paddingLeft: spacing.md, gap: spacing.sm },
 });

@@ -456,6 +456,7 @@ describe('SplashScreen wave4 统一面板', () => {
       'databaseCleanup.cancellingAction',
       'databaseCleanup.finalizingAction',
       'databaseCleanup.cancelHint',
+      'databaseCleanup.recoveryHint',
       'databaseCleanup.cancellingHint',
       'databaseCleanup.finalizingHint',
     ];
@@ -638,30 +639,58 @@ describe('SplashScreen wave4 统一面板', () => {
       'splash.databaseCleanup.elapsedAndRemaining',
     );
     expect(screen.queryByTestId('window-controls')).toBeNull();
+    expect(screen.getByTestId('database-cleanup-safety-hint').textContent).toBe(
+      'splash.databaseCleanup.cancelHint',
+    );
     fireEvent.click(screen.getByTestId('database-cleanup-cancel'));
     await waitFor(() => expect(api.cancelStartup).toHaveBeenCalledTimes(1));
   });
 
-  it('disables cancellation while the compacted database is being installed', async () => {
-    installDatabaseCleanupApi({
+  it('explains why startup database recovery cannot be cancelled', async () => {
+    const api = installDatabaseCleanupApi({
       requestId: 'request-1',
-      phase: 'finalizing',
-      progress: 96,
+      phase: 'preparing',
+      progress: 1,
       cancellable: false,
-      startedAt: Date.now() - 5_000,
+      startedAt: Date.now(),
       updatedAt: Date.now(),
-      estimatedTotalMs: 6_000,
+      estimatedTotalMs: 12_000,
     });
     mocks.coverHeld = true;
     renderSplash('splash_done');
 
     const cancel = await screen.findByTestId('database-cleanup-cancel');
     expect((cancel as HTMLButtonElement).disabled).toBe(true);
-    expect(cancel.textContent).toBe('splash.databaseCleanup.finalizingAction');
+    fireEvent.click(cancel);
+    expect(api.cancelStartup).not.toHaveBeenCalled();
     expect(screen.getByTestId('database-cleanup-safety-hint').textContent).toBe(
-      'splash.databaseCleanup.finalizingHint',
+      'splash.databaseCleanup.recoveryHint',
     );
   });
+
+  it.each(['finalizing', 'cancelling'] as const)(
+    'keeps the dedicated action and hint while %s',
+    async (phase) => {
+      installDatabaseCleanupApi({
+        requestId: 'request-1',
+        phase,
+        progress: 96,
+        cancellable: false,
+        startedAt: Date.now() - 5_000,
+        updatedAt: Date.now(),
+        estimatedTotalMs: 6_000,
+      });
+      mocks.coverHeld = true;
+      renderSplash('splash_done');
+
+      const cancel = await screen.findByTestId('database-cleanup-cancel');
+      expect((cancel as HTMLButtonElement).disabled).toBe(true);
+      expect(cancel.textContent).toBe(`splash.databaseCleanup.${phase}Action`);
+      expect(screen.getByTestId('database-cleanup-safety-hint').textContent).toBe(
+        `splash.databaseCleanup.${phase}Hint`,
+      );
+    },
+  );
 
   it('shows startup buddy workspace migration progress and keeps splash mounted until finished', async () => {
     let listener:

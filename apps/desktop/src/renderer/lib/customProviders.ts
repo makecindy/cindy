@@ -115,7 +115,7 @@ export function providerViewToCustomProviderConfig(p: ProviderView): CustomProvi
   const runtimes: CustomProviderConfig['runtimes'] = {};
   for (const agent of p.agents) {
     const routing = p.routing[agent];
-    const models = p.models[agent] ?? [];
+    const models = (p.models[agent] ?? []).filter(model => !model.presetMedia);
     const catalogPresetId = routing?.catalogPresetId ?? models[0]?.catalogPresetId;
     runtimes[agent] = {
       baseUrl: routing?.upstream ?? '',
@@ -155,7 +155,8 @@ export function appendDiscoveredCustomProviderModels(
   discoveryUrl?: string,
 ): { models: ProviderRuntimeModelConfig[]; addedIds: string[] } {
   let prior = existing;
-  if (discoveryUrl && isOpenRouterModelsUrl(discoveryUrl)) {
+  const openRouterCatalog = !!discoveryUrl && isOpenRouterModelsUrl(discoveryUrl);
+  if (openRouterCatalog) {
     const actual = new Map(discovered.map(model => [model.id, model]));
     const canonicalId = (model: ProviderRuntimeModelConfig) => {
       if (actual.has(model.id) || !model.discoveredMetadata || model.nameExplicit || model.route || model.piApi || !model.id.startsWith('anthropic/')) return model.id;
@@ -173,7 +174,7 @@ export function appendDiscoveredCustomProviderModels(
     prior = [...normalized.values()];
   }
   const listed = new Set(discovered.map((model) => model.id));
-  const models = mergeDiscoveredRuntimeModels(prior, discovered).map((model) => {
+  const models = mergeDiscoveredRuntimeModels(prior, discovered, false, openRouterCatalog).map((model) => {
     if (!listed.has(model.id)) return model;
     const { missingUpstream: _missing, ...rest } = model;
     return !rest.nameExplicit && !rest.route ? { ...rest, listedUpstream: true as const } : rest;

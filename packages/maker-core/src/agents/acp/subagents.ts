@@ -13,6 +13,7 @@ interface Child {
   taskId: string;
   title?: string;
   description?: string;
+  summary?: string;
   cwd?: string;
   directories?: string[];
   confirmedRunning?: boolean;
@@ -32,6 +33,7 @@ function textOf(value: unknown): string {
   const block = asRecord(value);
   return block.type === 'text' && typeof block.text === 'string' ? block.text : '';
 }
+const MAX_SUMMARY_CHARS = 8 * 1024;
 
 export class AcpSubagents {
   private readonly children = new Map<string, Child>();
@@ -75,6 +77,7 @@ export class AcpSubagents {
           reportedActivity: child.reportedActivity,
           title: child.title,
           description: child.description,
+          ...(child.summary !== undefined ? { summary: child.summary } : {}),
           subagentObservation: {
             kind,
             logicalSubagentId: child.taskId,
@@ -89,6 +92,19 @@ export class AcpSubagents {
 
   private write(child: Child, entries: Entry[]) {
     if (entries.length) this.update(child, child.status === 'running' ? 'progress' : 'terminal', entries);
+  }
+
+  private finalReply(child: Child): string | undefined {
+    let reply: string | undefined;
+    for (const message of child.messages.values()) {
+      if (message.role !== 'subagent') continue;
+      const text = message.content.trim();
+      if (text) reply = text;
+    }
+    if (!reply) return undefined;
+    return reply.length <= MAX_SUMMARY_CHARS
+      ? reply
+      : `${reply.slice(0, MAX_SUMMARY_CHARS - 1)}…`;
   }
 
   private flush(child: Child) {
@@ -124,6 +140,21 @@ export class AcpSubagents {
       };
       this.children.set(id, child);
     }
+    const state = asRecord(update.state);
+    const resumed =
+      !replay &&
+      !first &&
+      child.status !== 'running' &&
+      (state.state === 'running' || state.state === 'requires_action');
+    if (resumed) {
+      this.flush(child);
+      child.messages.clear();
+      child.dirty.clear();
+      child.segment = undefined;
+      child.summary = '';
+    }
+    const previousTitle = child.title;
+    const previousDescription = child.description;
     if ('title' in update) child.title = asNonEmptyString(update.title);
     if ('description' in update) child.description = asNonEmptyString(update.description);
     if ('cwd' in update) child.cwd = asNonEmptyString(update.cwd);
@@ -139,11 +170,31 @@ export class AcpSubagents {
           data: {
             toolUseId: child.taskId,
             toolName: 'acp:subagent',
-            input: { name: child.title ?? id, description: child.description },
+            input: {
+              ...(child.title ? { name: child.title } : {}),
+              ...(child.description ? { description: child.description } : {}),
+            },
           },
         },
       ]);
-    const state = asRecord(update.state);
+    else if (
+      (child.title !== previousTitle || child.description !== previousDescription) &&
+      (child.title || child.description)
+    )
+      this.emit([
+        {
+          type: 'tool_use',
+          data: {
+            toolUseId: child.taskId,
+            toolName: 'acp:subagent',
+            input: {
+              ...(child.title ? { name: child.title } : {}),
+              ...(child.description ? { description: child.description } : {}),
+            },
+            acpInputPatch: true,
+          },
+        },
+      ]);
     if ('state' in update) {
       child.confirmedRunning = state.state === 'running' || state.state === 'requires_action';
       if (state.state === 'requires_action') child.reportedActivity = 'requires_action';
@@ -151,11 +202,15 @@ export class AcpSubagents {
       else if (state.state === 'idle' || state.state === 'running') child.reportedActivity = 'observed';
       else child.reportedActivity = 'unknown';
     }
+    if (resumed) {
+      this.emit([{ type: 'tool_result_full', data: { toolUseId: child.taskId, fullText: '', isError: false } }]);
+    }
     if (state.state === 'idle') {
       this.flush(child);
       child.segment = undefined;
       child.status =
         state.stopReason === 'error' ? 'failed' : state.stopReason === 'cancelled' ? 'stopped' : 'completed';
+      child.summary = this.finalReply(child) ?? '';
     } else if (state.state === 'running' || state.state === 'requires_action') child.status = 'running';
     this.update(child, first || child.status === 'running' ? 'spawn' : 'terminal');
     if (state.state === 'idle')
@@ -164,7 +219,7 @@ export class AcpSubagents {
           type: 'tool_result_full',
           data: {
             toolUseId: child.taskId,
-            fullText: '',
+            fullText: child.summary ?? '',
             isError: child.status === 'failed',
           },
         },
@@ -215,13 +270,16 @@ export class AcpSubagents {
       child.messages.set(key, current);
       child.dirty.add(key);
       if (!child.timer) {
-        child.timer = setTimeout(() => this.flush(child), 350);
-        child.timer.unref?.();
+        const timer = setTimeout(() => {
+          if (child.timer === timer) this.flush(child);
+        }, 350);
+        child.timer = timer;
+        timer.unref?.();
       }
       return true;
     }
     if (kind === 'tool_call' || kind === 'tool_call_update' || kind === 'plan' || kind === 'plan_update') {
-      if (child.translator.isRejectedToolUpdate(update)) return true;
+      if (child.translator.shouldIgnoreToolUpdate(update)) return true;
       this.flush(child);
       child.segment = undefined;
       this.tools(child, child.translator.handleUpdate(update));
@@ -248,6 +306,7 @@ export class AcpSubagents {
           toolName: String(data.mcpToolName ?? data.toolName ?? ''),
           content: String(data.toolName ?? ''),
           toolInputJson: JSON.stringify(data.input),
+          ...(typeof data.mcpInvocationId === 'string' ? { mcpInvocationId: data.mcpInvocationId } : {}),
         });
       else if (event.type === 'tool_result_full')
         entries.push({

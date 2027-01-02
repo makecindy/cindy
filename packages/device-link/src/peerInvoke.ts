@@ -9,7 +9,7 @@ export function canUsePeerInvoke(channel: string, args: unknown[]): boolean {
     return r.op === "listDir" || r.op === "readFile";
   return (
     channel === REMOTE_DESKTOP_CHANNEL &&
-    r.op === "clipboardContent" &&
+    (r.op === "clipboardContent" || (r.op === "desktopFiles" && r.direct === undefined)) &&
     (r.action === "read" || r.action === "write")
   );
 }

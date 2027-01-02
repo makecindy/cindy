@@ -1,9 +1,10 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { fullSwipeDistance, useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
+import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import {
   ClassicSwipeable as Swipeable,
   type ClassicSwipeableMethods,
@@ -16,7 +17,7 @@ import { useDisclosureHold, useDisclosurePrepare } from '@/session/listDisclosur
 import { fontWeight, iconSize, iconStroke, textStyles, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
 import { useWallpaper } from '@/theme/wallpaper';
-import { usePaneEdgeInset } from './SessionPaneDivider';
+import { useHomeSwipeHitSlop } from './homeDrawerEdge';
 
 const BUTTON_SIZE = 56;
 const BUTTON_GAP = spacing.md;
@@ -89,7 +90,7 @@ function SwipeableSessionRowInner({
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
-  const handledIm = inboxMode && isHandledImTask(session);
+  const handledIm = inboxMode && isHandledCompletedTask(session);
   const completeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   const instanceId = useId();
@@ -101,8 +102,7 @@ function SwipeableSessionRowInner({
   const holdDisclosure = useDisclosureHold();
 
   const methodsRef = useRef<ClassicSwipeableMethods | null>(null);
-  const edgeInset = usePaneEdgeInset();
-  const hitSlop = useMemo(() => ({ right: -edgeInset }), [edgeInset]);
+  const hitSlop = useHomeSwipeHitSlop();
   const translationRef = useRef<ReadableSwipeTranslation | null>(null);
   const latestTranslationRef = useRef(0);
   const armedRef = useRef(false);
@@ -448,7 +448,7 @@ function LeftActionsContent({
           accessibilityRole="button"
           onPress={onPin}
           onPressIn={() => prepareDisclosure(true)}
-          style={styles.actionPressable}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.pinAction` : undefined}
         >
           <View style={styles.actionIconWrap}>
@@ -475,7 +475,7 @@ function LeftActionsContent({
             accessibilityLabel={readLabel}
             accessibilityRole="button"
             onPress={onRead}
-            style={styles.actionPressable}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.readAction` : undefined}
           >
             <View style={styles.actionIconWrap}>
@@ -580,7 +580,7 @@ function RightActionsContent({
           accessibilityLabel={secondaryLabel}
           accessibilityRole="button"
           onPress={onOptions}
-          style={styles.actionPressable}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.optionsAction` : undefined}
         >
           <View style={styles.actionIconWrap}>
@@ -608,7 +608,7 @@ function RightActionsContent({
             accessibilityRole="button"
             onPress={onArchive}
             onPressIn={() => prepareDisclosure(true)}
-            style={styles.actionPressable}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.archiveAction` : undefined}
           >
             <View style={styles.actionIconWrap}>
@@ -636,6 +636,10 @@ function TranslationObserver({
 }
 
 type SwipeStyles = ReturnType<typeof makeStyles>;
+
+function actionPressableStyle(styles: SwipeStyles, pressed: boolean) {
+  return [styles.actionPressable, pressed && styles.actionPressed, pressed && mobileInteractionStyles.pressed];
+}
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   pinShell: {
@@ -718,6 +722,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   actionPressable: {
     flex: 1,
+  },
+  actionPressed: {
+    backgroundColor: colors.overlay,
+    borderRadius: radius.pill,
   },
   leadingActionLabelWrap: {
     bottom: 0,

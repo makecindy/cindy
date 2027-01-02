@@ -1,9 +1,11 @@
 import Darwin
+import Network
 import ExpoModulesCore
 import CindyAgentNetNative
 
 public final class CindyAgentNetModule: Module {
   private let queue = DispatchQueue(label: "cindy.agent-net.native")
+  private let networkMonitor = NWPathMonitor()
   private var handles: [String: OpaquePointer] = [:]
   private var destroyed = false
   private final class Pump {
@@ -58,6 +60,8 @@ public final class CindyAgentNetModule: Module {
     AsyncFunction("configureNotifications") { (ticket: String, raw: String) throws in
       try AgentNetNotifications.configure(ticket, raw: raw)
     }.runOnQueue(queue)
+    OnCreate { self.networkMonitor.start(queue: self.waitQueue) }
+    Function("networkInterfaceType") { () -> String? in AgentNetPathType.current(self.networkMonitor.currentPath) }
     Events("onLanService")
     AsyncFunction("startLan") { (port: Int, raw: String) throws -> String in
       guard port > 0, port <= 65535, self.lan.count < 8 else { throw self.failure("AGENT_NET_DISCOVERY_LIMIT") }
@@ -66,6 +70,7 @@ public final class CindyAgentNetModule: Module {
       return id
     }.runOnQueue(.main)
     AsyncFunction("updateLan") { (id: String, raw: String) throws in self.lan[id]?.update(try self.lanText(raw)) }.runOnQueue(.main)
+    AsyncFunction("withdrawLan") { (id: String) in self.lan[id]?.withdraw() }.runOnQueue(.main)
     AsyncFunction("stopLan") { (id: String) in self.lan.removeValue(forKey: id)?.close() }.runOnQueue(.main)
     AsyncFunction("localIpAddresses") { () -> [String] in
       Self.enumerateLocalIpAddresses()
@@ -114,6 +119,7 @@ public final class CindyAgentNetModule: Module {
       if let handle = self.handles.removeValue(forKey: id) { cindy_agent_net_destroy(handle) }
     }.runOnQueue(queue)
     OnDestroy {
+      self.networkMonitor.cancel()
       DispatchQueue.main.async {
         self.lan.values.forEach { $0.close() }; self.lan.removeAll()
       }

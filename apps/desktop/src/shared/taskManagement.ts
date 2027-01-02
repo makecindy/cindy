@@ -1,7 +1,8 @@
 export const TASK_MANAGEMENT_CHANNEL = 'task-management:request';
 export const TASK_MANAGEMENT_CHANGED = 'task-management:changed';
 export const TASK_ARCHIVE_NOTICE = 'task-management:archived';
-export const DEFAULT_TASK_ARCHIVE_SETTINGS = { enabled: false, days: 7 } as const;
+export const DEFAULT_TASK_ARCHIVE_SETTINGS = { enabled: true, days: 7 } as const;
+export const BOT_TASK_ARCHIVE_MAX_DAYS = 2 as const;
 export const TASK_ARCHIVE_DAY_MS = 86_400_000;
 export interface TaskArchiveSettings {
   enabled: boolean;
@@ -11,6 +12,7 @@ export type TaskArchiveKeepReason =
   | 'recent'
   | 'restored'
   | 'pinned'
+  | 'snoozed'
   | 'viewed'
   | 'draft'
   | 'running'

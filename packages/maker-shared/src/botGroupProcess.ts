@@ -72,7 +72,7 @@ export interface BotGroupProcessMessage {
   createdAt?: string;
   toolUseId?: string | null;
   agentMeta?: { assistantPhase?: unknown; botPrivateReply?: unknown; botGroupLane?: unknown; replyToClientId?: unknown; failedSamplingAttempt?: unknown;
-    turnCompleted?: unknown; isSyntheticTrigger?: unknown } | null;
+    turnCompleted?: unknown; isSyntheticTrigger?: unknown; toolResultIsError?: unknown } | null;
 }
 export function isBotGroupProcessMessageVisible(row: BotGroupProcessMessage): boolean {
   const meta = row.agentMeta;
@@ -143,9 +143,11 @@ export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage
     else if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
       const result = pairing.resultContentFor(row, tool);
+      const resultIsError = result === undefined ? undefined : pairing.resultIsErrorFor(row, tool);
       const message: WorkActivityMessageLike = { clientId: key, content: '', toolName: tool.mcpToolName ?? tool.toolName, toolInput: tool.input, acp: tool.acp };
       items.push({ kind: 'tools', key, toolCalls: [message],
         resultMap: result === undefined ? new Map() : new Map([[key, result]]),
+        ...(resultIsError === undefined ? {} : { resultIsErrorMap: new Map([[key, resultIsError]]) }),
         settledIds: pairing.hasResultFor(row, tool) ? new Set([key]) : new Set() });
     } else if (row.role === 'assistant' && (row.agentMeta?.assistantPhase === 'commentary'
       || !row.agentMeta?.assistantPhase && row.agentMeta?.turnCompleted !== true && (running || index < lastWork))) {
@@ -154,8 +156,8 @@ export function projectBotGroupProcess(messages: readonly BotGroupProcessMessage
     }
   }
   const times = visible.map(row => Date.parse(row.createdAt ?? '')).filter(Number.isFinite);
-  const startedAtMs = times.length ? Math.min(...times) : undefined;
-  const durationMs = startedAtMs === undefined ? undefined : Math.max(...times) - startedAtMs;
+  const startedAtMs = times.length ? times.reduce((a, b) => Math.min(a, b)) : undefined;
+  const durationMs = startedAtMs === undefined ? undefined : times.reduce((a, b) => Math.max(a, b)) - startedAtMs;
   return { segments: segmentTeammateWork(items, item => item.kind !== 'text'), startedAtMs, durationMs, running };
 }
 

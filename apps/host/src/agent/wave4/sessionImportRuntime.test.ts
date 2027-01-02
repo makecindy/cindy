@@ -17,6 +17,7 @@ import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { forgetProjectRootIdentity, recordProjectRoot } from '../../../../desktop/src/main/projectDirectoryStore.js';
 import { geminiAdapter } from '../../../../desktop/src/main/session-import/sources/gemini.js';
 import type { ImportJobView } from '../../../../desktop/src/main/session-import/types.js';
+import { recordClientDirectorySelection, takeClientDirectorySelections } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
@@ -24,7 +25,7 @@ import { createHostDocumentRegistry, getHostDocumentLifetime } from '../../ipc/d
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { admitHostProfile } from '../handover-admission.js';
-import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
+import { createHostSessionImportRuntime, isRecordedRootSpelling } from './sessionImportRuntime.js';
 
 const probeEntry = fileURLToPath(new URL('../../../../desktop/src/main/session-import/importDirectoryProcess.ts', import.meta.url));
 const key = 'gemini:first';
@@ -102,7 +103,7 @@ async function fixture(t: TestContext, legacy = false) {
   const closed: Promise<void>[] = [];
   const runtime = createHostSessionImportRuntime({
     profileDir: profile, lockRoot, probeEntry, homeDir: base, sources: [adapter],
-    admission: () => lease,
+    admission: () => lease, maker: () => null,
     hostWriteRefusal: () => state.refusal || (state.held ? 'holding' : null),
     profileHoldReason: () => state.held ? 'holding' : null,
     profileHoldGeneration: () => state.generation,
@@ -141,7 +142,7 @@ async function fixture(t: TestContext, legacy = false) {
     const ticket = documents.control(scope, 'open', Date.now(), undefined, undefined);
     const retire = () => documents.control(scope, 'retire', null, null, null);
     cleanup.after(() => { retire(); });
-    function call() {
+    function call(args: unknown[] = [], packet?: unknown, relocate = false) {
       const abort = new AbortController();
       const checks: Array<() => boolean> = [];
       const ctx: HostIpcHandlerContext = {
@@ -149,10 +150,10 @@ async function fixture(t: TestContext, legacy = false) {
         assertCallerAuthorized() { getHostDocumentLifetime(ctx); },
         registerReplyCheck(check) { checks.push(check); },
       };
-      documents.bind(ctx, scope, ticket, () => state.stream, false, []);
+      documents.bind(ctx, scope, ticket, () => state.stream, false, args, packet, undefined, relocate);
       return { ctx, abort, valid: () => checks.length > 0 && checks.every(check => check()) };
     }
-    return { call, retire };
+    return { call, retire, scope };
   }
   const window = open();
   const count = () => raw.prepare('SELECT count(*) FROM sessions').pluck().get();
@@ -258,7 +259,7 @@ async function relocation(t: TestContext, legacy = false) {
   const read = () => f.raw.prepare('SELECT working_dir FROM sessions WHERE id = ?').pluck().get(id);
   const request = f.window.call();
   const move = () => f.runtime.relocate(request.ctx, id, f.project);
-  return { ...f, request, read, move };
+  return { ...f, id, request, read, move };
 }
 
 test('relocate rejects an existing directory without a recorded root grant', { timeout }, async t => {
@@ -319,6 +320,88 @@ for (const reason of ['hold', 'legacy', 'release', 'account', 'database', 'strea
     }
   });
 }
+
+test('relocate accepts the root recorded in the storage form of the picked directory', { timeout }, async t => {
+  const f = await relocation(t);
+  await recordProjectRoot(await captureProjectRoot(normalizeWorkingDirForStorage(f.project)!), f.check);
+  assert.deepEqual(await f.move(), { ok: true });
+  await f.wait();
+  assert.equal(f.read(), normalizeWorkingDirForStorage(f.project));
+});
+
+test('relocate refuses a picked selection that expires before the final write', { timeout }, async t => {
+  const f = await relocation(t);
+  const window = f.open();
+  const scope = { instance: 'host', document: window.scope.document, sessionId: f.id, owner: window.scope.owner };
+  const signal = new AbortController().signal;
+  await recordClientDirectorySelection(scope, signal, f.project);
+  const [selection] = takeClientDirectorySelections(scope, signal, [f.project]);
+  const request = window.call([{ sessionId: f.id, workingDir: f.project }], [selection], true);
+  let reached = false;
+  f.state.before = async () => { reached = true; selection.expiresAt = Date.now() - 1; };
+  await assert.rejects(f.runtime.relocate(request.ctx, f.id, f.project));
+  assert.ok(reached);
+  assert.equal(f.read(), 'old');
+});
+
+for (const [name, spelling] of [['trailing separator', (p: string) => p + path.sep],
+  ['dot segment', (p: string) => path.dirname(p) + path.sep + '.' + path.sep + path.basename(p)],
+  ['doubled separator', (p: string) => path.dirname(p) + path.sep + path.sep + path.basename(p)]] as const) {
+  test('relocate refuses a root recorded with a ' + name + ' and keeps the grant and request checks', { timeout }, async t => {
+    const f = await relocation(t);
+    const recorded = spelling(f.project);
+    const sibling = f.project + '-sibling';
+    fs.mkdirSync(sibling);
+    await recordProjectRoot(await captureProjectRoot(recorded), f.check);
+    for (const target of [f.project, recorded, sibling, path.relative(process.cwd(), f.project)]) {
+      await assert.rejects(f.runtime.relocate(f.request.ctx, f.id, target), /PRECONDITION_FAILED/);
+      assert.equal(f.read(), 'old');
+    }
+  });
+}
+
+test('relocate refuses once the storage-form grant is revoked before the final write', { timeout }, async t => {
+  const f = await relocation(t);
+  const recorded = normalizeWorkingDirForStorage(f.project)!;
+  await recordProjectRoot(await captureProjectRoot(recorded), f.check);
+  let reached = false;
+  f.state.before = async () => {
+    reached = true;
+    await forgetProjectRootIdentity(recorded, f.check);
+  };
+  await assert.rejects(f.move());
+  assert.ok(reached);
+  assert.equal(f.read(), 'old');
+});
+
+test('recorded root spelling only adds the win32 storage separator form of a canonical directory', () => {
+  const picked = 'C:\\Users\\qa\\workdirs\\relocate-target';
+  assert.equal(path.win32.resolve(picked), picked);
+  assert.equal(normalizeWorkingDirForStorage(picked), 'C:/Users/qa/workdirs/relocate-target');
+  assert.equal(isRecordedRootSpelling('C:/Users/qa/workdirs/relocate-target', picked, 'win32'), true);
+  assert.equal(isRecordedRootSpelling(picked, picked, 'win32'), true);
+  assert.equal(isRecordedRootSpelling('C:/', 'C:\\', 'win32'), true);
+  assert.equal(isRecordedRootSpelling('//server/share/relocate-target', '\\\\server\\share\\relocate-target', 'win32'), true);
+  for (const recorded of [
+    'c:/users/qa/workdirs/relocate-target', 'C:/Users/qa/workdirs/Relocate-Target',
+    'C:/Users/qa/workdirs/relocate-target/', 'C:/Users/qa/workdirs/./relocate-target',
+    'C:/Users/qa/workdirs/x/../relocate-target', 'C://Users/qa/workdirs/relocate-target',
+    'C:/Users/qa/workdirs/relocate-target2', 'C:/Users/qa/workdirs', 'C:/Users/qa/workdirs/relocate-target/child',
+    'D:/Users/qa/workdirs/relocate-target', '/Users/qa/workdirs/relocate-target', 'Users/qa/workdirs/relocate-target',
+    'C:\\Users/qa\\workdirs/relocate-target', '//?/C:/Users/qa/workdirs/relocate-target',
+  ]) assert.equal(isRecordedRootSpelling(recorded, picked, 'win32'), false, recorded);
+  assert.equal(isRecordedRootSpelling('C:/Users/qa/workdirs/relocate-target', '\\\\?\\' + picked, 'win32'), false);
+  assert.equal(isRecordedRootSpelling('//server/share', '\\\\server\\share\\', 'win32'), false);
+  assert.equal(isRecordedRootSpelling('//?/UNC/server/share/x', '\\\\?\\UNC\\server\\share\\x', 'win32'), false);
+  assert.equal(isRecordedRootSpelling('//server/share/x', '\\\\?\\UNC\\server\\share\\x', 'win32'), false);
+  for (const platform of ['darwin', 'linux'] as const) {
+    assert.equal(isRecordedRootSpelling('/srv/qa/relocate-target', '/srv/qa/relocate-target', platform), true);
+    for (const recorded of ['/srv/qa/relocate-target/', '/srv/qa/./relocate-target', '/srv//qa/relocate-target',
+      '/srv/qa/x/../relocate-target', '/srv/qa/Relocate-Target', '\\srv\\qa\\relocate-target', 'srv/qa/relocate-target'])
+      assert.equal(isRecordedRootSpelling(recorded, '/srv/qa/relocate-target', platform), false, recorded);
+    assert.equal(isRecordedRootSpelling('C:/Users/qa/workdirs/relocate-target', picked, platform), false);
+  }
+});
 
 test('cancel before the first worker notification requires the submitting document', { timeout }, async t => {
   const f = await fixture(t);

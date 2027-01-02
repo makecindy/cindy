@@ -32,7 +32,7 @@ describe('resolveHookGroupContext', () => {
       groupContext: group,
     });
   });
-  it.each(['telegram', 'feishu', 'slack', 'discord', 'wechat', 'wecom', 'dingtalk', 'future'])(
+  it.each(['telegram', 'feishu', 'slack', 'discord', 'wechat', 'wecom', 'dingtalk', 'taptap', 'future'])(
     'keeps ordinary message actions for clean %s content',
     (im) => {
       const source = createLocalImSource(im, 'question');
@@ -97,6 +97,7 @@ describe('resolveHookGroupContext', () => {
     'wecom',
     'wechat',
     'discord',
+    'taptap',
     'future-channel',
   ])('uses the same saved snapshot contract for %s', (im) => {
     const source = {

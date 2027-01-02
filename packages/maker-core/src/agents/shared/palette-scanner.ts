@@ -2,6 +2,8 @@ import { constants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
+
 import type {
   AgentSlashCommand,
   AtResourceItem,
@@ -12,7 +14,16 @@ import { shouldPruneSkillScanDirectory } from './skill-scan-limits.js';
 import { WorkspaceDirectoryCache } from './workspace-directory-cache.js';
 
 import { assertProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
-export { assertProjectRoot, assertProjectRootSync, captureProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
+export {
+  assertProjectRoot,
+  assertProjectRootSync,
+  captureProjectRoot,
+  resolvePersistedProjectRoot,
+  resolvePersistedProjectRootSync,
+  sameProjectRootIdentity,
+  type ProjectRootAssertionOptions,
+  type ProjectRootIdentity,
+} from './project-root-identity.js';
 
 const MAX_SCAN_ITEMS = 2_000;
 const PROJECT_AGENT_DESCRIPTION_MAX_LENGTH = 500;
@@ -29,6 +40,7 @@ const IGNORE_DIRS = new Set([
   '.turbo',
   '.vite',
 ]);
+const UNITY_GENERATED_DIRS = new Set(['library', 'temp', 'obj', 'logs', 'usersettings']);
 
 function clampCap(cap: number | undefined): number {
   return Math.max(0, Math.min(cap ?? MAX_SCAN_ITEMS, MAX_SCAN_ITEMS));
@@ -47,7 +59,7 @@ function toPosixRel(root: string, abs: string): string {
 }
 
 function normalizeQuery(query: string | undefined): string {
-  return query?.trim().toLowerCase() ?? '';
+  return normalizeSearchText(query?.trim() ?? '');
 }
 
 function fuzzyInOrder(hay: string, needle: string): boolean {
@@ -62,8 +74,15 @@ function fuzzyInOrder(hay: string, needle: string): boolean {
 
 function matchesResourceQuery(name: string, relPath: string, query: string): boolean {
   if (!query) return true;
-  const nameLower = name.toLowerCase();
-  const relLower = relPath.toLowerCase();
+  const storedPath = relPath.toLowerCase();
+  const searchPath = normalizeSearchText(relPath);
+  return (
+    matchesResourceText(normalizeSearchText(name), searchPath, query) ||
+    (storedPath !== searchPath && matchesResourceText(name.toLowerCase(), storedPath, query))
+  );
+}
+
+function matchesResourceText(nameLower: string, relLower: string, query: string): boolean {
   return (
     nameLower.includes(query) ||
     relLower.includes(query) ||
@@ -305,6 +324,9 @@ export async function scanWorkspaceFileResources(
     signal?.throwIfAborted();
     opts?.current?.();
 
+    const unityRoot = cur === workingDir && ['assets', 'projectsettings'].every(marker =>
+      entries.some(entry => entry.isDirectory() && entry.name.toLowerCase() === marker),
+    );
     for (const ent of entries) {
       if (items.length >= max) {
         truncated = true;
@@ -315,6 +337,7 @@ export async function scanWorkspaceFileResources(
       const rel = prefix + ent.name;
       if (ent.isDirectory()) {
         if (IGNORE_DIRS.has(ent.name) || skipRelDirs.has(rel)) continue;
+        if (unityRoot && UNITY_GENERATED_DIRS.has(ent.name.toLowerCase())) continue;
         const abs = path.join(cur, ent.name);
         if (matchesResourceQuery(ent.name, rel, query)) {
           items.push({ type: 'dir', name: ent.name, relPath: rel });
@@ -473,7 +496,7 @@ export async function scanProjectAtResources(
       const name = entry.name.slice(0, -3);
       const relPath = path.posix.join('.claude/agents', entry.name);
       const description = await readProjectAgentDescription(file, () => checkDirectory(dir));
-      if (!matchesResourceQuery(name, relPath, needle) && !description?.toLowerCase().includes(needle)) continue;
+      if (!matchesResourceQuery(name, relPath, needle) && !(description && matchesSearchText(description, needle))) continue;
       agents.push({ type: 'agent', name, relPath, ...(description ? { description } : {}) });
       if (agents.length === cap) break;
     }

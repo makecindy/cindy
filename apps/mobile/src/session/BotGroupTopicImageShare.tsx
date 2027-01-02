@@ -93,11 +93,11 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
   const { t } = useTranslation(); const { colors, mode } = useTheme(); const dimensions = useWindowDimensions();
   const { colors: ownUserBubble } = useUserBubbleAppearance();
   const [busy, setBusy] = useState(false);
-  const [prepared, setPrepared] = useState<ConversationShareMessage[] | null>(null);
+  const [prepared, setPrepared] = useState<{ messages: ConversationShareMessage[]; width: number } | null>(null);
   const selectionActive = useShareSelectionActive(selectionScope);
   const svg = useRef<ConversationShareSvgHandle>(null);
   const job = useRef<{ controller: AbortController; owner: ReturnType<typeof getMobileAuthOwner>; handedOff: boolean } | null>(null);
-  const signature = JSON.stringify(messages);
+  const signature = messages.map((message) => message.id).join('\0');
   const currentSignature = useRef(signature); currentSignature.current = signature;
   const stop = () => { job.current?.controller.abort(); job.current = null; };
   useEffect(() => stop, [selectionScope]);
@@ -125,9 +125,18 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
         const source = message.threadShare;
         if (message.deleted || source && source.status !== 'available') continue;
         const attachments = [];
-        for (const attachment of source?.attachments ?? message.attachments ?? []) {
-          const media = resolveMedia ? await resolveMedia(attachment.id, active.controller.signal) : attachment;
+        const resolved = [...(source?.attachments ?? message.attachments ?? [])];
+        if (resolveMedia && resolved.length) {
+          let next = 0;
+          await Promise.all(Array.from({ length: Math.min(3, resolved.length) }, async () => {
+            while (valid() && next < resolved.length) {
+              const index = next++;
+              resolved[index] = await resolveMedia(resolved[index].id, active.controller.signal);
+            }
+          }));
           if (!valid()) return;
+        }
+        for (const media of resolved) {
           const image = media.mimeType.startsWith('image/');
           if (image && resolveMedia && media.url) authorized.set(media.url, media);
           attachments.push({ kind: image ? 'image' as const : 'file' as const, name: media.name,
@@ -148,6 +157,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
           attachments,
         });
       }
+      const contentWidth = buildConversationShareContentWidth(dimensions);
       const result = await prepareConversationShareImages(projected, async url => {
         if (!valid()) return null;
         const media = authorized.get(url);
@@ -176,8 +186,8 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
           }
         }
         return null;
-      }, { allShareableIds: allIds }, valid);
-      if (valid()) setPrepared(result);
+      }, { allShareableIds: allIds, contentWidth }, valid);
+      if (valid()) setPrepared({ messages: result, width: contentWidth });
     } catch {
       if (valid()) { stop(); setBusy(false); presentNativeInformationalAlert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }
     }
@@ -205,6 +215,6 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
   }, [prepared]);
   return <>
     {selectionActive ? <ShareSelectionBar busy={busy} count={messages.length} onCancel={() => { stop(); shareSelectionStore.exit(); }} onShare={() => void start()} /> : null}
-    {prepared ? <ConversationShareSvg ref={svg} allShareableIds={allIds} messages={prepared} colors={palette} width={buildConversationShareContentWidth(dimensions)} /> : null}
+    {prepared ? <ConversationShareSvg ref={svg} allShareableIds={allIds} messages={prepared.messages} colors={palette} width={prepared.width} /> : null}
   </>;
 }
