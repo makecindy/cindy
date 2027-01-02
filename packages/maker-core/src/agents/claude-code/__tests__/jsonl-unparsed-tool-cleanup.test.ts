@@ -446,6 +446,30 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     const entries = parseLines(result.text);
     expect(entries.map((entry) => entry.uuid)).toEqual(['a_orphan', 'a_valid', 'u_valid_err']);
   });
+
+  it('preserves unparsed calls when an out-of-order valid result arrives first with sourceToolAssistantUUID', () => {
+    const success = { type: 'tool_result', tool_use_id: 'toolu_src_ooo', is_error: false, content: 'ok' };
+    const text = [
+      assistantLine('a_par_ooo', [unparsedToolUse('toolu_src_ooo'), validToolUse('toolu_src_ooo')], { parentUuid: 'u0' }),
+      userLine('u_valid_first', [success], {
+        parentUuid: 'a_par_ooo',
+        sourceToolAssistantUUID: 'a_par_ooo',
+      }),
+      userLine('u_bad_second', [parseFailureResult('toolu_src_ooo')], {
+        parentUuid: 'a_par_ooo',
+        sourceToolAssistantUUID: 'a_par_ooo',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(1);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_par_ooo', 'u_valid_first']);
+    expect(contentOf(entries[0]!)).toEqual([validToolUse('toolu_src_ooo')]);
+    expect(contentOf(entries[1]!)).toEqual([success]);
+  });
 });
 
 describe('cleanupClaudeSessionJsonlUnparsedToolBlocks', () => {

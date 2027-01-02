@@ -184,6 +184,26 @@ function collectToolUseCalls(
   }
 }
 
+function pickFromCallGroup(
+  group: readonly ToolUseCall[],
+  consumedCalls: ReadonlySet<ToolUseCall>,
+  ordinal: number,
+  countInLine: number,
+  isValidationError: boolean,
+): ToolUseCall | undefined {
+  if (group.length === 0) return undefined;
+  if (group.length === countInLine && ordinal < group.length) {
+    return group[ordinal];
+  }
+  const unconsumed = group.filter((call) => !consumedCalls.has(call));
+  if (unconsumed.length === 0) return group[group.length - 1];
+  if (!isValidationError) {
+    const valid = unconsumed.find((call) => !call.unparsed);
+    if (valid) return valid;
+  }
+  return unconsumed[0];
+}
+
 function resolveToolUseCall(
   calls: ToolUseCall[] | undefined,
   sourceAssistantUuid: string | undefined,
@@ -199,20 +219,14 @@ function resolveToolUseCall(
   if (!calls || calls.length === 0) return undefined;
   if (sourceAssistantUuid !== undefined) {
     const matched = calls.filter((call) => call.assistantUuid === sourceAssistantUuid);
-    if (matched.length === countInLine && ordinal < matched.length) {
-      return matched[ordinal];
-    }
-    return matched.find((call) => !consumedCalls.has(call)) ?? matched[matched.length - 1];
+    return pickFromCallGroup(matched, consumedCalls, ordinal, countInLine, isValidationError);
   }
   const preceding = calls.filter((call) => call.lineIndex < lineIndex);
   if (preceding.length === 0) return undefined;
   if (parentUuid !== undefined) {
     const directParent = preceding.filter((call) => call.assistantUuid === parentUuid);
     if (directParent.length > 0) {
-      if (directParent.length === countInLine && ordinal < directParent.length) {
-        return directParent[ordinal];
-      }
-      return directParent.find((call) => !consumedCalls.has(call)) ?? directParent[directParent.length - 1];
+      return pickFromCallGroup(directParent, consumedCalls, ordinal, countInLine, isValidationError);
     }
   }
   const scoped = preceding.filter((call) => call.parentToolUseId === parentToolUseId);
