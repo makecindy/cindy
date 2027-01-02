@@ -549,6 +549,101 @@ describe('cleanupClaudeJsonlUnparsedToolBlocksText', () => {
     expect(entries.map((entry) => entry.uuid)).toEqual(['a_ambig', 'u_ambig_2', 'u_ambig_copy']);
     expect(contentOf(entries[2]!)).toEqual([identicalErr]);
   });
+
+  it('removes a new-UUID copy of an unparsed parse failure arriving before the valid call result', () => {
+    const success = { type: 'tool_result', tool_use_id: 'toolu_early_copy', is_error: false, content: 'ok' };
+    const text = [
+      assistantLine('a_ec', [unparsedToolUse('toolu_early_copy'), validToolUse('toolu_early_copy')], { parentUuid: 'u0' }),
+      userLine('u_ec_fail_1', [parseFailureResult('toolu_early_copy')], {
+        parentUuid: 'a_ec',
+        sourceToolAssistantUUID: 'a_ec',
+      }),
+      userLine('u_ec_fail_copy', [parseFailureResult('toolu_early_copy')], {
+        parentUuid: 'a_ec',
+        sourceToolAssistantUUID: 'a_ec',
+      }),
+      userLine('u_ec_ok', [success], {
+        parentUuid: 'a_ec',
+        sourceToolAssistantUUID: 'a_ec',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(2);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_ec', 'u_ec_ok']);
+    expect(contentOf(entries[1]!)).toEqual([success]);
+  });
+
+  it('removes a new-UUID copy of an unparsed parse failure before a later valid result in scoped fallback', () => {
+    const success = { type: 'tool_result', tool_use_id: 'toolu_scope_copy', is_error: false, content: 'ok' };
+    const text = [
+      assistantLine('a_sc_1', [unparsedToolUse('toolu_scope_copy')], { parentUuid: 'u0' }),
+      assistantLine('a_sc_2', [validToolUse('toolu_scope_copy')], { parentUuid: 'a_sc_1' }),
+      userLine('u_sc_fail_1', [parseFailureResult('toolu_scope_copy')], { parentUuid: 'u_other' }),
+      userLine('u_sc_fail_copy', [parseFailureResult('toolu_scope_copy')], { parentUuid: 'u_other' }),
+      userLine('u_sc_ok', [success], { parentUuid: 'u_other' }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(2);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_sc_2', 'u_sc_ok']);
+    expect(contentOf(entries[1]!)).toEqual([success]);
+  });
+
+  it('does not delete a valid validation error in an ambiguous out-of-order complete batch', () => {
+    const success = { type: 'tool_result', tool_use_id: 'toolu_ooo_batch', is_error: false, content: 'ok' };
+    const validErr = {
+      ...parseFailureResult('toolu_ooo_batch'),
+      content: '<tool_use_error>InputValidationError: Bash was called with input that could not be parsed as JSON.\nvalid-call-log</tool_use_error>',
+    };
+    const text = [
+      assistantLine(
+        'a_ooo_batch',
+        [unparsedToolUse('toolu_ooo_batch'), validToolUse('toolu_ooo_batch'), validToolUse('toolu_ooo_batch')],
+        { parentUuid: 'u0' },
+      ),
+      userLine('u_ooo_batch', [success, validErr, parseFailureResult('toolu_ooo_batch')], {
+        parentUuid: 'a_ooo_batch',
+        sourceToolAssistantUUID: 'a_ooo_batch',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(0);
+    const entries = parseLines(result.text);
+    expect(contentOf(entries[1]!)).toContainEqual(validErr);
+  });
+
+  it('removes the unparsed entry from a complete replay batch even when only the unparsed call was previously consumed', () => {
+    const validErr = parseFailureResult('toolu_partial_replay');
+    const text = [
+      assistantLine('a_pr', [unparsedToolUse('toolu_partial_replay'), validToolUse('toolu_partial_replay')], { parentUuid: 'u0' }),
+      userLine('u_pr_single', [parseFailureResult('toolu_partial_replay')], {
+        parentUuid: 'a_pr',
+        sourceToolAssistantUUID: 'a_pr',
+      }),
+      userLine('u_pr_batch', [parseFailureResult('toolu_partial_replay'), validErr], {
+        parentUuid: 'a_pr',
+        sourceToolAssistantUUID: 'a_pr',
+      }),
+    ].join('\n') + '\n';
+
+    const result = cleanupClaudeJsonlUnparsedToolBlocksText(text);
+    expect(result.changed).toBe(true);
+    expect(result.removedToolUseCount).toBe(1);
+    expect(result.removedToolResultCount).toBe(2);
+    const entries = parseLines(result.text);
+    expect(entries.map((entry) => entry.uuid)).toEqual(['a_pr', 'u_pr_batch']);
+    expect(contentOf(entries[1]!)).toEqual([validErr]);
+  });
 });
 
 describe('cleanupClaudeSessionJsonlUnparsedToolBlocks', () => {

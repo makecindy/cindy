@@ -30,6 +30,8 @@ interface PassOneIndex {
   unparsedIds: Set<string>;
   callsById: Map<string, ToolUseCall[]>;
   resultLinesByScopeId: Map<string, number[]>;
+  nonValidationLinesByScopeId: Map<string, number[]>;
+  nonValidationLinesByAssistantId: Map<string, number[]>;
   seenResultReplays: Map<string, number>;
 }
 
@@ -116,11 +118,17 @@ function isUnparsedValidationResultBlock(block: unknown, unparsedIds: ReadonlySe
   return block.is_error === true && UNPARSED_VALIDATION_RE.test(toolResultBlockText(block));
 }
 
+function isValidationErrorToolResult(block: JsonObject & { tool_use_id: string }): boolean {
+  return block.is_error === true && UNPARSED_VALIDATION_RE.test(toolResultBlockText(block));
+}
+
 function createPassOneIndex(): PassOneIndex {
   return {
     unparsedIds: new Set(),
     callsById: new Map(),
     resultLinesByScopeId: new Map(),
+    nonValidationLinesByScopeId: new Map(),
+    nonValidationLinesByAssistantId: new Map(),
     seenResultReplays: new Map(),
   };
 }
@@ -165,9 +173,16 @@ function collectToolUseCalls(
     const parentUuid = nonEmptyString(entry.parentUuid);
     const scopeKey = nonEmptyString(entry.parent_tool_use_id) ?? '';
     const countById = new Map<string, number>();
+    const nonValidationCountById = new Map<string, number>();
     for (const block of blocks) {
       if (isToolResultBlock(block)) {
         countById.set(block.tool_use_id, (countById.get(block.tool_use_id) ?? 0) + 1);
+        if (!isValidationErrorToolResult(block)) {
+          nonValidationCountById.set(
+            block.tool_use_id,
+            (nonValidationCountById.get(block.tool_use_id) ?? 0) + 1,
+          );
+        }
       }
     }
     for (const [toolUseId, count] of countById) {
@@ -181,8 +196,39 @@ function collectToolUseCalls(
       const lines = index.resultLinesByScopeId.get(scopeIdKey) ?? [];
       for (let i = 0; i < count; i += 1) lines.push(lineIndex);
       index.resultLinesByScopeId.set(scopeIdKey, lines);
+      const nonValidationCount = nonValidationCountById.get(toolUseId) ?? 0;
+      if (nonValidationCount > 0) {
+        const calls = index.callsById.get(toolUseId);
+        const directAssistantUuid = sourceAssistantUuid
+          ?? (parentUuid !== undefined && calls?.some((call) => call.assistantUuid === parentUuid)
+            ? parentUuid
+            : undefined);
+        if (directAssistantUuid !== undefined) {
+          const assistantIdKey = `${directAssistantUuid}\0${toolUseId}`;
+          const assistantLines = index.nonValidationLinesByAssistantId.get(assistantIdKey) ?? [];
+          for (let i = 0; i < nonValidationCount; i += 1) assistantLines.push(lineIndex);
+          index.nonValidationLinesByAssistantId.set(assistantIdKey, assistantLines);
+        }
+        if (
+          sourceAssistantUuid === undefined
+          || calls?.some(
+            (call) => call.assistantUuid === sourceAssistantUuid
+              && (call.parentToolUseId ?? '') === scopeKey,
+          )
+        ) {
+          const scopeNonValLines = index.nonValidationLinesByScopeId.get(scopeIdKey) ?? [];
+          for (let i = 0; i < nonValidationCount; i += 1) scopeNonValLines.push(lineIndex);
+          index.nonValidationLinesByScopeId.set(scopeIdKey, scopeNonValLines);
+        }
+      }
     }
   }
+}
+
+interface LineResultEntry {
+  blockIndex: number;
+  isValidationError: boolean;
+  resultSig: string;
 }
 
 function toolResultSignature(block: JsonObject): string {
@@ -191,13 +237,111 @@ function toolResultSignature(block: JsonObject): string {
   return `${block.is_error === true ? '1' : '0'}\0${encoded}`;
 }
 
+function countFutureLinesInRange(
+  lines: readonly number[] | undefined,
+  afterLineIndex: number,
+  beforeLineIndex: number,
+): number {
+  if (!lines || lines.length === 0) return 0;
+  let count = 0;
+  for (const line of lines) {
+    if (line > afterLineIndex && line < beforeLineIndex) count += 1;
+  }
+  return count;
+}
+
+function nextScopedCallLine(
+  calls: readonly ToolUseCall[] | undefined,
+  parentToolUseId: string | undefined,
+  lineIndex: number,
+): number {
+  if (!calls) return Number.POSITIVE_INFINITY;
+  for (const call of calls) {
+    if (call.parentToolUseId === parentToolUseId && call.lineIndex > lineIndex) {
+      return call.lineIndex;
+    }
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
+function matchCompleteBatch(
+  group: readonly ToolUseCall[],
+  entries: readonly LineResultEntry[],
+): Array<{ call: ToolUseCall | undefined; recordSignature: boolean }> {
+  const assigned: Array<{ call: ToolUseCall | undefined; recordSignature: boolean } | undefined> =
+    new Array(entries.length);
+  const used = new Set<ToolUseCall>();
+  const sigCountInBatch = new Map<string, number>();
+  for (const item of entries) {
+    sigCountInBatch.set(item.resultSig, (sigCountInBatch.get(item.resultSig) ?? 0) + 1);
+  }
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const item = entries[i]!;
+    const sigMatches = group.filter((call) => call.resultSignatures?.has(item.resultSig));
+    if (sigMatches.length !== 1) continue;
+    const target = sigMatches[0]!;
+    if (used.has(target)) continue;
+    if ((sigCountInBatch.get(item.resultSig) ?? 0) === 1 || group[i] === target) {
+      assigned[i] = { call: target, recordSignature: true };
+      used.add(target);
+    }
+  }
+
+  for (let i = 0; i < entries.length; i += 1) {
+    if (assigned[i] || entries[i]!.isValidationError) continue;
+    const own = group[i]!;
+    if (!own.unparsed && !used.has(own)) {
+      assigned[i] = { call: own, recordSignature: true };
+      used.add(own);
+    }
+  }
+
+  let outOfOrder = false;
+  for (let i = 0; i < entries.length; i += 1) {
+    if (assigned[i] || entries[i]!.isValidationError) continue;
+    const valid = group.find((call) => !call.unparsed && !used.has(call))
+      ?? group.find((call) => !used.has(call));
+    if (valid) {
+      assigned[i] = { call: valid, recordSignature: true };
+      used.add(valid);
+      outOfOrder = true;
+    }
+  }
+
+  const remainingCalls = group.filter((call) => !used.has(call));
+  const remainingHasUnparsed = remainingCalls.some((call) => call.unparsed);
+  const remainingHasValid = remainingCalls.some((call) => !call.unparsed);
+
+  if (outOfOrder && remainingHasUnparsed && remainingHasValid) {
+    const conservativeValid = remainingCalls.find((call) => !call.unparsed);
+    for (let i = 0; i < entries.length; i += 1) {
+      if (!assigned[i]) {
+        assigned[i] = { call: conservativeValid, recordSignature: false };
+      }
+    }
+    return assigned as Array<{ call: ToolUseCall | undefined; recordSignature: boolean }>;
+  }
+
+  for (let i = 0; i < entries.length; i += 1) {
+    if (assigned[i]) continue;
+    const own = group[i]!;
+    if (!outOfOrder && !used.has(own)) {
+      assigned[i] = { call: own, recordSignature: true };
+      used.add(own);
+      continue;
+    }
+    const next = group.find((call) => !used.has(call));
+    assigned[i] = { call: next, recordSignature: next !== undefined };
+    if (next) used.add(next);
+  }
+  return assigned as Array<{ call: ToolUseCall | undefined; recordSignature: boolean }>;
+}
+
 function pickFromExhaustedGroup(
   group: readonly ToolUseCall[],
-  ordinal: number,
-  countInLine: number,
   isValidationError: boolean,
   resultSig: string,
-  allowOrdinal: boolean,
 ): ToolUseCall | undefined {
   const sigMatches = group.filter((call) => call.resultSignatures?.has(resultSig));
   if (sigMatches.length === 1) return sigMatches[0];
@@ -205,104 +349,104 @@ function pickFromExhaustedGroup(
     const valid = group.find((call) => !call.unparsed);
     if (valid) return valid;
   }
-  if (allowOrdinal && group.length === countInLine && ordinal < group.length) {
-    return group[ordinal];
-  }
   return group.find((call) => !call.unparsed) ?? group[group.length - 1];
 }
 
-function pickFromCallGroup(
+function pickFromUnconsumedPool(
   group: readonly ToolUseCall[],
+  pool: readonly ToolUseCall[],
   consumedCalls: ReadonlySet<ToolUseCall>,
-  ordinal: number,
-  countInLine: number,
-  remainingNonValidationInLine: number,
+  futureNonValidationCount: number,
   isValidationError: boolean,
   resultSig: string,
 ): ToolUseCall | undefined {
-  if (group.length === 0) return undefined;
-  const unconsumed = group.filter((call) => !consumedCalls.has(call));
-  if (unconsumed.length === 0) {
-    return pickFromExhaustedGroup(group, ordinal, countInLine, isValidationError, resultSig, true);
-  }
   if (!isValidationError) {
-    const valid = unconsumed.find((call) => !call.unparsed);
+    const valid = pool.find((call) => !call.unparsed);
     if (valid) return valid;
-  } else if (remainingNonValidationInLine > 0) {
-    const unconsumedValidCount = unconsumed.reduce((count, call) => count + (call.unparsed ? 0 : 1), 0);
-    if (unconsumedValidCount <= remainingNonValidationInLine) {
-      const unparsed = unconsumed.find((call) => call.unparsed);
+  } else if (futureNonValidationCount > 0) {
+    const poolValidCount = pool.reduce((count, call) => count + (call.unparsed ? 0 : 1), 0);
+    if (poolValidCount <= futureNonValidationCount) {
+      const unparsed = pool.find((call) => call.unparsed);
       if (unparsed) return unparsed;
+      const consumedSigMatches = group.filter(
+        (call) => consumedCalls.has(call) && call.resultSignatures?.has(resultSig),
+      );
+      if (consumedSigMatches.length === 1) return consumedSigMatches[0];
     }
   }
-  if (group.length === countInLine && ordinal < group.length && !consumedCalls.has(group[ordinal])) {
-    return group[ordinal];
+  return pool[0];
+}
+
+function findDirectAssistantGroup(
+  calls: readonly ToolUseCall[] | undefined,
+  sourceAssistantUuid: string | undefined,
+  parentUuid: string | undefined,
+  lineIndex: number,
+): { assistantUuid: string; group: ToolUseCall[] } | undefined {
+  if (!calls || calls.length === 0) return undefined;
+  if (sourceAssistantUuid !== undefined) {
+    return {
+      assistantUuid: sourceAssistantUuid,
+      group: calls.filter((call) => call.assistantUuid === sourceAssistantUuid),
+    };
   }
-  return unconsumed[0];
+  if (parentUuid !== undefined) {
+    const directParent = calls.filter(
+      (call) => call.lineIndex < lineIndex && call.assistantUuid === parentUuid,
+    );
+    if (directParent.length > 0) {
+      return { assistantUuid: parentUuid, group: directParent };
+    }
+  }
+  return undefined;
 }
 
 function resolveToolUseCall(
   calls: ToolUseCall[] | undefined,
-  sourceAssistantUuid: string | undefined,
-  parentUuid: string | undefined,
+  directGroup: { assistantUuid: string; group: ToolUseCall[] } | undefined,
   parentToolUseId: string | undefined,
   lineIndex: number,
   consumedCalls: ReadonlySet<ToolUseCall>,
   remainingResultsBeforeNextCall: number,
-  ordinal: number,
-  countInLine: number,
-  remainingNonValidationInLine: number,
+  futureNonValidationCount: number,
   isValidationError: boolean,
   resultSig: string,
 ): ToolUseCall | undefined {
   if (!calls || calls.length === 0) return undefined;
-  if (sourceAssistantUuid !== undefined) {
-    const matched = calls.filter((call) => call.assistantUuid === sourceAssistantUuid);
-    return pickFromCallGroup(
-      matched,
+  if (directGroup !== undefined) {
+    const { group } = directGroup;
+    if (group.length === 0) return undefined;
+    const unconsumed = group.filter((call) => !consumedCalls.has(call));
+    if (unconsumed.length === 0) {
+      return pickFromExhaustedGroup(group, isValidationError, resultSig);
+    }
+    return pickFromUnconsumedPool(
+      group,
+      unconsumed,
       consumedCalls,
-      ordinal,
-      countInLine,
-      remainingNonValidationInLine,
+      futureNonValidationCount,
       isValidationError,
       resultSig,
     );
   }
-  const preceding = calls.filter((call) => call.lineIndex < lineIndex);
-  if (preceding.length === 0) return undefined;
-  if (parentUuid !== undefined) {
-    const directParent = preceding.filter((call) => call.assistantUuid === parentUuid);
-    if (directParent.length > 0) {
-      return pickFromCallGroup(
-        directParent,
-        consumedCalls,
-        ordinal,
-        countInLine,
-        remainingNonValidationInLine,
-        isValidationError,
-        resultSig,
-      );
-    }
-  }
-  const scoped = preceding.filter((call) => call.parentToolUseId === parentToolUseId);
+  const scoped = calls.filter(
+    (call) => call.lineIndex < lineIndex && call.parentToolUseId === parentToolUseId,
+  );
   if (scoped.length === 0) return undefined;
   const unconsumed = scoped.filter((call) => !consumedCalls.has(call));
   if (unconsumed.length === 0) {
-    return pickFromExhaustedGroup(scoped, ordinal, countInLine, isValidationError, resultSig, false);
+    return pickFromExhaustedGroup(scoped, isValidationError, resultSig);
   }
   const orphanCount = Math.max(0, unconsumed.length - Math.max(1, remainingResultsBeforeNextCall));
   const window = unconsumed.slice(orphanCount);
-  if (!isValidationError) {
-    const validInWindow = window.find((call) => !call.unparsed);
-    if (validInWindow) return validInWindow;
-  } else if (remainingNonValidationInLine > 0) {
-    const windowValidCount = window.reduce((count, call) => count + (call.unparsed ? 0 : 1), 0);
-    if (windowValidCount <= remainingNonValidationInLine) {
-      const unparsed = window.find((call) => call.unparsed);
-      if (unparsed) return unparsed;
-    }
-  }
-  return window[0];
+  return pickFromUnconsumedPool(
+    scoped,
+    window,
+    consumedCalls,
+    futureNonValidationCount,
+    isValidationError,
+    resultSig,
+  );
 }
 
 function countRemainingResultsBeforeNextCall(
@@ -392,81 +536,103 @@ function planEntryCleanup(
     const parentUuid = nonEmptyString(entry.parentUuid);
     const parentToolUseId = nonEmptyString(entry.parent_tool_use_id);
     const scopeKey = parentToolUseId ?? '';
-    const countById = new Map<string, number>();
-    const nonValidationRemainingById = new Map<string, number>();
-    const ordinalById = new Map<string, number>();
-    for (const block of blocks) {
-      if (isToolResultBlock(block)) {
-        countById.set(block.tool_use_id, (countById.get(block.tool_use_id) ?? 0) + 1);
-        if (!isUnparsedValidationResultBlock(block, unparsedIds)) {
-          nonValidationRemainingById.set(
-            block.tool_use_id,
-            (nonValidationRemainingById.get(block.tool_use_id) ?? 0) + 1,
-          );
-        }
-      }
-    }
-    const lineRecorded = new Map<string, Array<ToolUseCall | undefined>>();
+    const entriesById = new Map<string, LineResultEntry[]>();
     blocks.forEach((block, blockIndex) => {
       if (!isToolResultBlock(block)) return;
-      const toolUseId = block.tool_use_id;
-      const isValidationError = isUnparsedValidationResultBlock(block, unparsedIds);
-      const remainingNonValidationInLine = nonValidationRemainingById.get(toolUseId) ?? 0;
-      if (!isValidationError && remainingNonValidationInLine > 0) {
-        nonValidationRemainingById.set(toolUseId, remainingNonValidationInLine - 1);
-      }
-      const resultSig = toolResultSignature(block);
-      const ordinal = ordinalById.get(toolUseId) ?? 0;
-      ordinalById.set(toolUseId, ordinal + 1);
-      const countInLine = countById.get(toolUseId) ?? 1;
+      const list = entriesById.get(block.tool_use_id) ?? [];
+      list.push({
+        blockIndex,
+        isValidationError: isUnparsedValidationResultBlock(block, unparsedIds),
+        resultSig: toolResultSignature(block),
+      });
+      entriesById.set(block.tool_use_id, list);
+    });
+    for (const [toolUseId, items] of entriesById) {
+      const countInLine = items.length;
       const replayKey = userResultReplayKey(userUuid, sourceAssistantUuid, parentUuid, scopeKey, toolUseId);
       const replayed = replayKey !== undefined ? plan.resolvedUserResults.get(replayKey) : undefined;
-      let matched: ToolUseCall | undefined;
       if (replayed && replayed.length === countInLine) {
-        matched = replayed[ordinal];
-      } else {
-        const scopeIdKey = `${scopeKey}\0${toolUseId}`;
+        items.forEach((item, ordinal) => {
+          if (item.isValidationError && replayed[ordinal]?.unparsed) {
+            remove.add(item.blockIndex);
+          }
+        });
+        continue;
+      }
+      const scopeIdKey = `${scopeKey}\0${toolUseId}`;
+      const calls = callsById.get(toolUseId);
+      const directGroup = findDirectAssistantGroup(calls, sourceAssistantUuid, parentUuid, lineIndex);
+      const recorded: Array<ToolUseCall | undefined> = [];
+      if (directGroup && directGroup.group.length === countInLine && countInLine > 1) {
         const consumedOffset = plan.consumedResultCountByScopeId.get(scopeIdKey) ?? 0;
-        const calls = callsById.get(toolUseId);
-        const remainingResultsBeforeNextCall = countRemainingResultsBeforeNextCall(
-          calls,
-          parentToolUseId,
-          lineIndex,
-          resultLinesByScopeId.get(scopeIdKey),
-          consumedOffset,
+        plan.consumedResultCountByScopeId.set(scopeIdKey, consumedOffset + countInLine);
+        const batchMatches = matchCompleteBatch(directGroup.group, items);
+        items.forEach((item, ordinal) => {
+          const match = batchMatches[ordinal]!;
+          recorded.push(match.call);
+          if (match.call && match.recordSignature) {
+            plan.consumedCalls.add(match.call);
+            if (!match.call.resultSignatures) match.call.resultSignatures = new Set();
+            match.call.resultSignatures.add(item.resultSig);
+          }
+          if (item.isValidationError && match.call?.unparsed) {
+            remove.add(item.blockIndex);
+          }
+        });
+      } else {
+        let remainingNonValidationInLine = items.reduce(
+          (count, item) => count + (item.isValidationError ? 0 : 1),
+          0,
         );
-        plan.consumedResultCountByScopeId.set(scopeIdKey, consumedOffset + 1);
-        matched = resolveToolUseCall(
-          calls,
-          sourceAssistantUuid,
-          parentUuid,
-          parentToolUseId,
-          lineIndex,
-          plan.consumedCalls,
-          remainingResultsBeforeNextCall,
-          ordinal,
-          countInLine,
-          remainingNonValidationInLine,
-          isValidationError,
-          resultSig,
-        );
-        if (matched) {
-          plan.consumedCalls.add(matched);
-          if (!matched.resultSignatures) matched.resultSignatures = new Set();
-          matched.resultSignatures.add(resultSig);
-        }
-        if (replayKey !== undefined) {
-          const recorded = lineRecorded.get(replayKey) ?? [];
+        const futureLinesNonValidation = directGroup
+          ? countFutureLinesInRange(
+            index.nonValidationLinesByAssistantId.get(`${directGroup.assistantUuid}\0${toolUseId}`),
+            lineIndex,
+            Number.POSITIVE_INFINITY,
+          )
+          : countFutureLinesInRange(
+            index.nonValidationLinesByScopeId.get(scopeIdKey),
+            lineIndex,
+            nextScopedCallLine(calls, parentToolUseId, lineIndex),
+          );
+        for (const item of items) {
+          if (!item.isValidationError && remainingNonValidationInLine > 0) {
+            remainingNonValidationInLine -= 1;
+          }
+          const consumedOffset = plan.consumedResultCountByScopeId.get(scopeIdKey) ?? 0;
+          const remainingResultsBeforeNextCall = countRemainingResultsBeforeNextCall(
+            calls,
+            parentToolUseId,
+            lineIndex,
+            resultLinesByScopeId.get(scopeIdKey),
+            consumedOffset,
+          );
+          plan.consumedResultCountByScopeId.set(scopeIdKey, consumedOffset + 1);
+          const matched = resolveToolUseCall(
+            calls,
+            directGroup,
+            parentToolUseId,
+            lineIndex,
+            plan.consumedCalls,
+            remainingResultsBeforeNextCall,
+            remainingNonValidationInLine + futureLinesNonValidation,
+            item.isValidationError,
+            item.resultSig,
+          );
+          if (matched) {
+            plan.consumedCalls.add(matched);
+            if (!matched.resultSignatures) matched.resultSignatures = new Set();
+            matched.resultSignatures.add(item.resultSig);
+          }
           recorded.push(matched);
-          lineRecorded.set(replayKey, recorded);
+          if (item.isValidationError && matched?.unparsed) {
+            remove.add(item.blockIndex);
+          }
         }
       }
-      if (!isValidationError) return;
-      if (!matched?.unparsed) return;
-      remove.add(blockIndex);
-    });
-    for (const [replayKey, recorded] of lineRecorded) {
-      plan.resolvedUserResults.set(replayKey, recorded);
+      if (replayKey !== undefined) {
+        plan.resolvedUserResults.set(replayKey, recorded);
+      }
     }
     if (remove.size === 0) return;
     plan.removedToolResultCount += remove.size;
