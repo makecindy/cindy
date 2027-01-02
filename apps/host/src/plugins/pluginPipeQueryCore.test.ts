@@ -1167,7 +1167,7 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
 });
 
 test('targets-request settles receipts after context-overflow recovery succeeds or fails on Host', async t => {
-  let mode: 'succeed' | 'fail' = 'succeed';
+  let mode: 'succeed' | 'fail' | 'rebuild-then-fail' = 'succeed';
   let gate: Promise<void> | null = null;
   let rolloverRuntime: { replay: (...args: any[]) => Promise<{ accepted: boolean }>; noteRebuilt: (id: string) => void } | null = null;
   let f!: Awaited<ReturnType<typeof boundTargetQueue>>;
@@ -1181,6 +1181,12 @@ test('targets-request settles receipts after context-overflow recovery succeeds 
           if (gate) await gate;
           if (mode === 'fail') return false;
           await f.maker.closeSession(sessionId);
+          if (mode === 'rebuild-then-fail') {
+            await f.queue.ensureBound(sessionId, {
+              id: sessionId, agentKind: 'cc', workingDir: f.profile, model: f.route.model, providerId: f.route.providerId,
+            });
+            return false;
+          }
           const replayed = await rolloverRuntime!.replay(sessionId, { type: 'user', content: 'Recovered note' }, {
             id: sessionId, agentKind: 'cc', workingDir: f.profile, model: f.route.model, providerId: f.route.providerId,
           });
@@ -1228,6 +1234,16 @@ test('targets-request settles receipts after context-overflow recovery succeeds 
   await waitUntil(async () => (await get('overflow-fail')).settled === true, 'failed context-overflow recovery must settle receipt as failed');
   const settledFail = await get('overflow-fail');
   assert.equal(settledFail.result?.outcome, 'failed');
+
+  mode = 'rebuild-then-fail';
+  gate = null;
+  assert.equal((await f.call({ kind: 'send', requestKey: 'overflow-rebuild-fail', target, text: 'Overflow rebuild fails' })).ok, true);
+  await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 3, 'third turn must start');
+  rebuiltSession.emit({ type: 'error', data: overflow });
+  await waitUntil(async () => (await get('overflow-rebuild-fail')).settled === true, 'failed replay after session rebuild must settle original receipt as failed');
+  const settledRebuildFail = await get('overflow-rebuild-fail');
+  assert.equal(settledRebuildFail.result?.outcome, 'failed');
+  assert.notEqual(f.maker.getSession(f.taskId)?.instanceId, rebuiltSession.instanceId);
   await f.queue.dispose();
 });
 

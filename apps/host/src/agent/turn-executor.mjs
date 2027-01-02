@@ -579,7 +579,9 @@ export function createTurnExecutor(deps) {
     if (!bindings.has(sessionId)) return;
     deps.getGitSnapshot?.()?.onSessionClosed(sessionId);
     clearPendingTurnChangeSets(sessionId);
-    deps.productTurn?.closed(sessionId, bindings.get(sessionId).session);
+    deps.productTurn?.closed(sessionId, bindings.get(sessionId).session, {
+      preserveRecovery: recovery?.isRecovering(sessionId) === true,
+    });
     listActivityInTurn.delete(sessionId);
     deps.usage?.clear(sessionId);
     pendingFailedTurnAssistantPersistId.delete(sessionId);
@@ -971,8 +973,11 @@ export function createTurnExecutor(deps) {
           ...(pluginTargetInputIds.length ? { pluginTargetInputIds } : {}),
           isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,
           deferProductTurn: () => { if (productOwner) deps.productTurn.defer(productOwner); },
+          clearProductTurn: () => { if (productOwner) deps.productTurn.clearDeferred(sessionId, { data: event.data, meta: event.agentMeta }); },
           notifyProductTurn: () => {
-            if (productOwner) deps.productTurn.interrupt(sessionId, productOwner);
+            if (productOwner && !deps.productTurn.settleDeferred(sessionId, { data: event.data, meta: event.agentMeta })) {
+              deps.productTurn.interrupt(sessionId, productOwner);
+            }
             if (turn.groupInputId && !turn.interruptedByShutdown && deps.isCurrent()) {
               void history.drain().then(() => {
                 if (history.hasFailedWrites() || !deps.isCurrent()) return;

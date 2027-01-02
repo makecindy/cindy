@@ -50,6 +50,7 @@ export interface RecoveryTerminal {
   isStopping: boolean;
   isGatewayProxyTokenRecovery: boolean;
   deferProductTurn?: () => void;
+  clearProductTurn?: () => void;
   notifyProductTurn?: () => void;
 }
 
@@ -146,7 +147,11 @@ export function createHostContextRecovery(deps: {
           const entry = { terminal, surfacedAtShutdown: false } as Recovering;
           recovering.set(sessionId, entry);
           const recovery = settled().catch(() => undefined).then(() => rollover.tryRecover(...args)).then(
-            recovered => { ended(sessionId, entry); return entry.surfacedAtShutdown || recovered; },
+            recovered => {
+              ended(sessionId, entry);
+              if (recovered) terminal.clearProductTurn?.();
+              return entry.surfacedAtShutdown || recovered;
+            },
             error => { ended(sessionId, entry); if (entry.surfacedAtShutdown) return true; throw error; });
           entry.done = recovery.then(() => undefined, () => undefined);
           return recovery;

@@ -4,6 +4,7 @@ import {
   createDeferredProductTurnFailureGate,
   createProductTurnFailureFinalizer,
   type ProductTurnFailureOwner,
+  type ProductTurnFailureReceipt,
 } from '../../../desktop/src/main/maker-ipc/productTurnFailureOwner.js';
 import { rebaseRestoredWorkerTerminal, type OrcaTeamService, type WorkerTerminalTurnParams } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
 import type { ActiveTurnDeliveredSnapshot } from '../../../desktop/src/main/maker-ipc/orcaTurnAttribution.js';
@@ -156,8 +157,8 @@ export function createHostProductTurn(deps: {
       gate.clear(owner);
       void settleWorker(owner)?.catch(() => deps.log.warn('Could not settle Worker turn'));
     },
-    settleDeferred(sessionId: string): void {
-      gate.settle(sessionId, isCurrentOwner, (owner) => {
+    settleDeferred(sessionId: string, receipt?: ProductTurnFailureReceipt): boolean {
+      return gate.settle(sessionId, isCurrentOwner, (owner) => {
         skipPluginTasks.delete(owner);
         const prev = currentFinalizingOwner;
         currentFinalizingOwner = owner;
@@ -165,11 +166,14 @@ export function createHostProductTurn(deps: {
         try { running = finalize(sessionId, owner); }
         finally { currentFinalizingOwner = prev; }
         void running.catch(() => deps.log.warn('Could not interrupt product turn follow-up'));
-      });
+      }, receipt);
+    },
+    clearDeferred(sessionId: string, receipt?: ProductTurnFailureReceipt): void {
+      gate.settle(sessionId, () => true, () => {}, receipt);
     },
     rebind: (sessionId: string, session: Session) => gate.rebindSession(sessionId, session),
-    closed(sessionId: string, session: Session): void {
-      gate.clearSession(sessionId, session);
+    closed(sessionId: string, session: Session, options?: { preserveRecovery: boolean }): void {
+      gate.clearSession(sessionId, session, options);
       listActivity.deleteSession(sessionId);
     },
     stopped: (sessionId: string) => gate.clearSession(sessionId),
