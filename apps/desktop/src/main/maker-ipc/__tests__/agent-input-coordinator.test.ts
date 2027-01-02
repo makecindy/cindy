@@ -4588,6 +4588,7 @@ function createHarness(opts?: {
   onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
   onStoppedTurnRelease?: AgentInputCoordinatorDeps['onStoppedTurnRelease'];
   restoreLocalTaskActionGuard?: AgentInputCoordinatorDeps['restoreLocalTaskActionGuard'];
+  verifyRestoredPeerQueueItems?: AgentInputCoordinatorDeps['verifyRestoredPeerQueueItems'];
   captureLiveQuotaRecovery?: ConstructorParameters<typeof AgentInputCoordinator>[1];
 }) {
   let running = false;
@@ -4769,6 +4770,7 @@ function createHarness(opts?: {
     ...(opts?.isAwaitingBackgroundTasks ? { isAwaitingBackgroundTasks: opts.isAwaitingBackgroundTasks } : {}),
     ...(opts?.hasPendingAgentSwitch ? { hasPendingAgentSwitch: opts.hasPendingAgentSwitch } : {}),
     ...(opts?.remoteStartupRecovery ? { remoteStartupRecovery: opts.remoteStartupRecovery } : {}),
+    ...(opts?.verifyRestoredPeerQueueItems ? { verifyRestoredPeerQueueItems: opts.verifyRestoredPeerQueueItems } : {}),
     isLiveTurnRunning: () => {
       if (liveRunningOverride === 'unknown') return undefined;
       return liveRunningOverride === null ? running : liveRunningOverride;
@@ -27826,6 +27828,140 @@ describe('usage-limit wait (ordinary tasks)', () => {
     await flush();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it('honors saved queuePausedByUser when an external turn is running at restore time', async () => {
+    const h = createHarness(); const sid = 'saved-user-pause-external-turn';
+    let persistedPaused: boolean | undefined;
+    h.persistQueueSnapshot.mockImplementation((_sid, _items, _orcaStopped, queuePausedByUser) => {
+      persistedPaused = queuePausedByUser;
+    });
+    h.setRunning(true);
+    h.setLoadQueueSnapshot(async () => ({
+      items: [makeItem('r-1', 'paused input')],
+      orcaReportsStopped: false,
+      queuePausedByUser: true,
+    }));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(persistedPaused).not.toBe(false);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+
+    h.coordinator.enqueue(sid, makeItem('r-2', 'second input'), { resumeRestorePausedQueue: true });
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(persistedPaused).toBe(true);
+
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0][1]).toMatchObject({ content: expect.stringContaining('paused input') });
+  });
+
+  it('honors saved queuePausedByUser when a different active turn is running or shutdown stop races restore', async () => {
+    const h = createHarness(); const sid = 'saved-user-pause-active-turn';
+    h.coordinator.enqueue(sid, makeItem('live-1', 'already running'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    h.setLoadQueueSnapshot(async () => ({
+      items: [makeItem('r-1', 'paused input')],
+      orcaReportsStopped: false,
+      queuePausedByUser: true,
+    }));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r-1']);
+
+    const h2 = createHarness(); const sid2 = 'saved-user-pause-shutdown-race';
+    let releaseSnapshot2!: () => void;
+    h2.setRunning(true);
+    h2.setLoadQueueSnapshot(() => new Promise(resolve => {
+      releaseSnapshot2 = () => resolve({
+        items: [makeItem('r-2', 'paused across shutdown')],
+        orcaReportsStopped: false,
+        queuePausedByUser: true,
+      });
+    }));
+    const restoring2 = h2.coordinator.ensureQueueRestored(sid2);
+    await flush();
+    await h2.coordinator.stop(sid2, { keepQueue: true, pauseQueue: true }, 'service-shutdown');
+    releaseSnapshot2();
+    await restoring2;
+    h2.setRunning(false);
+    h2.coordinator.onTurnEvent(sid2, 'done');
+    await flush();
+    expect(h2.coordinator.getProjection(sid2).queuePaused).toBe(true);
+    expect(h2.coordinator.resumeRestoredQueueForStartup(sid2)).toBe(false);
+    expect(h2.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it('does not spuriously pause when the only saved queuePausedByUser item is already the active turn', async () => {
+    const h = createHarness(); const sid = 'saved-user-pause-same-active';
+    h.coordinator.enqueue(sid, makeItem('same-1', 'already running'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.setLoadQueueSnapshot(async () => ({
+      items: [makeItem('same-1', 'already running')],
+      orcaReportsStopped: false,
+      queuePausedByUser: true,
+    }));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+  });
+
+  it('preserves unverified Codex retry guard and explicit approval across Orca peer item rebuilds', async () => {
+    const sid = 'restored-codex-retry-peer-updated';
+    let latestSnapshotItems: Array<AgentInputQueuedMessage & { codexAccountReadRetry?: boolean }> = [];
+    const h = createHarness({
+      verifyRestoredPeerQueueItems: async () => new Map([
+        ['peer-retry-1', { action: 'allow', updatedText: 'updated peer body' }],
+      ]),
+    });
+    h.persistQueueSnapshot.mockImplementation((_sid, items) => {
+      latestSnapshotItems = items as Array<AgentInputQueuedMessage & { codexAccountReadRetry?: boolean }>;
+    });
+    const peerItem = makeItem('peer-retry-1', 'old peer body', {
+      origin: { kind: 'orca', senderLabel: 'Worker A', displayText: 'old peer body' },
+      orcaPeerDelivery: { peerRole: 'peer' },
+    });
+    h.setLoadQueueSnapshot(async () => ({
+      items: [Object.assign(peerItem, { codexAccountReadRetry: true as const })],
+      orcaReportsStopped: false,
+      queuePausedByUser: true,
+    }));
+
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(h.coordinator.getProjection(sid).pendingQueue[0]?.origin).toMatchObject({ displayText: 'updated peer body' });
+    expect(latestSnapshotItems[0]?.codexAccountReadRetry).toBe(true);
+
+    h.coordinator.resume(sid, { approveUnverifiedCodexRetry: false });
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    h.setRunning(true);
+    h.coordinator.resume(sid);
+    expect(h.coordinator.updatePeerQueuedMessageText(sid, 'peer-retry-1', 'edited after resume')).toBe(true);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0][1]).toMatchObject({ content: expect.stringContaining('edited after resume') });
   });
 
   it.each(['continue', 'stop', 'close', 'delete', 'other-error'] as const)('supplier restart continuation is once-only and respects %s', async action => {

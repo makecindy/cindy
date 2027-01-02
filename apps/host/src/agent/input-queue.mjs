@@ -2681,7 +2681,7 @@ export function createInputQueue(deps) {
           ) {
             clearManualInterrupt(id);
           }
-          coordinator.resume(id);
+          coordinator.resume(id, options?.resumeExecution === false ? { approveUnverifiedCodexRetry: false } : undefined);
           if (options?.resumeExecution !== false) unpause(id);
           return api.projection(id);
         });

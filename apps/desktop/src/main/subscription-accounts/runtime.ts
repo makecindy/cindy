@@ -4367,7 +4367,7 @@ export async function acquireSubscriptionAccount(
           const identity = retryIdentity ?? (pinned && nativeKey && accountKey
             ? { owner: state.owner, providerId: ref.providerId, accountId: pinned, nativeKey, accountKey }
             : undefined);
-          throw new CodexAccountReadDeferred(identity ? retryAt : undefined, identity);
+          throw new CodexAccountReadDeferred(identity ? retryAt : undefined, identity ?? 'unverified');
         }
       }
       if (!pinned) {
