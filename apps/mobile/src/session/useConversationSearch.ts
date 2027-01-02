@@ -1,4 +1,4 @@
-import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
+import { conversationSearchPluginSource, createConversationSearchProjectMatcher } from '@cindy/maker-shared/conversation-search';
 import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { useRetainedHomeState, type HomeViewSession } from './homeViewSession';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -113,15 +113,18 @@ export function useConversationSearch({
     ),
     (a, b) => JSON.stringify(a) === JSON.stringify(b),
   );
-  const inDeviceScope = useMemo(() => {
-    const deviceIds = new Set(scopedOrigins.map(origin => origin.deviceId));
-    return (item: RemoteSessionListItem) => deviceIds.has(item.session.deviceLinkDeviceId ?? '');
-  }, [scopedOrigins]);
-  const visibleResults = useMemo(() => results.filter(inDeviceScope), [results, inDeviceScope]);
-  const currentScope = useRef(inDeviceScope);
+  const inSearchScope = useMemo(() => {
+    const byDevice = new Map(scopedOrigins.map(origin => [
+      origin.deviceId, createConversationSearchProjectMatcher(origin.workingDirs?.length ? origin.workingDirs : lockedDirs),
+    ]));
+    return (item: RemoteSessionListItem & { searchProjectDirectory?: string | null }) =>
+      byDevice.get(item.session.deviceLinkDeviceId ?? '')?.(item.searchProjectDirectory) === true;
+  }, [lockedDirs, scopedOrigins]);
+  const visibleResults = useMemo(() => results.filter(inSearchScope), [results, inSearchScope]);
+  const currentScope = useRef(inSearchScope);
   useLayoutEffect(() => {
-    currentScope.current = inDeviceScope;
-  }, [inDeviceScope]);
+    currentScope.current = inSearchScope;
+  }, [inSearchScope]);
   const canOpenSession = useCallback((item: RemoteSessionListItem) =>
     !('searchLocallyCached' in item) || currentScope.current(item), []);
 
