@@ -1,6 +1,8 @@
 mod capture;
 mod capture_protocol;
+mod consent;
 mod cursor;
+mod identity;
 mod naming;
 mod pipe;
 mod security;
@@ -76,7 +78,8 @@ fn run() -> Staged<()> {
                 .parse::<u32>()
                 .map_err(|_| Failure::new(Step::Args, 0))?;
             let development = args.get(5).is_some_and(|arg| arg == "--development");
-            if args.len() == 6 && !development
+            let persistent = args.get(5).is_some_and(|arg| arg == "--persistent");
+            if args.len() == 6 && !development && !persistent
                 || expected_host_hash.len() != 64
                 || expected_input_hash.len() != 64
                 || !expected_host_hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -84,11 +87,13 @@ fn run() -> Staged<()> {
             {
                 return refuse(Step::Args);
             }
-            let installation = if development {
-                bundled_from(&source)?.for_development()
-            } else {
-                bundled_from(&source)?
-            };
+            let mut installation = bundled_from(&source)?;
+            if development {
+                installation = installation.for_development();
+            } else if persistent {
+                let grant = identity::enroll(&installation, pid).stage(Step::ClientIdentity)?;
+                installation.consent = consent::Consent::Installed(grant);
+            }
             uninstall_before_install(&installation, &source)?;
             staging::stage_from_verified(
                 &installation,
@@ -96,8 +101,12 @@ fn run() -> Staged<()> {
                 Some(expected_host_hash),
                 Some(expected_input_hash),
             )?;
-            service::install_staged(&installation)?;
-            service::authorize(&installation, pid)
+            let result = service::install_staged(&installation)
+                .and_then(|()| service::authorize(&installation, pid));
+            if result.is_err() && persistent {
+                service::uninstall(&installation.service())?;
+            }
+            result
         }
         Some("--uninstall-from") if args.len() == 2 => {
             let source = std::path::PathBuf::from(&args[1]);
@@ -121,7 +130,7 @@ fn run() -> Staged<()> {
                 .parse::<u32>()
                 .map_err(|_| Failure::new(Step::Args, 0))?;
             let development = args.get(2).is_some_and(|arg| arg == "--development");
-            if args.len() == 3 && !development {
+            if args.len() == 3 && !development && args[2] != "--persistent" {
                 return refuse(Step::Args);
             }
             let installation = if development {
@@ -136,23 +145,16 @@ fn run() -> Staged<()> {
             } else {
                 Some(image(main.0).stage(Step::ClientIdentity)?)
             };
-            service::elevate(
-                &installation,
-                &[
-                    "--install-from".to_owned(),
-                    pid.to_string(),
-                    if development {
-                        "--development".to_owned()
-                    } else {
-                        String::new()
-                    },
-                ][..if development { 3 } else { 2 }],
-                trusted_main.as_deref(),
-            )
+            let mut child = vec!["--install-from".to_owned(), pid.to_string()];
+            child.extend(args.get(2).cloned());
+            service::elevate(&installation, &child, trusted_main.as_deref())
         }
         Some("--elevate-uninstall") => {
             let installation = bundled()?;
             service::elevate(&installation, &["--uninstall-from".to_owned()], None)
+        }
+        Some("--can-preserve-on-update") if args.len() == 1 => {
+            service::preserve_on_update(&bundled()?)
         }
         Some("--status") => {
             let status = match bundled() {

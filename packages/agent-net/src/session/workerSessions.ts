@@ -74,6 +74,7 @@ export function serveWorkerSessions(socket: SessionHost, send: (message: unknown
         onPush: (channel, payload) => toMain(peer, { event: 'push', channel, payload }),
         onPresence: (payload) => toMain(peer, { event: 'presence', payload }),
         onDrain: () => taken(peer, 0),
+        onResultDropped: (id) => send({ type: 'session-result-dropped', peer, id }),
         onBroken: (code) => {
           for (const [seq, ack] of acks) if (ack.peer === peer) { acks.delete(seq); ack.resolve(); }
           send({ type: 'session-broken', peer, code });
@@ -189,6 +190,9 @@ export class WorkerSessions {
         this.sessions.get(message.peer)?.taken(message.bytes, message.buffered);
         return true;
       }
+      case 'session-result-dropped':
+        this.sessions.get(message.peer)?.resultDropped(message.id);
+        return true;
       case 'session-broken': {
         const session = this.sessions.get(message.peer);
         if (session) { this.sessions.delete(message.peer); session.broken(message.code); }
@@ -282,6 +286,7 @@ class WorkerSession implements SessionHandle {
     this.remote = remote;
     if (this.bufferedAmount < before) this.handlers.onDrain?.();
   }
+  resultDropped(id: string): void { this.handlers.onResultDropped?.(id); }
   broken(code: string): void {
     if (this.reason) return;
     this.reason = code;

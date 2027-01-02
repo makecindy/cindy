@@ -24,6 +24,30 @@ const summary = (id: string, ghostId: string) => ({
 });
 
 describe('PluginAuthorApi', () => {
+  it('requests counts only when the agent inspects a list', async () => {
+    const counts = { type: 'matchAny', emails: 5000, members: 0, departments: 1, roles: 0 };
+    const fetch = vi.fn(async () => ({ exists: true, current: counts })) as unknown as AuthorFetch;
+    await expect(api(fetch).visibilitySummary('demo')).resolves.toEqual({ exists: true, current: counts });
+    expect(fetch).toHaveBeenCalledWith('/api/personal/plugins/publish-context?ghostId=demo&purpose=visibility-summary', expect.anything());
+  });
+
+  it('looks up visibility separately from the permission to publish', async () => {
+    const details = { exists: true, pluginId: 'p1', canEdit: true, status: 'active', visibilityRevision: 'a'.repeat(64),
+      visibilityAuthority: 'author', visibilityAudience: { type: 'all' }, visibilityAudienceMembers: [] };
+    const fetch = vi.fn(async () => details) as unknown as AuthorFetch;
+    await expect(api(fetch).publishContext('demo', undefined, 'visibility')).resolves.toEqual(details);
+    expect(fetch).toHaveBeenCalledWith('/api/personal/plugins/publish-context?ghostId=demo&purpose=visibility', expect.anything());
+  });
+
+  it('writes just the reviewed audience and revision through the correct existing permission route', async () => {
+    const body = { visibilityAudience: { type: 'matchAny' as const, emails: ['u@example.test'] }, expectedVisibilityRevision: 'b'.repeat(64) };
+    const fetch = vi.fn(async () => ({ plugin: body })) as unknown as AuthorFetch;
+    for (const [authority, route] of [['author', 'personal'], ['admin', 'org']] as const) {
+      await expect(api(fetch).updateVisibility('p1', authority, body)).resolves.toEqual(body.visibilityAudience);
+      expect(fetch).toHaveBeenLastCalledWith('/api/' + route + '/plugins/p1', expect.objectContaining({ method: 'PATCH', body }));
+    }
+  });
+
   it('reads every page of the author list and tells an old server from a missing plugin', async () => {
     const fetch = vi.fn(async (path: string) => (path.includes('cursor=c2')
       ? { plugins: [summary('p2', 'b')], nextCursor: null }

@@ -11,6 +11,8 @@ import {
   PROTOCOL_VERSION,
   REMOTE_DESKTOP_CHANNEL,
 } from '@cindy/device-link';
+import { DaemonApiChannel } from '../../remote-daemon/src/bridgeAuth.ts';
+import { openDaemonApi } from '../../remote-daemon/src/bridgeClient.ts';
 import { RemoteDaemonServer } from '../../remote-daemon/src/edge/daemonServer.ts';
 import { RemoteDaemonEdgeManager } from '../../remote-daemon/src/edge/edgeManager.ts';
 import { createHostEdgeRetirement } from './agent/remote-daemon-revocation.ts';
@@ -415,6 +417,7 @@ async function revocationFixture(t) {
     await fs.rm(root, { recursive: true, force: true });
   });
   return {
+    root,
     store,
     async boot() {
       const daemon = new RemoteDaemonServer({
@@ -481,12 +484,13 @@ test('Host logout revocation is confirmed only on the current connection, surviv
   assert.equal(f.store.clears, 0);
   await absent(journal);
 
-  const send = globalThis.fetch;
+  const observer = await openDaemonApi(f.root);
+  t.after(() => observer.close());
   let replay;
-  const lost = t.mock.method(globalThis, 'fetch');
-  lost.mock.mockImplementationOnce(async (url, init) => {
-    replay = () => send(url, { ...init, signal: undefined });
-    await (await replay()).text();
+  const lost = t.mock.method(DaemonApiChannel.prototype, 'request');
+  lost.mock.mockImplementationOnce(async (route, options) => {
+    replay = () => observer.request(route, options);
+    await replay();
     throw new Error('reply lost');
   });
   assert.deepEqual(await superseding.client.revokeEdgeAndWait('logout', { receipt: true }),

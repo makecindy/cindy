@@ -23,12 +23,18 @@ import {
   shouldCloseSessionForCredentialSwitch,
   type PrepareLocalCodexCredentialModeSwitchInput,
 } from '../codex-credential-switch.js';
+import {
+  deriveCodexCustomProviderRoutes,
+  registerCodexScopedCustomProviderRoutes,
+  setCodexAppliedCustomProviderRoutes,
+} from '../codex-custom-provider-route.js';
 import { rehydrateCloseSuppression } from '../rehydrateCloseSuppression.js';
 import { setActiveCatalog } from '../active-catalog.js';
 
 afterEach(() => {
   rehydrateCloseSuppression.resetForTest();
   setActiveCatalog(BUNDLED_CATALOG);
+  setCodexAppliedCustomProviderRoutes([]);
   nativeLogin.connected = false;
 });
 
@@ -296,6 +302,95 @@ describe('shouldCloseSessionForCredentialSwitch codex mode', () => {
     } as const;
     expect(isCodexThreadModelProviderIdentityMismatch(input)).toBe(false);
     expect(shouldCloseSessionForCredentialSwitch(input)).toBe(false);
+  });
+
+  it('keeps a scoped-only image-generation custom Provider session on same-provider model switches', () => {
+    const imageProvider = buildUserProvider({
+      id: 'provider-scoped-image',
+      name: 'Scoped Image Provider',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        codex: {
+          baseUrl: 'https://provider.example/v1',
+          wireProtocol: 'openai-responses',
+          supportsImageGeneration: true,
+          models: [
+            { id: 'chat-image', name: 'Chat Image' },
+            { id: 'chat-image-alt', name: 'Chat Image Alt' },
+            {
+              id: 'chat-text',
+              name: 'Chat Text',
+              route: { baseUrl: 'https://provider.example/v1', wireProtocol: 'openai-chat' },
+            },
+          ],
+        },
+      },
+    });
+    const textProvider = buildUserProvider({
+      id: 'provider-text-only',
+      name: 'Text Only Provider',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        codex: {
+          baseUrl: 'https://text.example/v1',
+          wireProtocol: 'openai-responses',
+          models: [
+            { id: 'text-a', name: 'Text A' },
+            { id: 'text-b', name: 'Text B' },
+          ],
+        },
+      },
+    });
+    const nextCatalog = {
+      ...BUNDLED_CATALOG,
+      providers: [...BUNDLED_CATALOG.providers, imageProvider, textProvider],
+    };
+    setActiveCatalog(nextCatalog);
+    const routes = deriveCodexCustomProviderRoutes(nextCatalog);
+    const route = routes.find((candidate) => candidate.providerId === imageProvider.id)!;
+    const release = registerCodexScopedCustomProviderRoutes('custom-context:1', routes);
+    try {
+      setCodexAppliedCustomProviderRoutes([]);
+      const scopedInput = {
+        agentKind: 'codex',
+        currentProviderId: imageProvider.id,
+        nextProviderId: imageProvider.id,
+        currentModel: 'chat-image',
+        nextModel: 'chat-image-alt',
+        currentCodexProxyActive: true,
+        currentCodexThreadModelProviderId: route.modelProviderId,
+      } as const;
+      expect(isCodexThreadModelProviderIdentityMismatch(scopedInput)).toBe(false);
+      expect(shouldCloseSessionForCredentialSwitch(scopedInput)).toBe(false);
+
+      expect(isCodexThreadModelProviderIdentityMismatch({
+        ...scopedInput,
+        nextModel: 'chat-text',
+      })).toBe(true);
+      expect(shouldCloseSessionForCredentialSwitch({
+        ...scopedInput,
+        nextModel: 'chat-text',
+      })).toBe(true);
+
+      const textOnlyInput = {
+        agentKind: 'codex',
+        currentProviderId: textProvider.id,
+        nextProviderId: textProvider.id,
+        currentModel: 'text-a',
+        nextModel: 'text-b',
+        currentCodexProxyActive: true,
+        currentCodexThreadModelProviderId: 'cindy_gateway',
+      } as const;
+      expect(isCodexThreadModelProviderIdentityMismatch(textOnlyInput)).toBe(false);
+      expect(shouldCloseSessionForCredentialSwitch(textOnlyInput)).toBe(false);
+
+      release();
+      setCodexAppliedCustomProviderRoutes(routes);
+      expect(isCodexThreadModelProviderIdentityMismatch(scopedInput)).toBe(false);
+      expect(shouldCloseSessionForCredentialSwitch(scopedInput)).toBe(false);
+    } finally {
+      release();
+    }
   });
 
   it('still closes a gateway Codex session when switching to OAuth on a proxy-active host', () => {

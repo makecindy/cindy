@@ -34,6 +34,7 @@ export interface ProviderErrorClassification {
 }
 
 export interface ProviderErrorInput {
+  isCatalogRequest?: boolean;
   status?: number;
   bodyText?: string;
   networkErrorCode?: string;
@@ -106,6 +107,16 @@ export function isRetryableUpstream5xx(input: { retryable: boolean; status: numb
   return input.retryable && input.status >= 500 && input.status < 600;
 }
 
+export function classifyStreamedProviderError(error: Record<string, unknown>): ProviderErrorClassification {
+  const explicitStatus = [error.status, error.status_code, error.code].find(value => typeof value === 'number');
+  const type = typeof error.type === 'string' ? error.type.toLowerCase() : '';
+  const rateLimited = error.code === 'rate_limit_exceeded' || type === 'rate_limit_error' || type === 'rate_limit_exceeded';
+  const fallback = type.includes('server') || type.includes('overload') ? 503 : 400;
+  const status = explicitStatus ?? (rateLimited ? 429 : fallback);
+  const body = status === 429 ? { code: error.code, type: error.type, ...error } : error;
+  return classifyProviderError({ status, bodyText: JSON.stringify(body) });
+}
+
 export function classifyProviderError(input: ProviderErrorInput): ProviderErrorClassification {
   const { status, networkErrorCode } = input;
   const body = (input.bodyText ?? '').slice(0, 4096);
@@ -133,7 +144,9 @@ export function classifyProviderError(input: ProviderErrorInput): ProviderErrorC
   }
   if (status === 429 || status === 529) return { code: 'RATE_LIMITED', retryable: true, detail };
   if (status === 404) {
-    if (MODEL_NOT_FOUND_RE.test(body)) return { code: 'MODEL_NOT_FOUND', retryable: false, detail };
+    if (!input.isCatalogRequest && MODEL_NOT_FOUND_RE.test(body)) {
+      return { code: 'MODEL_NOT_FOUND', retryable: false, detail };
+    }
     return { code: 'ENDPOINT_NOT_FOUND', retryable: false, detail };
   }
   if (status === 400 || status === 422) {

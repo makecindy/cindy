@@ -1184,3 +1184,113 @@ it('re-registers an already registered folder without rewriting its alias, icon 
   expect(h.setDirectories).not.toHaveBeenCalled();
   expect(h.unregister).not.toHaveBeenCalled();
 });
+
+it('excludes importParent from project disjointness checks while still authorizing it on import and retry', async () => {
+  resetProjectImportsForTests();
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-import-parent-')));
+  const extraDir = path.join(root, 'repo-b');
+  const clonedDir = path.join(root, 'repo-a');
+  await fs.mkdir(extraDir, { recursive: true });
+  try {
+    const scopeId = projectDirectoryGrantScope(h.stamp, 'import-parent-disjoint');
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId,
+      senderId: 9,
+      directory: root,
+    });
+    await issueWritableDirectoryPickerGrant({
+      useCanonicalPath: true,
+      scopeId,
+      senderId: 9,
+      directory: extraDir,
+    });
+
+    vi.mocked(reserveNewProject).mockImplementationOnce(async (options) => {
+      await options.confirmImport?.(options.repositoryUrl ?? 'https://github.com/org/repo-a', clonedDir);
+      return {
+        directory: clonedDir,
+        repository: { url: 'https://github.com/org/repo-a.git', name: 'repo-a' },
+        owned: true,
+        gitArgs: [],
+        markCloneStarted: vi.fn(),
+        cleanup: vi.fn(async () => {}),
+      };
+    });
+    vi.mocked(runReservedRepositoryClone).mockRejectedValueOnce(new Error('network failure'));
+
+    const confirm = vi.fn(async () => {});
+    const authorization = projectRendererAuthorization(
+      9,
+      'import-parent-disjoint',
+      h.stamp,
+      confirm,
+      () => {},
+    );
+
+    const first = await updateProjectInfo(
+      {
+        ...h.stamp,
+        create: true,
+        asyncImport: true,
+        projectKey: 'local:',
+        importParent: root,
+        repositoryUrl: 'https://github.com/org/repo-a',
+        field: 'profile',
+        value: {
+          name: 'RepoA',
+          directories: [{ path: extraDir, access: 'write' }],
+        },
+      },
+      authorization,
+    );
+    expect(first.importJob?.id).toBeTruthy();
+
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === first.importJob!.id)?.status).toBe(
+        'failed',
+      ),
+    );
+
+    vi.mocked(reserveNewProject).mockImplementationOnce(async (options) => {
+      await options.confirmImport?.(options.repositoryUrl ?? 'https://github.com/org/repo-a', clonedDir);
+      return {
+        directory: clonedDir,
+        repository: { url: 'https://github.com/org/repo-a.git', name: 'repo-a' },
+        owned: true,
+        gitArgs: [],
+        markCloneStarted: vi.fn(),
+        cleanup: vi.fn(async () => {}),
+      };
+    });
+    vi.mocked(runReservedRepositoryClone).mockResolvedValueOnce(undefined);
+
+    const retried = await updateProjectInfo(
+      {
+        ...h.stamp,
+        create: true,
+        asyncImport: true,
+        replaceImportId: first.importJob!.id,
+        projectKey: 'local:',
+        importParent: root,
+        repositoryUrl: 'https://github.com/org/repo-a',
+        field: 'profile',
+        value: {
+          name: 'RepoA',
+          directories: [{ path: extraDir, access: 'write' }],
+        },
+      },
+      authorization,
+    );
+    expect(retried.importJob?.id).toBeTruthy();
+    await vi.waitFor(() =>
+      expect(listProjectImports().find((job) => job.id === retried.importJob!.id)?.status).toBe(
+        'completed',
+      ),
+    );
+  } finally {
+    await abortAllProjectImports();
+    resetProjectImportsForTests();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

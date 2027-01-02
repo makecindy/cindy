@@ -122,6 +122,28 @@ describe('createResponsesChatHandler', () => {
     expect(res.status).toBe(200);
   });
 
+  it('retains direct reasoning effort for a model declared outside thinking-budget mapping', async () => {
+    const bodies: ChatCompletionsRequest[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return streamResponse([{ choices: [{ delta: {}, finish_reason: 'stop' }] }]);
+    });
+    const handler = createResponsesChatHandler({
+      upstreamBase: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      buildHeaders: async () => ({}),
+      capabilities: { developerRole: 'system' },
+    }, { fetchImpl });
+    const res = new FakeResponse();
+    await handler.handle({
+      parsedBody: { model: 'qwen3.8-max', input: 'hello', reasoning: { effort: 'high' } },
+      res: res as never,
+    });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(bodies[0]).toMatchObject({ model: 'qwen3.8-max', reasoning_effort: 'high' });
+    expect(bodies[0]).not.toHaveProperty('thinking_budget');
+    expect(res.status).toBe(200);
+  });
+
   it.each([
     { upstreamBase: 'https://api.minimax.io/v1', model: 'MiniMax-M3', capabilities: { reasoningField: 'none' } as ChatBridgeCapabilities },
     { upstreamBase: 'https://unrelated.example/v1', model: 'MiniMax-M3', capabilities: {} },

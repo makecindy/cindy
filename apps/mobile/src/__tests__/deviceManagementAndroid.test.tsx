@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, forwardRef, useImperativeHandle, useRef, type ReactNode } from "react";
+import { act, createElement, forwardRef, useImperativeHandle, useRef, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MACHINE_STATUS_CHANNEL, PEER_APP_UPDATE_CHANNEL, type DeviceView } from "@cindy/device-link";
@@ -51,14 +51,14 @@ vi.mock("react-native", () => ({
     },
   },
   Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => (visible ? createElement("div", null, children) : null),
-  Platform: { get OS() { return captured.platform; } },
+  Platform: { Version: "27.3", get OS() { return captured.platform; } },
   Pressable: (props: Captured & { children?: ReactNode }) => {
     captured.pressables.push(props);
     return createElement("div", null, props.children);
   },
   RefreshControl: () => null,
   ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
-  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
+  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 0.5 },
   View: ({ children, onLayout, style, testID }: {
     children?: ReactNode;
     onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
@@ -66,7 +66,7 @@ vi.mock("react-native", () => ({
     testID?: string;
   }) => {
     if (onLayout) captured.layouts.push(onLayout);
-    if (testID) captured.listItems.push({ testID, children });
+    if (testID) captured.listItems.push({ testID, children, style: flatten(style) });
     const backgroundColor = flatten(style).backgroundColor as string | undefined;
     return createElement("div", { "data-testid": testID, style: { backgroundColor } }, children);
   },
@@ -199,7 +199,8 @@ vi.mock("@expo/ui", () => ({
   Text: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
 }));
 vi.mock("@expo/ui/swift-ui", () => {
-  const container = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
+  const container = ({ children, modifiers }: { children?: ReactNode; modifiers?: { insets?: Captured }[] }) =>
+    createElement("div", { "data-inset": modifiers?.find(m => m.insets)?.insets?.leading }, children);
   const SwipeActions = Object.assign(container, {
     Actions: (props: Captured & { children?: ReactNode }) => {
       captured.swipeActionGroups.push(props);
@@ -218,8 +219,9 @@ vi.mock("@expo/ui/swift-ui", () => {
     LabeledContent: container, List: container,
     ProgressView: () => null,
     RNHostView: ({ children }: { children?: ReactNode }) => createElement("div", { "data-rn-host": "" }, children),
-    Section: ({ header, footer, children }: { header?: ReactNode; footer?: ReactNode; children?: ReactNode }) =>
-      createElement("section", null, header, children, footer),
+    Section: ({ header, footer, children, modifiers }: {
+      header?: ReactNode; footer?: ReactNode; children?: ReactNode; modifiers?: { margin?: number }[];
+    }) => createElement("section", { "data-margin": modifiers?.find(m => m.margin != null)?.margin }, header, children, footer),
     Spacer: () => null, SwipeActions,
     Text: ({ children }: { children?: ReactNode }) => createElement("span", { "data-swiftui-text": "" }, children),
     VStack: container, ZStack: container };
@@ -228,7 +230,9 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => {
   const modifier = () => ({});
   return { accessibilityLabel: (label: string) => ({ label }), background: modifier, buttonBorderShape: modifier, buttonStyle: modifier,
     contentShape: modifier, controlSize: modifier, disabled: modifier, fixedSize: modifier, font: modifier,
-    foregroundStyle: (color: string) => ({ color }), frame: modifier, labelStyle: modifier, lineLimit: modifier, listRowInsets: modifier, listRowBackground: modifier, listSectionSpacing: modifier,
+    foregroundStyle: (color: string) => ({ color }), frame: modifier, labelStyle: modifier, lineLimit: modifier,
+    listRowInsets: (insets: Captured) => ({ insets }), listRowBackground: modifier, listSectionSpacing: modifier,
+    listSectionMargins: ({ length }: { length: number }) => ({ margin: length }),
     listStyle: modifier, monospacedDigit: modifier, offset: modifier, padding: modifier, refreshable: modifier,
     scrollContentBackground: modifier, shapes: { capsule: modifier, circle: modifier, rectangle: modifier, roundedRectangle: modifier },
     textSelection: modifier, tint: modifier, truncationMode: modifier };
@@ -306,6 +310,7 @@ vi.mock("@/device-link/agentNetRuntime", () => ({
   isMobileAgentNetDirectoryPending: () => false,
   mobileAgentNetShouldUseLegacyPeer: () => false,
   subscribeMobileAgentNetDirectory: () => () => {},
+  subscribeMobileAgentNetReachability: () => () => {},
 }));
 vi.mock("@/session/useRemoteCompanionQuery", () => ({
   useRemoteCompanionQuery: (...args: unknown[]) => {
@@ -695,6 +700,27 @@ describe("Android device management follows iOS interactions", () => {
     expect(row).toBeDefined();
   });
 
+  it('aligns embedded iOS cards with native sections while leaving room inside the rounded mask', () => {
+    const html = renderToStaticMarkup(createElement(IOSDeviceInformationNativeList, {
+      glyph: createElement("i"), liveStatus: createElement("output"),
+      title: "Mac", subtitle: "macOS", statusText: "Online", power: null,
+      update: null, onImportSessions: null, onOpenProviderShares: null,
+      appVersion: { value: "1", eligible: false, entry: undefined, onRequestUpdate: vi.fn() },
+      busy: false, fields: [], onRename: vi.fn(), onDelete: vi.fn(), onRefresh: vi.fn(),
+    }));
+    const host = new DOMParser().parseFromString(html, 'text/html');
+    const cards = host.querySelectorAll<HTMLElement>('[data-rn-host]');
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      const margin = Number(card.closest('section')?.dataset.margin);
+      const inset = Number(card.closest<HTMLElement>('[data-inset]')?.dataset.inset);
+      expect(margin).toBeGreaterThan(0);
+      expect(inset).toBeGreaterThan(0);
+      expect(margin + inset).toBe(16);
+    }
+    expect(host.querySelector('section:last-child')?.getAttribute('data-margin')).toBe('16');
+  });
+
   it.each(['ios', 'android'])('offers one retry for failed details, status and update reads on %s', async platform => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const devices = captured.devices;
@@ -742,6 +768,10 @@ describe("Android device management follows iOS interactions", () => {
         disk: null, idleSeconds: 0, onBattery: false, runningTasks: 0,
       }));
       expect(host.querySelector('[data-testid="deviceInformation.liveStatus.metrics"]')).not.toBeNull();
+      for (const key of ['cpu', 'memory', 'disk']) {
+        const card = captured.listItems.findLast(item => item.testID === `deviceInformation.liveStatus.${key}`);
+        expect(card?.style).toMatchObject({ borderWidth: platform === 'android' ? 1 : 0.5 });
+      }
       expect(host.querySelector('[data-testid="deviceInformation.liveStatus.retry"]')).toBeNull();
       expect(host.textContent).not.toContain('devices.management.savedDetails');
       expect(host.textContent?.match(/devices\.management\.retry/g)).toHaveLength(1);
@@ -1040,6 +1070,37 @@ describe("Android device management follows iOS interactions", () => {
       }
     },
   );
+
+  it('opens the same Windows device from the iOS device list and remote desktop toolbar', () => {
+    const { devices, platform } = captured;
+    const windows = { ...updatable('target'), name: 'Windows PC', platform: 'win32' } as DeviceView;
+    captured.devices = [windows];
+    captured.platform = 'ios';
+    captured.push.mockClear();
+    try {
+      renderToStaticMarkup(createElement(DeviceManagementScreen));
+      const row = captured.pressables.find((props) => props.testID === 'deviceManagement.open.target');
+      expect(row).toBeDefined();
+      (row?.onPress as () => void)();
+      expect(captured.push).toHaveBeenLastCalledWith({
+        pathname: '/devices/manage/[deviceId]', params: { deviceId: windows.deviceId },
+      });
+
+      renderToStaticMarkup(createElement(DeviceInformationScreen));
+      const toolbar = captured.header?.rightToolbar as ReactElement<{
+        children: ReactElement<{ accessibilityLabel: string; onPress(): void }>;
+      }>;
+      expect(toolbar.props.children.props.accessibilityLabel).toBe('remoteDesktop.title');
+      toolbar.props.children.props.onPress();
+      expect(captured.push).toHaveBeenLastCalledWith({
+        pathname: '/devices/desktop/[deviceId]', params: { deviceId: windows.deviceId, deviceName: windows.name },
+      });
+    } finally {
+      captured.devices = devices;
+      captured.platform = platform;
+      captured.push.mockClear();
+    }
+  });
 
   it('places remote desktop in the header, moves session import to the manage section, and drops show-tasks on Android and iOS', () => {
     renderToStaticMarkup(createElement(DeviceInformationScreen));

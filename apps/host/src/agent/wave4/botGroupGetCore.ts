@@ -37,6 +37,7 @@ export interface BotGroupLiveState {
   begin(room: string): number;
   settle(room: string, token: number, signal: BotGroupLiveSignal): boolean;
   read(room: string): BotGroupLiveView;
+  updatePage(room: string, group: BotGroupDetail): void;
   current(room: string, token: number): boolean;
   retire(room: string, token: number): void;
 }
@@ -82,6 +83,10 @@ export function createBotGroupLiveState(limit = 256, markLimit = 4096): BotGroup
     read(room) {
       const marked = marks.get(room);
       return { group: marked?.departed ? undefined : rooms.get(room)?.group, departed: !!marked?.departed, stale: !!marked || overflowed };
+    },
+    updatePage(room, group) {
+      const known = rooms.get(room);
+      if (known?.group) known.group = group;
     },
     current(room, token) {
       return rooms.get(room)?.pageToken === token;

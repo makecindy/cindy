@@ -14,7 +14,11 @@ import {
 } from './profile-coexistence.ts';
 
 async function liveChild(t) {
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' });
+  const child = spawn(
+    process.execPath,
+    ['-e', 'process.stdin.resume(); process.stdin.once("end", () => process.exit(0)); setTimeout(() => process.exit(0), 60_000);'],
+    { stdio: ['pipe', 'ignore', 'ignore'] },
+  );
   await once(child, 'spawn');
   t.after(async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;

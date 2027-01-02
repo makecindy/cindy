@@ -82,49 +82,27 @@
       "invalidSession": "目前任務不可用或不支援語音通話。"
     },
     "settings": {
-      "title": "語音通話設定",
       "open": "開啟語音通話設定",
-      "refresh": "重新整理語音模型",
-      "close": "關閉語音通話設定",
       "cindyProvider": "Cindy AI",
       "cindyStandard": "即時語音 · Cindy AI",
       "cindyPro": "即時語音 Pro · Cindy AI",
-      "cindyStandardHint": "標準方案 · 通常約 {{price}} / 分鐘（回應快，依實際用量計費）",
-      "cindyProHint": "進階方案 · 通常約 {{price}} / 分鐘（理解更強，單價高於標準方案，依實際用量計費）",
-      "byokBadge": "自備 API Key（BYOK）",
-      "modelSection": "即時語音模型",
-      "protocolSection": "即時介面協定",
-      "voiceSection": "通話音色",
       "followDefault": "跟隨電腦預設",
       "followDefaultHint": "預設使用 {{model}}",
       "defaultNone": "暫無可用模型",
-      "modelUnavailable": "先前儲存的模型目前無法使用，請重新選擇。",
       "noModelsHint": "請在「{{device}}」的設定中啟用 Cindy AI，或新增 OpenAI / 阿里雲百煉 / 智譜 GLM 等自備 API Key 供應商。",
-      "byokDesktopHint": "支援 Cindy AI 與本機自備 API Key（BYOK）；新增供應商請在「{{device}}」的模型供應商設定中完成。",
-      "customVoiceActive": "目前已選自訂音色",
-      "manualVoice": "手動輸入音色 ID",
-      "manualVoicePlaceholder": "輸入音色 ID，例如 marin",
-      "applyVoice": "儲存",
-      "scopeFootnote": "模型與音色僅儲存在目前夥伴，手機端與電腦端同步生效。",
       "nextCallHint": "目前通話不受影響，修改將於下一通語音通話生效。",
       "offline": "「{{device}}」目前離線，恢復連線後即可修改語音設定。",
       "hostUpgrade": "「{{device}}」上的 Cindy 版本暫不支援從手機修改語音設定，請升級電腦端後重試。",
       "loadFailed": "無法讀取語音設定，請重試。",
       "saveFailed": "儲存失敗，請重試。",
       "retry": "重試",
-      "globalCurrentSection": "目前全域語音設定",
-      "editGlobalVoice": "修改全域語音設定",
       "voiceFallbackNotice": "先前儲存的夥伴自訂音色與目前全域模型不相容，已回退為全域音色。",
-      "companionModeSection": "夥伴對話方式",
-      "companionVoiceSection": "夥伴音色",
       "followGlobal": "跟隨全域",
       "modeRealtime": "即時語音",
-      "modeRealtimeShort": "低延遲全雙工即時對話",
       "modeSpeech": "語音合成",
-      "modeSpeechShort": "沿用任務對話模型與 TTS 朗讀",
       "restoreFollowGlobal": "恢復跟隨全域",
-      "companionOverrideFootnote": "此處僅儲存該夥伴的對話方式與音色覆蓋；模型、語速與逐句朗讀統一於全域語音設定中管理。",
-      "estimatedPerMinute": "約 {{price}} / 分鐘，按實際用量計費"
+      "companionOverrideFootnote": "模型、語速和逐句朗讀在全域語音設定中修改，所有夥伴和任務共用。",
+      "globalVoice": "全域語音設定"
     }
   },
   "piSubagentControl": {
@@ -158,6 +136,11 @@
   "renderer": {
     "sourcePeer": "{{name}} 的 Cindy 傳來",
     "sourcePeerUnnamed": "一則 Cindy 訊息",
+    "turnChanges": {
+      "title": "已更改 {{count}} 個檔案",
+      "single": "已更改 {{name}}",
+      "partial": "僅記錄了可精確捕獲的部分變更"
+    },
     "sourceLocalApp": "由本機應用程式「{{name}}」傳送",
     "sourceLocalAppId": "應用程式 ID：{{id}}",
     "failedSamplingAttempt": "此回覆未完成，內容僅供參考。",
@@ -167,6 +150,8 @@
     "jumpToBottom": "跳到底部",
     "openForkOrigin": "開啟分叉來源訊息",
     "viewForkOrigin": "檢視分叉來源",
+    "historyGapLoading": "正在載入中間的內容",
+    "historyGapLoad": "載入中間的內容",
     "emptyMessages": "暫無訊息",
     "historyNotCached": "歷史訊息尚未快取，連線電腦後同步",
     "syncing": "正在同步",
@@ -214,6 +199,7 @@
       "wechat": "微信",
       "wecom": "企業微信",
       "dingtalk": "釘釘",
+      "taptap": "TapTap",
       "imessage": "iMessage"
     },
     "copyStateCopying": "複製中",
@@ -378,6 +364,7 @@
     "saveImage": "儲存原圖",
     "imageSaved": "圖片已儲存",
     "saveFailed": "圖片儲存失敗，請再試一次",
+    "cachedOriginal": "正在檢視快取副本，可能不是最新版本。",
     "originalUnavailable": "原圖暫時無法載入",
     "retryOriginal": "重試原圖",
     "loadingOriginal": "正在載入原圖…",
@@ -422,7 +409,10 @@
     "piImageInputUnsupported": "目前的 Pi 模型未啟用圖片輸入。請切換到支援圖片的模型；如果這是自訂模型，請在供應商設定中開啟「支援圖片輸入」，然後建立新的 Pi 任務。",
     "modelImageInputUnsupported": "目前模型不支援圖片輸入。請切換到支援圖片的模型，或在模型設定中開啟「支援圖片輸入」後重試。",
     "codexResumeNotReady": "Codex 暫時無法恢復這個任務，請稍後重試",
-    "targetModelWindowUnverified": "目標型號的視窗大小暫時無法確認，因此未切換型號。可在模型清單中改選可用的型號，再繼續傳送佇列。",
+    "targetModelWindowUnverified": "無法確認目標型號的視窗大小。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
+    "remoteModelCatalogStale": "遠端模型目錄已過期。請選回原型號，或等目錄更新後再重試傳送。",
+    "remoteModelVersions": "Cindy 版本不同。任務電腦 {{host}}，提供模型的電腦 {{supplier}}。",
+    "remoteModelCatalogUnchecked": "無法檢查遠端模型目錄。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
     "acpModelNotOffered": "插件引擎未提供所選型號。任務擁有者可嘗試在輸入框旁改選其他型號後重試。若沒有可用型號，請檢查引擎連線。",
     "workdirMissing": "該任務的工作目錄已不存在，訊息未送出。恢復原目錄後重試，或新建任務繼續。",
     "workdirMissingStatus": "未傳送，找不到工作目錄",
@@ -478,6 +468,8 @@
     "taskMove": {
       "moved": "已從 {{from}} 移到 {{to}}",
       "modelChanged": "這裡沒有 {{from}}，改用 {{to}} 繼續",
+      "modelHost": "模型仍由 {{host}} 提供，請讓它保持開機並連線。",
+      "needsModel": "這裡沒有可用於此任務的模型，請先選擇模型再繼續。",
       "anotherComputer": "另一台電腦"
     },
     "pluginModelRoute": {
@@ -758,6 +750,7 @@
     "lineNumbers": "行號",
     "copyCurrentPage": "複製當前頁",
     "copyCurrentPageDone": "已複製當前頁（第 {{page}} / {{count}} 頁）",
+    "findFailed": "尋找失敗",
     "rendered": "查看文件"
   },
   "modelMismatch": {

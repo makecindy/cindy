@@ -89,6 +89,15 @@ export function createFileBrowserMediaResolver(current: () => FileBrowserMediaDe
       for (const ossKey of cloudKeys) held.get(key)?.cloudKeys.delete(ossKey);
       drop(key);
       held.set(key, { media: next, cloudKeys, usedAt: Date.now(), release: () => { releaseCopy(); deleteCloudCopies(); } });
+      if (latest) {
+        const displayKey = JSON.stringify([media.url, media.kind, media.videoCompat, false]);
+        const displayed = held.get(displayKey);
+        if (displayed) {
+          held.delete(displayKey);
+          displayed.usedAt = Date.now();
+          held.set(displayKey, displayed);
+        }
+      }
       if (startedEpoch !== epoch) drop(key);
       else evictIdle();
       return next;

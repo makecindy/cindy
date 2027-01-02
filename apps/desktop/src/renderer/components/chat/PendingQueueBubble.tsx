@@ -1,5 +1,4 @@
 import { isAsyncQuestionReplyClientId } from '@cindy/maker-shared/interaction';
-import { buildQueueRowPresentation } from '@cindy/maker-shared/queue';
 import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, CircleAlert, ListEnd, Merge, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -11,11 +10,15 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
-import { getPendingQueueRowPresentation } from '../new-chat/pendingQueueRowPresentation';
+import {
+  getPendingQueueRowPresentation,
+  resolvePendingQueueRowAvailability,
+} from '../new-chat/pendingQueueRowPresentation';
 import { resolveQueueHoldRow } from '../new-chat/pendingQueueHold';
 import { UserMessage } from './UserMessage';
 
@@ -42,6 +45,7 @@ export interface PendingQueueBubbleProps {
   localSend?: boolean;
   missingWorkdirClientId?: string;
   simplifiedBotConversation?: boolean;
+  editShortcut?: string;
   onEdit(entry: QueuedMessage): void;
   onSteer?(clientId: string): Promise<boolean>;
   onRemove(clientId: string): void;
@@ -53,7 +57,7 @@ export interface PendingQueueBubbleProps {
 export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryDelivery, onDiscardDelivery }: Pick<
   PendingQueueBubbleProps, 'entry' | 'readOnly' | 'hideRetryDelivery' | 'onRetryDelivery' | 'onDiscardDelivery'
 >) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const delivery = entry.remoteDelivery;
   if (!delivery) return null;
@@ -62,6 +66,16 @@ export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryD
   }
   const unconfirmed = delivery.state === 'unconfirmed';
   const disabled = readOnly || delivery.checking;
+  const missing = delivery.missingAttachments ?? [];
+  const reason = delivery.refusal !== 'attachmentMissing'
+    ? delivery.refusal && t(`newChat.remoteOutbox.${delivery.refusal}`)
+    : missing.length === 0
+      ? t('newChat.remoteOutbox.attachmentMissingUnnamed')
+      : missing.length === 1
+        ? t('newChat.remoteOutbox.attachmentMissingNamed', { name: missing[0] })
+        : t('newChat.remoteOutbox.attachmentMissingList', {
+            names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(missing),
+          });
   const remove = async () => {
     if (!onDiscardDelivery || disabled) return;
     if (await confirm({
@@ -73,7 +87,7 @@ export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryD
     })) onDiscardDelivery(entry.clientId, delivery);
   };
   return (
-    <div className="flex flex-col items-end gap-1" data-remote-delivery={delivery.state}>
+    <div className="flex min-w-0 max-w-full flex-col items-end gap-1" data-remote-delivery={delivery.state}>
       <div className="flex flex-wrap items-center justify-end gap-1">
         <span>{t(unconfirmed ? 'newChat.remoteOutbox.deliveryUnconfirmed' : 'newChat.remoteOutbox.notSent')}</span>
         {!hideRetryDelivery && (
@@ -86,7 +100,10 @@ export function RemoteQueueStatus({ entry, readOnly, hideRetryDelivery, onRetryD
           {t('newChat.remoteOutbox.delete')}
         </Button>
       </div>
-      {delivery.refusal && <span className="text-right">{t(`newChat.remoteOutbox.${delivery.refusal}`)}</span>}
+      {unconfirmed && delivery.refusal === 'attachmentMissing' && (
+        <span className="max-w-full break-words text-right">{t('newChat.remoteOutbox.attachmentMissingMayHaveArrived')}</span>
+      )}
+      {reason && <span className="max-w-full break-words text-right [overflow-wrap:anywhere]">{reason}</span>}
     </div>
   );
 }
@@ -122,6 +139,7 @@ export function PendingQueueBubble({
   localSend,
   missingWorkdirClientId,
   simplifiedBotConversation = false,
+  editShortcut,
   onEdit,
   onSteer,
   onRemove,
@@ -148,25 +166,21 @@ export function PendingQueueBubble({
     : entry.waitingForRemoteAccount
       ? 'newChat.pendingQueue.waitingForDevice'
       : workdirMissing ? 'newChat.pendingQueue.workdirMissing' : 'newChat.pendingQueue.queued');
-  const sending = entry.isPendingEnqueue || steeringClientIds.includes(entry.clientId);
-  const availability = buildQueueRowPresentation({
-    item: entry,
-    originalIndex: index,
-    queueLength: count,
-    busy: Boolean(sending),
+  const { sending, availability, canEdit } = resolvePendingQueueRowAvailability({
+    entry,
+    index,
+    count,
+    steeringClientIds,
+    editLocks,
+    interactionLocks,
+    readOnly,
     readOnlyReason: readOnly ? t('newChat.pendingQueue.regionAria') : null,
-    projection: {
-      steeringQueueClientIds: steeringClientIds,
-      queueEditLocks: editLocks,
-      queueInteractionLocks: interactionLocks,
-    },
   });
   const busy = Object.values(availability.actions).every((action) => action.disabled);
   const holdAvailable = Boolean(onHold) && !readOnly && holdRow.canHold && !busy;
   const releaseAvailable = Boolean(onReleaseHold) && !readOnly && holdRow.canRelease && !busy;
   const movableRow = holdRow.movable;
   const canSteer = Boolean(onSteer) && !availability.actions.steer.disabled && holdRow.canSteer;
-  const canEdit = !availability.actions.edit.disabled;
   const canMoveUp = !availability.actions.moveUp.disabled && movableRow;
   const canMoveDown = !availability.actions.moveDown.disabled && movableRow;
   const canRemove = !availability.actions.remove.disabled;
@@ -204,7 +218,7 @@ export function PendingQueueBubble({
       ? (presentation.rangedSourceText ?? presentation.displayText)
       : entry.chatMessage.content;
   const status = (
-    <div className={`flex items-center justify-end gap-1 text-12 text-[var(--text-secondary)] ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}>
+    <div className={`flex max-w-full items-center justify-end gap-1 text-12 text-[var(--text-secondary)] ${simplifiedBotConversation ? "min-h-8" : "min-h-6"}`}>
       {entry.remoteDelivery ? <RemoteQueueStatus entry={entry} readOnly={readOnly} hideRetryDelivery={hideRetryDelivery}
         onRetryDelivery={onRetryDelivery} onDiscardDelivery={onDiscardDelivery} /> : editing ? (
         <>
@@ -282,12 +296,14 @@ export function PendingQueueBubble({
             {canEdit && (
               <DropdownMenuItem
                 className="gap-2"
+                aria-keyshortcuts={editShortcut === '↑' ? 'ArrowUp' : undefined}
                 onSelect={() => {
                   if (!menuDisabled) onEdit(entry);
                 }}
               >
                 <Pencil size={16} className="shrink-0" />
                 {t('newChat.pendingQueue.editAction')}
+                {editShortcut && <DropdownMenuShortcut aria-hidden>{editShortcut}</DropdownMenuShortcut>}
               </DropdownMenuItem>
             )}
             {canMoveUp && (

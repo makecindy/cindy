@@ -49,10 +49,26 @@ export async function claudeProfileSessionStore(
       }
       const entries: SessionStoreEntry[] = [];
       try {
-        await forEachHandleLine(handle, (bytes) => {
-          const line = bytes.toString("utf8");
-          if (line.trim()) entries.push(JSON.parse(line) as SessionStoreEntry);
-        });
+        let malformedTailError: unknown;
+        const passSummary = await forEachHandleLine(
+          handle,
+          (rawLine, _index, isLast) => {
+            const line = rawLine.toString("utf8");
+            if (!line.trim()) return;
+            try {
+              entries.push(JSON.parse(line) as SessionStoreEntry);
+            } catch (error) {
+              if (isLast && error instanceof SyntaxError) {
+                malformedTailError = error;
+                return;
+              }
+              throw error;
+            }
+          },
+        );
+        if (malformedTailError !== undefined && passSummary.hadTrailingNewline) {
+          throw malformedTailError;
+        }
         return entries;
       } finally {
         await handle.close();

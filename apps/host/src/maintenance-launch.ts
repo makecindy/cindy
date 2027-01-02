@@ -3,6 +3,7 @@ import {
   isWorkspaceRegistrarActive,
   withWorkspaceMaintenanceLaunch,
   type WorkspaceMaintenanceCheck,
+  type WorkspaceMaintenanceStartupCheck,
 } from '../../desktop/src/main/workspace-migration/service.js';
 import type { MaintenanceTarget } from './maintenance-restart.js';
 import type {
@@ -27,7 +28,9 @@ export interface SuspendedMaintenanceChild {
 
 export type BoundReceipt = { target: MaintenanceTarget; stamp: MaintenanceGeneration };
 
-export type MaintenanceColdStartOwner = Pick<MaintenanceTarget['receipt'], 'profileIdentity' | 'ownerId'>;
+export type MaintenanceColdStartOwner = Pick<MaintenanceTarget['receipt'], 'profileIdentity' | 'ownerId'> & {
+  readonly legacyProfileIdentity?: string;
+};
 type PersistedReceipt = Parameters<WorkspaceMaintenanceCheck>[0];
 
 export interface ColdStartLeftoverReceipt {
@@ -84,13 +87,19 @@ export function classifyLeftoverReceipt(
     return { state: 'unknown' };
   }
   const registrar = { pid: receipt.pid, startedAtMs: identity.startedAtMs, executablePath: identity.executablePath };
+  const profileIdentities = resolved.legacyProfileIdentity && resolved.legacyProfileIdentity !== resolved.profileIdentity
+    ? [resolved.profileIdentity, resolved.legacyProfileIdentity]
+    : [resolved.profileIdentity];
+  const executables = [...new Set([identity.executablePath, ...hostExecutables])];
   return {
     state: 'live',
-    targets: [...new Set([identity.executablePath, ...hostExecutables])].map(executablePath => ({
-      receipt: { profileIdentity: resolved.profileIdentity, ownerId: resolved.ownerId, botId: receipt.botId, receiptId: receipt.id, registrar },
-      host: { pid: leftover.stamp.pid, startedAtMs: leftover.stamp.startedAtMs, executablePath, instanceId: leftover.stamp.hostInstance },
-      ownerGeneration: leftover.stamp.ownerGeneration,
-    })),
+    targets: profileIdentities.flatMap(profileIdentity =>
+      executables.map(executablePath => ({
+        receipt: { profileIdentity, ownerId: resolved.ownerId, botId: receipt.botId, receiptId: receipt.id, registrar },
+        host: { pid: leftover.stamp.pid, startedAtMs: leftover.stamp.startedAtMs, executablePath, instanceId: leftover.stamp.hostInstance },
+        ownerGeneration: leftover.stamp.ownerGeneration,
+      })),
+    ),
   };
 }
 
@@ -100,6 +109,7 @@ export function createMaintenanceSpawn(options: {
   hasExited: (host: LaunchIdentity) => Promise<boolean>;
   machine: MaintenanceMachine;
   prior: readonly BoundReceipt[];
+  retained?: readonly MaintenanceGeneration[];
   armAtCreatorGate: (command: string, args: readonly string[], options: SpawnOptions, observation: Observation) => Promise<SuspendedMaintenanceChild>;
   ownerGeneration: (host: MaintenanceTarget['host']) => number;
   waitForEndpointRevocation: MaintenanceTreePlatform['verifyEndpointRevoked'];
@@ -184,7 +194,7 @@ export function createMaintenanceSpawn(options: {
           for (const [index, stamp] of stamps.entries()) {
             options.onBound({ target: successors[index]!, stamp }, observation, retirements[index]!);
           }
-        }));
+        }), options.retained);
       }
     });
     if (!child) throw new Error('Missing maintenance child');
@@ -204,11 +214,13 @@ function assertRegistrar(bound: BoundReceipt, receipt: Parameters<WorkspaceMaint
 
 export function createMaintenanceWriterCheck(
   store: Store, machine: MaintenanceMachine, resolve: (id: string) => BoundReceipt | undefined,
-): WorkspaceMaintenanceCheck {
+): WorkspaceMaintenanceStartupCheck {
   return async receipt => {
     const bound = resolve(receipt.id);
     if (!bound) throw new Error('Missing writer handover');
     assertRegistrar(bound, receipt);
-    await store.requireWriter(bound.stamp, bound.target, machine, receipt.processToken);
+    return (await store.verifyWriter(bound.stamp, bound.target, machine, receipt.processToken)) === 'hold'
+      ? 'hold'
+      : undefined;
   };
 }

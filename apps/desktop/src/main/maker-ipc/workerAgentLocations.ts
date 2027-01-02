@@ -3,9 +3,9 @@ import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { isAccessRevokedByPeer } from '../device-link/index.js';
 import { providerDirectoryGeneration } from '../device-link/providerMetadataContinuity.js';
-import { getReceivedShares, providerShareAgentDeviceId } from '../device-link/providerShareGuest.js';
+import { getReceivedShares } from '../device-link/providerShareGuest.js';
 import { isExecutionDeviceCandidate } from './orcaRemoteWorkers.js';
-import type { ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
+import { sharedModelLocation, type ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
 
 export type WorkerAgentLocation = ControlledModelLocation;
 export type WorkerAgentLocationsReadResult =
@@ -25,18 +25,9 @@ function projectWorkerAgentLocations(
       .filter(device => isExecutionDeviceCandidate(device) && !isAccessRevokedByPeer(device.deviceId))
       .map((device) => ({ agentDeviceId: device.deviceId, name: device.name || device.deviceId })),
     ...shares.flatMap((share) => {
-      try {
-        return [{
-          agentDeviceId: providerShareAgentDeviceId(share.shareId),
-          name: `${share.providerLabel} · ${share.owner.displayName}`,
-          ...(options?.favoriteSources ? { favoriteSource: {
-            shareId: share.shareId, memberId: share.memberId, providerId: share.providerId,
-            owner: { region: share.owner.region },
-          } } : {}),
-        }];
-      } catch {
-        return [];
-      }
+      const location = sharedModelLocation(share);
+      if (!location) return [];
+      return [options?.favoriteSources ? location : { agentDeviceId: location.agentDeviceId, name: location.name }];
     }),
   ];
 }

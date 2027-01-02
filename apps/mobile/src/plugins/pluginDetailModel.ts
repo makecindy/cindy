@@ -1,5 +1,6 @@
 import {
   parsePluginUsageSummary,
+  type PluginAccountReconnect,
   type PluginPageSurface,
   type RemoteResource,
   type PluginConfigurationSummary,
@@ -41,6 +42,7 @@ export interface PluginDetailModel {
   expired: string[];
   setupGroups: Array<{ missing: string[]; expired: string[] }>;
   runtimeIssue?: "crashed" | "fused";
+  accountReconnect?: PluginAccountReconnect;
   configuration?: PluginConfigurationSummary;
 }
 
@@ -193,6 +195,10 @@ export function pluginDetailModel(
     expired: usage?.setup.expired ?? [],
     setupGroups: usage?.setup.groups ?? [],
     runtimeIssue: usage?.runtimeIssue,
+    accountReconnect:
+      !status || status === "setupRequired" || status === "setupUnknown"
+        ? usage?.accountReconnect
+        : undefined,
     configuration: usage?.configuration,
   };
 }

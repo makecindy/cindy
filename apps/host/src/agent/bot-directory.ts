@@ -92,6 +92,7 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
       owner.assertCurrent();
       const result = await readBotProfileProjection(owner, row, canonical.sessionId, lastReadAt, {
         isTurnRunning: ports.isTurnRunning,
+        readTopicActivity: async () => new Map(),
         readModelChain: config => ports.modelProjection(config, { readProviders }),
       });
       owner.assertCurrent();

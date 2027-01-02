@@ -14,6 +14,7 @@ import {
   StatusDot,
 } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
+import { deviceInformationCardBorder } from '@/device-link/deviceInformationStyles';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import {
   fontWeight,
@@ -512,9 +513,7 @@ const makeStyles = (colors: ThemeColors) =>
     stateCard: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       flexDirection: 'row',
       gap: spacing.sm,
       minHeight: 56,
@@ -524,9 +523,7 @@ const makeStyles = (colors: ThemeColors) =>
     unavailableCard: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       flexDirection: 'row',
       gap: spacing.md,
       minHeight: 56,
@@ -544,9 +541,7 @@ const makeStyles = (colors: ThemeColors) =>
     },
     cpuCard: {
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       gap: spacing.md,
       padding: spacing.lg,
     },
@@ -631,9 +626,7 @@ const makeStyles = (colors: ThemeColors) =>
     },
     halfCard: {
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       flex: 1,
       gap: spacing.sm,
       minWidth: 0,
@@ -672,9 +665,7 @@ const makeStyles = (colors: ThemeColors) =>
     updateBannerCard: {
       alignItems: 'center',
       backgroundColor: colors.surfaceElevated,
-      borderColor: colors.border,
-      borderRadius: radius.container,
-      borderWidth: StyleSheet.hairlineWidth,
+      ...deviceInformationCardBorder(colors),
       flexDirection: 'row',
       gap: spacing.md,
       justifyContent: 'space-between',

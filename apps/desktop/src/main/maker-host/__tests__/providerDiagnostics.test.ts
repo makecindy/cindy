@@ -1149,6 +1149,19 @@ describe('runProviderProbe（注入 fetch，不联网）', () => {
     expect(r).toMatchObject({ ok: false, code: 'UPSTREAM_ERROR', status: 200 });
   });
 
+  it.each([
+    { type: 'rate_limit_error', message: 'all accounts are cooling down' },
+    { code: 'rate_limit_exceeded', type: 'insufficient_quota' },
+  ])('reports a rate limit from the first SSE error frame ($type)', async error => {
+    const result = await runProviderProbe(
+      { agent: 'codex', baseUrl: 'https://x.example', modelId: 'm', apiKey: 'k', wireProtocol: 'openai-chat' },
+      async () => new Response(`data: ${JSON.stringify({ error })}\n\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    expect(result).toMatchObject({ ok: false, code: 'RATE_LIMITED', status: 200 });
+  });
+
   it('openai-chat 探测:200 SSE 无 data 帧 → WIRE_INCOMPATIBLE', async () => {
     const r = await runProviderProbe(
       {
@@ -1845,6 +1858,50 @@ describe('native SDK connection probes', () => {
 });
 
 
+it.each([
+  ['claude-code', 'anthropic-messages'],
+  ['codex', 'openai-responses'],
+  ['pi', 'openai-chat'],
+] as const)('sends Copilot IDE headers for an unlisted %s model on the assigned account endpoint', async (agent, wireProtocol) => {
+  const defaults = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.headers?.['Editor-Version'])!.execution.pi.headers!;
+  setCustomProviders([buildUserProvider({
+    id: 'copilot-discovered', name: 'Copilot',
+    auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    runtimes: { [agent]: {
+      baseUrl: 'https://api.individual.githubcopilot.com', catalogPresetId: 'github-copilot', wireProtocol,
+      headers: { 'eDiToR-PlUgIn-VeRsIoN': 'custom/1', 'X-Api-Key': 'stale' },
+      models: [{ id: 'unlisted-probe-model', name: 'Unlisted' }],
+    } },
+  })]);
+  const token = 'fixture;proxy-ep=proxy.business.githubcopilot.com;';
+  setDiagnosticsOAuthTokenReader(() => token);
+  const spec = await resolveSavedProbeSpec('copilot-discovered', agent);
+  const { url, init } = buildProbeRequest(spec);
+  expect(new URL(url).hostname).toBe('api.business.githubcopilot.com');
+  const headers = new Headers(init.headers);
+  expect(headers.get('editor-version')).toBe(defaults['Editor-Version']);
+  expect(headers.get('copilot-integration-id')).toBe(defaults['Copilot-Integration-Id']);
+  expect(headers.get('editor-plugin-version')).toBe('custom/1');
+  expect(headers.get('authorization')).toBe(`Bearer ${token}`);
+  expect(headers.has('x-api-key')).toBe(false);
+});
+
+it('omits Copilot IDE headers when a saved Copilot preset points at a custom proxy', async () => {
+  setCustomProviders([buildUserProvider({
+    id: 'copilot-proxy', name: 'Copilot proxy',
+    auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    runtimes: { codex: {
+      baseUrl: 'https://api.individual.githubcopilot.com.example.org', catalogPresetId: 'github-copilot',
+      wireProtocol: 'openai-responses', models: [{ id: 'unlisted-probe-model', name: 'Unlisted' }],
+    } },
+  })]);
+  setDiagnosticsOAuthTokenReader(() => 'fixture');
+  const { init } = buildProbeRequest(await resolveSavedProbeSpec('copilot-proxy', 'codex'));
+  const headers = new Headers(init.headers);
+  expect(headers.has('editor-version')).toBe(false);
+  expect(headers.has('copilot-integration-id')).toBe(false);
+});
+
 it('keeps the Copilot SDK identity but uses the assigned enterprise host for connection tests', async () => {
   const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'openai-responses')!;
   setCustomProviders([buildUserProvider({ id: 'copilot-probe', name: 'Copilot',
@@ -2190,6 +2247,22 @@ describe('automatic Pi protocol connection test', () => {
   });
 });
 
+it.each(['codex', 'pi', 'claude-code'] as const)('probes the Grok 5 Beta enterprise Responses endpoint on %s', async agent => {
+  const modelId = 'grok-5-beta';
+  const fetcher = vi.fn<typeof fetch>(async () => Response.json({
+    status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'pong' }] }],
+  }));
+  await expect(runProviderProbe({
+    agent, modelId, baseUrl: 'https://api.grok.com/v1', wireProtocol: 'openai-responses',
+    apiKey: 'fixture-grok-beta',
+  }, fetcher)).resolves.toMatchObject({ ok: true });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const [url, init] = fetcher.mock.calls[0]!;
+  expect(String(url)).toBe('https://api.grok.com/v1/responses');
+  expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-grok-beta');
+  expect(JSON.parse(String(init?.body)).model).toBe(modelId);
+});
+
 describe('saved Grok subscription probes', () => {
   const account = buildUserProvider({
     id: 'xai-probe', name: 'Grok probe', auth: { method: 'oauth', native: 'xai' }, runtimes: {},
@@ -2207,7 +2280,7 @@ describe('saved Grok subscription probes', () => {
       status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'pong' }] }],
     }));
     const result = await testProviderConnection({ kind: 'saved', providerId: account.id, agent }, send);
-    expect(readToken).toHaveBeenCalledWith(account.id, agent, undefined);
+    expect(readToken).toHaveBeenCalledWith(account.id, agent, { userInitiated: true });
     expect(readKey).not.toHaveBeenCalled();
     expect(result.ok).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
@@ -2539,4 +2612,22 @@ it('retains the cause of a default Bedrock HTTP/2 stream TLS failure', async () 
     expect(sdk).toHaveBeenCalledOnce();
   } finally { sdk.mockRestore(); }
   expect([created.hasSubscribers, failed.hasSubscribers]).toEqual(previous);
+});
+
+it('rejects saved probe resolution when custom provider headers are unreadable', async () => {
+  const broken = buildUserProvider({
+    id: 'broken-probe-headers',
+    name: 'Broken Probe Headers',
+    runtimes: {
+      'claude-code': {
+        baseUrl: 'https://broken.example.invalid/v1',
+        wireProtocol: 'anthropic-messages',
+        headersState: 'unknown',
+        models: [{ id: 'claude-test', name: 'Claude Test' }],
+      },
+    },
+  });
+  setCustomProviders([broken]);
+  setDiagnosticsKeyReader(() => 'invalid-readable-key');
+  await expect(resolveSavedProbeSpec(broken.id, 'claude-code')).rejects.toThrow(/unreadable custom headers/);
 });

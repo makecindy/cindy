@@ -39,6 +39,12 @@ vi.mock('react-native', async () => {
       },
     },
     StyleSheet: { create: (styles: unknown) => styles },
+    Animated: {
+      View: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
+      Value: class { setValue() {} interpolate() { return '0deg'; } },
+      timing: () => ({ start: (done?: (result: { finished: boolean }) => void) => done?.({ finished: true }), stop() {} }),
+    },
+    Easing: { out: (curve: unknown) => curve, quad: (progress: number) => progress },
     View: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
     Pressable: ({ children, onPress, testID }: { children: React.ReactNode; onPress(): void; testID?: string }) =>
       React.createElement('button', { 'data-testid': testID, onClick: onPress }, children),

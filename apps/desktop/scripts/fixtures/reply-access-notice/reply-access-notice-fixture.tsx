@@ -1,6 +1,7 @@
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
-import { mountPage, subscription } from '../../ui-page/harness';
+import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import { AssistantMessage } from '../../../src/renderer/components/chat/AssistantMessage';
+import { SessionNavigationModeProvider } from '../../../src/renderer/features/cc-agent/embeddedSessionNavigation';
 import type { ReplyAccessPrompt } from '../../../src/renderer/components/chat/BotStartedTasks';
 import type { UiPageRuntime } from '../../ui-page/harness/types';
 
@@ -16,6 +17,7 @@ const rows: Array<{ id: string; content: string; created?: boolean; prompt: Repl
 void mountPage({
   route: '/cc-agent/local-task',
   host: {
+    getDeviceId: async () => 'local-device',
     deviceLink: {
       getState: async () => ({ ...state, linkStatus: 'online' }),
       setEnabled: async (enabled: boolean) => {
@@ -34,10 +36,24 @@ void mountPage({
       onControlTargetChanged: subscription('controlTargets'), onRemotePush: subscription('remotePush'),
     },
     maker: {
+      openSessionInNewWindow: async (sessionId: string, deviceId: string) => {
+        ctx.data.openedTask = { sessionId, deviceId };
+      },
       getCapabilities: async () => ({ availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], fork: { supported: true }, rewind: { supported: false } }),
     },
   },
   render: (ctx) => {
+    if (ctx.case === 'embedded-task') {
+      return (
+        <SessionNavigationModeProvider mode="sidebar-embedded">
+          <div className="p-6" data-ui-page-subject>
+            <AssistantMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="/project" currentSessionId="local-task"
+              messageClientId="thread-reply" content={rows[0]!.content} agentKind="cc"
+              botStartedTasks={[{ sessionId: 'studio::release-check', title: '发布检查', created: false }]} />
+          </div>
+        </SessionNavigationModeProvider>
+      );
+    }
     if (ctx.case === 'revoked') state = { remoteControlEnabled: true, revokedControllers: ['studio'] };
     const shown = ctx.case === 'revoked'
       ? [{ ...rows[0]!, prompt: { block: 'controller-revoked' as const, deviceId: 'studio', delivered: true } }]

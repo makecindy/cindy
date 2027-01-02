@@ -785,6 +785,7 @@ public final class CindyWatchSessionCore {
     case .awayStandalone:
       if state.standaloneReady {
         state.phase = .connecting
+        state.callId = nil
         state.audioMode = .watchAudio
         state.muted = false
         state.error = nil
@@ -1053,5 +1054,229 @@ public final class CindyWatchSessionCore {
     } else {
       actions.append(.cancelWristMutedIdle)
     }
+  }
+}
+
+public enum CindyWatchPendingEndCommand: Sendable, Equatable {
+  case endCall(callId: String, reason: String)
+  case cancelStart(startRequestId: String)
+
+  public var payload: [String: Any] {
+    switch self {
+    case .endCall(let callId, let reason):
+      return ["type": "end_call", "callId": callId, "reason": reason]
+    case .cancelStart(let startRequestId):
+      return ["type": "cancel_start", "startRequestId": startRequestId]
+    }
+  }
+
+  public func matches(callId: String?, startRequestId: String?) -> Bool {
+    switch self {
+    case .endCall(let pendingCallId, _):
+      return callId == pendingCallId
+    case .cancelStart(let pendingStartRequestId):
+      return startRequestId == pendingStartRequestId
+    }
+  }
+}
+
+public struct CindyWatchPendingMuteCommand: Sendable, Equatable {
+  public let callId: String
+  public let muted: Bool
+  public let sequence: UInt64
+
+  public init(callId: String, muted: Bool, sequence: UInt64 = 0) {
+    self.callId = callId
+    self.muted = muted
+    self.sequence = sequence
+  }
+
+  public var payload: [String: Any] {
+    ["type": "set_muted", "callId": callId, "muted": muted]
+  }
+}
+
+public enum CindyWatchPhoneCallReconciliation: Sendable, Equatable {
+  case accept
+  case ignoreEndedCall(retryEnd: CindyWatchPendingEndCommand?)
+}
+
+public struct CindyWatchMutedReconciliation: Sendable, Equatable {
+  public let muted: Bool
+  public let retryMute: CindyWatchPendingMuteCommand?
+}
+
+public struct CindyWatchPendingPhoneCallControls: Sendable, Equatable {
+  public static let maxMuteReconcileRetries = 2
+  public private(set) var pendingEnd: CindyWatchPendingEndCommand?
+  public private(set) var lastEndedCommand: CindyWatchPendingEndCommand?
+  public private(set) var pendingMute: CindyWatchPendingMuteCommand?
+  public private(set) var muteNeedsSend = false
+  public private(set) var remainingMuteRetries = 0
+  private var nextMuteSequence: UInt64 = 0
+  private var inFlightCurrentMuteSends = 0
+  private var inFlightOppositeMute: CindyWatchPendingMuteCommand?
+  private var inFlightOppositeMuteSends = 0
+  private var matchedAfterSend = false
+
+  public init() {}
+
+  @discardableResult
+  public mutating func recordEnd(_ command: CindyWatchPendingEndCommand) -> CindyWatchPendingEndCommand {
+    clearPendingMute()
+    pendingEnd = command
+    lastEndedCommand = command
+    return command
+  }
+
+  public mutating func markEndSent(_ command: CindyWatchPendingEndCommand) {
+    if pendingEnd == command {
+      pendingEnd = nil
+    }
+  }
+
+  public mutating func requeueFailedEnd(_ command: CindyWatchPendingEndCommand) {
+    if lastEndedCommand == command, pendingEnd == nil {
+      pendingEnd = command
+    }
+  }
+
+  @discardableResult
+  public mutating func recordMute(callId: String, muted: Bool) -> CindyWatchPendingMuteCommand {
+    let sameCall = pendingMute?.callId == callId
+    if sameCall, let previous = pendingMute, previous.muted != muted, inFlightCurrentMuteSends > 0 {
+      inFlightOppositeMute = previous
+      inFlightOppositeMuteSends = inFlightCurrentMuteSends
+    } else if !(sameCall && pendingMute?.muted == muted) {
+      inFlightOppositeMute = nil
+      inFlightOppositeMuteSends = 0
+    }
+    nextMuteSequence &+= 1
+    let command = CindyWatchPendingMuteCommand(callId: callId, muted: muted, sequence: nextMuteSequence)
+    pendingMute = command
+    muteNeedsSend = true
+    inFlightCurrentMuteSends = 0
+    matchedAfterSend = false
+    remainingMuteRetries = Self.maxMuteReconcileRetries
+    return command
+  }
+
+  public mutating func markMuteSent(_ command: CindyWatchPendingMuteCommand) {
+    if pendingMute == command {
+      muteNeedsSend = false
+      inFlightCurrentMuteSends += 1
+    }
+  }
+
+  public mutating func markMuteNeedsSend(_ command: CindyWatchPendingMuteCommand) {
+    if pendingMute == command {
+      muteNeedsSend = true
+      matchedAfterSend = false
+    }
+  }
+
+  public mutating func markMuteSendFailed(_ command: CindyWatchPendingMuteCommand) {
+    if pendingMute == command {
+      muteNeedsSend = true
+      matchedAfterSend = false
+      inFlightCurrentMuteSends = max(0, inFlightCurrentMuteSends - 1)
+    } else if inFlightOppositeMute == command {
+      inFlightOppositeMuteSends = max(0, inFlightOppositeMuteSends - 1)
+      if inFlightOppositeMuteSends == 0 {
+        inFlightOppositeMute = nil
+        if matchedAfterSend && !muteNeedsSend {
+          clearPendingMute()
+        }
+      }
+    }
+  }
+
+  public mutating func clearPendingMute() {
+    pendingMute = nil
+    muteNeedsSend = false
+    inFlightCurrentMuteSends = 0
+    inFlightOppositeMute = nil
+    inFlightOppositeMuteSends = 0
+    matchedAfterSend = false
+    remainingMuteRetries = 0
+  }
+
+  public mutating func handleEmptyLiveSnapshot() {
+    clearPendingMute()
+    if case .endCall = lastEndedCommand, pendingEnd == nil {
+      lastEndedCommand = nil
+    }
+  }
+
+  public mutating func reconcilePhoneCall(
+    callId: String?,
+    startRequestId: String?,
+    phase: CindyWatchVoicePhase
+  ) -> CindyWatchPhoneCallReconciliation {
+    if phase.isLive {
+      if let pendingEnd, pendingEnd.matches(callId: callId, startRequestId: startRequestId) {
+        return .ignoreEndedCall(retryEnd: pendingEnd)
+      }
+      if let lastEndedCommand, lastEndedCommand.matches(callId: callId, startRequestId: startRequestId) {
+        return .ignoreEndedCall(retryEnd: nil)
+      }
+      return .accept
+    }
+    if let lastEndedCommand, lastEndedCommand.matches(callId: callId, startRequestId: startRequestId) {
+      self.lastEndedCommand = nil
+      if let pendingEnd, pendingEnd.matches(callId: callId, startRequestId: startRequestId) {
+        self.pendingEnd = nil
+      }
+    }
+    return .accept
+  }
+
+  public mutating func noteAcceptedPhoneCall(callId: String?, startRequestId: String?) {
+    guard pendingEnd == nil, let lastEndedCommand else { return }
+    if !lastEndedCommand.matches(callId: callId, startRequestId: startRequestId) {
+      self.lastEndedCommand = nil
+    }
+  }
+
+  public mutating func reconcileMuted(
+    callId: String?,
+    phase: CindyWatchVoicePhase,
+    reportedMuted: Bool
+  ) -> CindyWatchMutedReconciliation {
+    guard let pendingMute else {
+      return CindyWatchMutedReconciliation(muted: reportedMuted, retryMute: nil)
+    }
+    if !phase.isLive || pendingMute.callId != callId {
+      clearPendingMute()
+      return CindyWatchMutedReconciliation(muted: reportedMuted, retryMute: nil)
+    }
+    if pendingMute.muted == reportedMuted {
+      if muteNeedsSend {
+        return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: pendingMute)
+      }
+      if inFlightOppositeMute != nil {
+        matchedAfterSend = true
+        return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: nil)
+      }
+      clearPendingMute()
+      return CindyWatchMutedReconciliation(muted: reportedMuted, retryMute: nil)
+    }
+    inFlightOppositeMute = nil
+    inFlightOppositeMuteSends = 0
+    matchedAfterSend = false
+    if muteNeedsSend {
+      return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: pendingMute)
+    }
+    if remainingMuteRetries > 0 {
+      remainingMuteRetries -= 1
+      return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: pendingMute)
+    }
+    return CindyWatchMutedReconciliation(muted: pendingMute.muted, retryMute: nil)
+  }
+
+  public mutating func reset() {
+    pendingEnd = nil
+    lastEndedCommand = nil
+    clearPendingMute()
   }
 }

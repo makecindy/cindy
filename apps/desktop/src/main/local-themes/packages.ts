@@ -1,18 +1,25 @@
 import { selectLocalFile, stageLocalFiles } from '../cindy-files/localFileActionsCore.js';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES } from '@cindy/plugin-protocol';
 import { CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackagePath, parseCindyPackageManifest, type CindyThemePackageManifest } from '../../shared/cindyFile';
-import { parseLocalThemeDocument, isLocalThemeId, LOCAL_THEME_SUFFIX, type LocalThemeDocument, type LocalThemeRemoveResult } from '../../shared/local-themes';
+import { parseLocalThemeDocument, isLocalThemeId, LOCAL_THEME_ID_MAX_LENGTH, LOCAL_THEME_SUFFIX, type LocalThemeDocument, type LocalThemeRemoveResult } from '../../shared/local-themes';
 import { appearanceResourceReferences, type AppearanceResourceDefinition } from '../../shared/appearanceDefinition';
 import { APPEARANCE_RESOURCE_MAX_BYTES, inspectAppearanceResource, prepareAppearanceResource } from '../appearance/resources';
 import { CINDY_MANIFEST_MAX_BYTES, readCindyZipEntry, type InspectedCindyFile } from '../cindy-files/cindyFilesCore';
-import { atomicWriteFileSync } from '../utils/atomicWriteFile';
+import { atomicWriteFileSync, renameSyncWithRetry } from '../utils/atomicWriteFile';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { isRealPathWithinRoot, readBoundedFileNoFollow, readBoundedFileNoFollowSync } from '../utils/readBoundedFile';
 import { createLogger } from '../logger';
 
 const log = createLogger('local-themes/packages');
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,31}$/;
+
+function safeErrorCode(error: unknown): string {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  return typeof code === 'string' && SAFE_ERROR_CODE_RE.test(code) ? code : 'UNKNOWN';
+}
 
 const PACKAGES_DIR = '.packages';
 const INSTALL_INDEX = 'installed.json';
@@ -51,6 +58,15 @@ function packageDirectory(parent: string, name: string): string {
   const real = fs.realpathSync.native(dir);
   if (!isRealPathWithinRoot(real, parent)) throw new CindyFileError('invalid');
   return real;
+}
+
+function assertPackageTreeHasNoLinks(dir: string): void {
+  for (const name of fs.readdirSync(dir)) {
+    const entry = path.join(dir, name);
+    const stat = fs.lstatSync(entry);
+    if (stat.isDirectory() && !stat.isSymbolicLink()) assertPackageTreeHasNoLinks(entry);
+    else if (!stat.isFile()) throw new CindyFileError('invalid');
+  }
 }
 
 function parseTheme(raw: unknown, manifest: CindyThemePackageManifest): LocalThemeDocument {
@@ -201,6 +217,7 @@ export async function installThemePackage(
       throw new CindyFileError('invalid');
     }
     const theme = parseTheme(raw, inspected.manifest);
+    if (theme.id.length + LOCAL_THEME_SUFFIX.length > LOCAL_THEME_ID_MAX_LENGTH) throw new CindyFileError('invalid');
     for (const asset of Object.values(theme.brand ?? {})) {
       const bytes = await read(asset, THEME_BRAND_MAX_BYTES);
       if (checkedBrands.has(asset)) continue;
@@ -273,10 +290,20 @@ export async function installThemePackage(
         checked.set(relative, selection);
       }
     };
+    const assertRepairable = () => assertPackageTreeHasNoLinks(packageDirectory(packages, inspected.packageSha256));
+    let damaged = false;
     if (fs.existsSync(target)) {
-      await verifyExisting();
-      await authorizePublish?.();
-      return commit();
+      try { await verifyExisting(); }
+      catch (error) {
+        assertCurrent();
+        if (!(error instanceof CindyFileError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        assertRepairable();
+        damaged = true;
+      }
+      if (!damaged) {
+        await authorizePublish?.();
+        return commit();
+      }
     }
     assertCurrent();
     const stage = stageLocalFiles(packages, '.staging-');
@@ -290,9 +317,26 @@ export async function installThemePackage(
       await authorizePublish?.();
       stage.verifyContents();
       assertCurrent();
-      try { fs.renameSync(stage.root, target); }
-      catch (error) {
-        if (!fs.existsSync(target)) throw error;
+      if (damaged) {
+        assertRepairable();
+        const quarantine = path.join(packages, `.damaged-${crypto.randomUUID()}`);
+        renameSyncWithRetry(target, quarantine, true);
+        try { renameSyncWithRetry(stage.root, target, true); }
+        catch (error) {
+          try { renameSyncWithRetry(quarantine, target, true); }
+          catch (rollbackError) {
+            log.warn(`Damaged theme package replacement failed stage=publish code=${safeErrorCode(error)} stage=rollback code=${safeErrorCode(rollbackError)}`);
+          }
+          throw error;
+        }
+        await fs.promises.rm(quarantine, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 }).catch((error: unknown) => {
+          log.warn(`Damaged theme package cleanup failed stage=quarantine-cleanup code=${safeErrorCode(error)}`);
+        });
+      } else {
+        try { fs.renameSync(stage.root, target); }
+        catch (error) {
+          if (!fs.existsSync(target)) throw error;
+        }
       }
       await verifyExisting();
       return commit();
@@ -322,7 +366,7 @@ export async function readThemePackageResource(themesDir: string, id: string, re
 }
 
 export async function removeInstalledTheme(themeId: string, themesDir: string): Promise<LocalThemeRemoveResult> {
-  if (typeof themeId !== 'string' || themeId.length > 256 || !isLocalThemeId(themeId)) {
+  if (typeof themeId !== 'string' || themeId.length > LOCAL_THEME_ID_MAX_LENGTH || !isLocalThemeId(themeId)) {
     return { success: false, code: 'THEME_REMOVE_INVALID' };
   }
   const rawId = themeId.slice(0, -LOCAL_THEME_SUFFIX.length);

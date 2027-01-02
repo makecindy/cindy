@@ -109,6 +109,7 @@ vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null })
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { MessageRenderer } from '@/session/MessageRenderer';
+import { urlsShownOutsideCard } from '@/session/PluginCardImageGrid';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { MessageHistoryActive, MessageHistoryPositioning } from '@/session/messageHistoryActivity';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -272,6 +273,94 @@ it.each([false, true])('renders discovered action results once (child already an
     expect(html.split('Action result')).toHaveLength(2);
     expect(html.indexOf('Parent card')).toBeLessThan(html.indexOf('Action result'));
   } finally { cardHarness.read.mockImplementation(() => ({})); }
+});
+
+describe('images placed in a plugin card', () => {
+  const blob = (digit: string) => `cindy-media://blobs/${digit.repeat(64)}.png`;
+  const image = (digit: string) => ({ id: `image-${digit}`, primitive: 'image', fallbackMarkdown: blob(digit), data: { url: blob(digit) } });
+  const show = (card: Record<string, unknown>, inCard: boolean, digits: string[]) => {
+    cardHarness.read.mockImplementation(() => ({ spawnCallIds: [], ...card }));
+    try {
+      const items = buildMobileMessageRenderItems([
+        msg('call', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call' }),
+        msg('result', 'tool_result', JSON.stringify({ ok: true, result: {
+          xdt_image_urls: digits.map(blob), xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),
+        } }), { toolUseId: 'call' }),
+      ]);
+      const host = document.createElement('div');
+      host.innerHTML = renderToStaticMarkup(<MessageRenderer items={items} remoteDeviceId="mac" />);
+      const tiles = host.querySelectorAll('[data-testid="message.pluginCardImageGrid"] [role="button"]');
+      const outside = [...host.querySelectorAll('[role="button"][aria-label*=".png"]')]
+        .map((node) => /([0-9])\1{63}\.png/.exec(node.getAttribute('aria-label')!)![1]);
+      return { inside: tiles.length, outside };
+    } finally { cardHarness.read.mockImplementation(() => ({})); }
+  };
+  const blocks = [{ id: 'text', primitive: 'markdown', fallbackMarkdown: '4 张图片' }, ...['1', '2', '3', '4'].map(image)];
+
+  it('groups them into one grid and does not repeat them below the card', () => {
+    expect(show({ blocks }, true, ['1', '2', '3', '4'])).toEqual({ inside: 4, outside: [] });
+  });
+  it('still shows an image that the card does not contain', () => {
+    expect(show({ blocks }, true, ['1', '5'])).toEqual({ inside: 4, outside: ['5'] });
+  });
+  it.each([{ hidden: true, blocks }, { error: true }, { offline: true }])('falls back to the message when the card cannot be shown: %j', (card) => {
+    expect(show(card, true, ['1', '2'])).toEqual({ inside: 0, outside: ['1', '2'] });
+  });
+  it('keeps undeclared result images outside the card', () => {
+    expect(show({ blocks }, false, ['1', '2'])).toEqual({ inside: 2, outside: ['1', '2'] });
+  });
+  it('reads the card from the session of the tool that anchors it', () => {
+    cardHarness.read.mockImplementation((...args: unknown[]) => args[1] === 'second' && args[2] === 'card'
+      ? { spawnCallIds: [], blocks }
+      : { spawnCallIds: [], error: true });
+    try {
+      const result = (digit: string, anchor: string, inCard: boolean) => JSON.stringify({ ok: true, result: {
+        xdt_image_urls: [blob(digit)], xdt_anchor_card_id: anchor, ...(inCard ? { xdt_images_in_card: true } : {}),
+      } });
+      const items = buildMobileMessageRenderItems([
+        msg('call-a', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-a' }, { sessionId: 'first' }),
+        msg('result-a', 'tool_result', result('5', 'other', false), { toolUseId: 'call-a', sessionId: 'first' }),
+        msg('call-b', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-b' }, { sessionId: 'second' }),
+        msg('result-b', 'tool_result', result('1', 'card', true), { toolUseId: 'call-b', sessionId: 'second' }),
+      ]);
+      const host = document.createElement('div');
+      host.innerHTML = renderToStaticMarkup(<MessageRenderer items={items} remoteDeviceId="mac" />);
+      const outside = [...host.querySelectorAll('[role="button"][aria-label*=".png"]')]
+        .filter((node) => !node.closest('[data-testid="message.pluginCardImageGrid"]'))
+        .map((node) => /([0-9])\1{63}\.png/.exec(node.getAttribute('aria-label')!)![1]);
+      expect(outside).toEqual(['5']);
+    } finally { cardHarness.read.mockImplementation(() => ({})); }
+  });
+  it('lists the images shown outside cards from the results alone, first result deciding', () => {
+    const result = (urls: string[], inCard: boolean) => JSON.stringify({ ok: true, result: {
+      xdt_image_urls: urls.map(blob), xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),
+    } });
+    expect(urlsShownOutsideCard([result(['1', '2'], false), result(['2', '3'], true), 'no media', result(['3', '4'], false)]))
+      .toEqual([blob('1'), blob('2'), blob('4')]);
+  });
+  it.each([
+    { firstInCard: true, secondInCard: false, expected: { inside: 4, outside: [] } },
+    { firstInCard: false, secondInCard: true, expected: { inside: 3, outside: ['1'] } },
+  ])('shows a repeated image exactly once when the results disagree: $firstInCard/$secondInCard', ({ firstInCard, secondInCard, expected }) => {
+    cardHarness.read.mockImplementation(() => ({ spawnCallIds: [], blocks }));
+    try {
+      const result = (inCard: boolean) => JSON.stringify({ ok: true, result: {
+        xdt_image_urls: [blob('1')], xdt_anchor_card_id: 'card', ...(inCard ? { xdt_images_in_card: true } : {}),
+      } });
+      const items = buildMobileMessageRenderItems([
+        msg('call-a', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-a' }),
+        msg('result-a', 'tool_result', result(firstInCard), { toolUseId: 'call-a' }),
+        msg('call-b', 'tool_use', { toolName: 'mcp__cindy__ghost_call', input: {}, toolUseId: 'call-b' }),
+        msg('result-b', 'tool_result', result(secondInCard), { toolUseId: 'call-b' }),
+      ]);
+      const host = document.createElement('div');
+      host.innerHTML = renderToStaticMarkup(<MessageRenderer items={items} remoteDeviceId="mac" />);
+      const inside = host.querySelectorAll('[data-testid="message.pluginCardImageGrid"] [role="button"]').length;
+      const outside = [...host.querySelectorAll('[role="button"][aria-label*=".png"]')]
+        .map((node) => /([0-9])\1{63}\.png/.exec(node.getAttribute('aria-label')!)![1]);
+      expect({ inside, outside }).toEqual(expected);
+    } finally { cardHarness.read.mockImplementation(() => ({})); }
+  });
 });
 
 function render(companion = false, settled = false, withCall = true, kind: 'file' | 'image' = 'file') {
@@ -1186,11 +1275,12 @@ describe('companion native read position', () => {
       expect(acknowledge).not.toHaveBeenCalled();
       await act(async () => { visible(); scroll(0); });
       expect(acknowledge).not.toHaveBeenCalled();
+      const first = items.filter(item => item.type === 'message' && item.message.source.clientId === 'a1');
+      expect(first).toHaveLength(1);
+      await act(async () => visible(first));
       await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
       await act(async () => { await vi.advanceTimersByTimeAsync(32); });
       expect(acknowledge).not.toHaveBeenCalled();
-      const first = items.filter(item => item.type === 'message' && item.message.source.clientId === 'a1');
-      expect(first).toHaveLength(1);
       await act(async () => { visible(first); scroll(1500); });
       expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
       acknowledge.mockClear();
@@ -1216,6 +1306,131 @@ describe('companion native read position', () => {
       await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
       await act(async () => { await vi.advanceTimersByTimeAsync(32); });
       expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[1].createdAt));
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts both replies that were on screen when the chat was revealed', async () => {
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.useFakeTimers();
+    const root = createRoot(document.createElement('div'));
+    const acknowledge = vi.fn();
+    const messages = [msg('a1', 'assistant', 'Unfinished reply'),
+      msg('a2', 'assistant', 'Latest reply', { agentMeta: { turnCompleted: true }, createdAt: '2026-01-01T00:01:00Z' })];
+    const items = companionConversationItems(buildMobileMessageRenderItems(messages, { isSessionStreaming: false }));
+    const visible = (rows: typeof items) => viewportHarness.list.onViewableItemsChanged({ viewableItems: rows.map((item, index) => ({
+      item, key: item.key, index, containerId: index, isViewable: true,
+    })), changed: [], start: 0, end: rows.length, startBuffered: 0, endBuffered: rows.length });
+    const scroll = (offsetY: number) => viewportHarness.list.onScroll({ nativeEvent: {
+      contentSize: { height: 2000 }, layoutMeasurement: { height: 500 }, contentOffset: { y: offsetY },
+    } });
+    try {
+      await act(async () => root.render(<MessageRenderer items={items} companion onCompanionReadThrough={acknowledge} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      await act(async () => { visible(items); scroll(0); });
+      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await act(async () => { visible(items.filter(item => item.type === 'message' && item.message.source.clientId === 'a1')); scroll(1500); });
+      const latest = Date.parse(messages[1].createdAt);
+      expect(acknowledge).toHaveBeenLastCalledWith(latest);
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not remember a reply that arrived while the topic list covered the chat', async () => {
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.useFakeTimers();
+    const root = createRoot(document.createElement('div'));
+    const acknowledge = vi.fn();
+    const messages = [msg('a1', 'assistant', 'Shown reply', { agentMeta: { turnCompleted: true } }),
+      msg('a2', 'assistant', 'Arrived under the list', { agentMeta: { turnCompleted: true }, createdAt: '2026-01-01T00:01:00Z' })];
+    const items = companionConversationItems(buildMobileMessageRenderItems(messages, { isSessionStreaming: false }));
+    const visible = (clientId: string) => viewportHarness.list.onViewableItemsChanged({ viewableItems: items
+      .filter(item => item.type === 'message' && item.message.source.clientId === clientId)
+      .map((item, index) => ({ item, key: item.key, index, containerId: index, isViewable: true })), changed: [], start: 0, end: 1, startBuffered: 0, endBuffered: 1 });
+    const scroll = (offsetY: number) => viewportHarness.list.onScroll({ nativeEvent: {
+      contentSize: { height: 2000 }, layoutMeasurement: { height: 500 }, contentOffset: { y: offsetY },
+    } });
+    const show = async (covered: boolean) => {
+      await act(async () => root.render(<MessageRenderer items={items} companion onCompanionReadThrough={covered ? undefined : acknowledge} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    };
+    try {
+      await show(false);
+      await act(async () => { visible('a1'); scroll(0); });
+      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      await show(true);
+      await act(async () => { scroll(1500); visible('a2'); visible('a1'); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await show(false);
+      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
+      await act(async () => { visible('a2'); scroll(1500); });
+      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[1].createdAt));
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('acknowledges a reply that was shown earlier once the reader reaches the end, and forgets it in another chat', async () => {
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.useFakeTimers();
+    const root = createRoot(document.createElement('div'));
+    const acknowledge = vi.fn();
+    let active = true;
+    const isActive = () => active;
+    const messages = [msg('a1', 'assistant', 'Shown reply', { agentMeta: { turnCompleted: true } }),
+      msg('a2', 'assistant', 'Never shown reply', { agentMeta: { turnCompleted: true }, createdAt: '2026-01-01T00:01:00Z' }),
+      msg('u1', 'user', 'A long message of my own', { createdAt: '2026-01-01T00:02:00Z' })];
+    const items = companionConversationItems(buildMobileMessageRenderItems(messages, { isSessionStreaming: false }));
+    const row = (clientId: string) => items.filter(item => item.type === 'message' && item.message.source.clientId === clientId);
+    const visible = (rows: typeof items) => viewportHarness.list.onViewableItemsChanged({ viewableItems: rows.map((item, index) => ({
+      item, key: item.key, index, containerId: index, isViewable: true,
+    })), changed: [], start: 0, end: rows.length, startBuffered: 0, endBuffered: rows.length });
+    const scroll = (offsetY: number) => viewportHarness.list.onScroll({ nativeEvent: {
+      contentSize: { height: 2000 }, layoutMeasurement: { height: 500 }, contentOffset: { y: offsetY },
+    } });
+    const chat = (key: string, onRead = acknowledge) => <MessageRenderer items={items} companion scrollResetKey={key} onCompanionReadThrough={onRead} isReadingPositionActive={isActive} />;
+    const reveal = async () => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+      await act(async () => { visible(row('u1')); scroll(0); });
+      await act(async () => { viewportHarness.finishReveal?.({ finished: true }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+    };
+    try {
+      await act(async () => root.render(chat('topic-one')));
+      await reveal();
+      active = false;
+      await act(async () => { visible(row('a2')); visible(row('u1')); });
+      active = true;
+      await act(async () => { visible(row('a1')); scroll(200); });
+      expect(acknowledge).not.toHaveBeenCalled();
+      await act(async () => { visible(row('u1')); scroll(1500); });
+      expect(acknowledge).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
+      expect(acknowledge).not.toHaveBeenCalledWith(Date.parse(messages[1].createdAt));
+      const askAgain = async (offsetY: number) => {
+        await act(async () => scroll(offsetY));
+        const again = vi.fn();
+        await act(async () => root.render(chat('topic-one', again)));
+        await act(async () => { await vi.advanceTimersByTimeAsync(32); });
+        return again;
+      };
+      expect(await askAgain(1500)).toHaveBeenLastCalledWith(Date.parse(messages[0].createdAt));
+      expect(await askAgain(200)).not.toHaveBeenCalled();
+      acknowledge.mockClear();
+      await act(async () => root.render(chat('topic-two')));
+      await reveal();
+      await act(async () => { visible(row('u1')); scroll(1500); });
+      expect(acknowledge).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       vi.useRealTimers();

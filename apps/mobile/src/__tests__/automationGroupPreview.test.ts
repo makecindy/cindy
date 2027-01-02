@@ -34,6 +34,32 @@ describe('automationGroupPreview', () => {
       .toBe('devices.list.preview.automationRunning');
   });
 
+  it('counts the older restored question after the latest run is read, until the question is resolved', () => {
+    const latest = group({});
+    const restored = {
+      ...group({}),
+      session: {
+        ...latest.session,
+        status: 'active',
+        activeTurnStartedAt: NOW - 2000,
+        interruptedTurnStartedAt: NOW - 2000,
+        interruptedAwaitingAnswerAt: NOW - 2000,
+        lastTurnEndedAt: NOW - 3000,
+      },
+    } satisfies RemoteSessionListItem;
+    const preview = (older: RemoteSessionListItem) => automationGroupPreview(
+      { ...latest, pendingInteractionCount: older.pendingInteractionCount, automationGroup: {
+        key: 'daily', baseKey: 'daily', title: 'Daily', sessionIds: ['latest', 'older'],
+        sessionCount: 2, primarySessionId: 'latest', children: [], items: [latest, older],
+      } },
+      2, t, NOW,
+    );
+    expect(preview(restored)).toBe('devices.list.preview.waiting(1)');
+    expect(preview({ ...restored, pendingInteractionCount: 1 })).toBe('devices.list.preview.waiting(1)');
+    expect(preview({ ...restored, session: { ...restored.session, lastTurnEndedAt: NOW - 2000 } }))
+      .toBe('devices.list.preview.totalRuns(2)');
+  });
+
   it('shows the next run with the desktop floor rounding', () => {
     const at = (ms: number) => automationGroupPreview(group({ nextFireAt: NOW + ms }), 12, t, NOW);
     expect(at(5 * 60_000 + 59_000)).toBe('devices.list.preview.nextRunMinutes(5) · devices.list.preview.runCount(12)');

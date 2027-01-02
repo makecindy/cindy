@@ -378,6 +378,46 @@ it('asks before adopting a fused conflict between commits that share the task id
   }
 }, 60_000);
 
+it('restores personal-upstream when abandoning a combine interrupted after updating the official base', async () => {
+  const h = await versionsFixture('remote');
+  try {
+    const saved: CindyMakeMergeState[] = [];
+    const crashOnReset: typeof h.git = async (args, cwd, indexFile) => {
+      if (args[0] === 'reset' && args[1] === '--keep')
+        throw Object.assign(new Error('simulated combine reset interruption'), {
+          code: 'gitFailed',
+        });
+      return h.git(args, cwd, indexFile);
+    };
+    await expect(
+      preparePersonalCombine(h.userData, h.state, crashOnReset, async (state) => {
+        saved.push(state);
+      }),
+    ).rejects.toThrow('simulated combine reset interruption');
+    expect((await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).trim()).toBe(h.newerBase);
+    await cancelUpstreamMerge(
+      h.userData,
+      { ...saved.at(-1)!, status: 'failed', error: 'interrupted' },
+      h.git,
+    );
+    expect((await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).trim()).toBe(h.base);
+    const retried = await preparePersonalCombine(
+      h.userData,
+      { ...h.state, id: randomUUID() },
+      h.git,
+      async () => {},
+    );
+    expect(retried.status).toBe('merged');
+    expect(await readFile(path.join(h.source, 'release.txt'), 'utf8')).toBe('official 2\n');
+    expect(await readFile(path.join(h.source, 'feature.txt'), 'utf8')).toBe('from this computer\n');
+    expect(await readFile(path.join(h.source, 'other.txt'), 'utf8')).toBe(
+      'from the other computer\n',
+    );
+  } finally {
+    await h.clean();
+  }
+}, 60_000);
+
 it('adopts a combine whose replayed change was already present on the kept side', async () => {
   const h = await fixture(false, true);
   try {

@@ -58,6 +58,7 @@ export interface RemoteDesktopSecuritySettingsProps {
   hostMuteAvailable?: boolean;
   onHostMute?(value: boolean): void;
   safetyNotice?: string | null;
+  disabled?: boolean;
 }
 
 export function RemoteDesktopSecuritySettings(
@@ -387,7 +388,7 @@ export function RemoteDesktopSecuritySettings(
               accessibilityLabel={t(`remoteDesktop.${item.key}`)}
               testID={`remoteDesktop.${item.key}`}
               value={item.value === true}
-              disabled={!item.available && !item.value}
+              disabled={props.disabled || (!item.available && !item.value)}
               onValueChange={(value) => item.change?.(value)}
             />
           </View>

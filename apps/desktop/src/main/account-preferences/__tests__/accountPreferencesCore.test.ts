@@ -15,7 +15,7 @@ function chatServer(initial: Record<string, { value: unknown; revision: number }
   let beforeWrite: ((body: WriteBody) => void) | undefined;
   const request: AccountPreferenceRequest = async (path, init) => {
     paths.push(`${init.method} ${path}`);
-    if (init.method === 'GET') return [null, ...[...rows].map(([key, row]) => ({ key, ...row }))];
+    if (init.method === 'GET') return [...rows].map(([key, row]) => ({ key, ...row }));
     const body = init.body as WriteBody;
     beforeWrite?.(body);
     const revision = rows.get(body.key)?.revision ?? 0;
@@ -36,6 +36,43 @@ describe('account preferences', () => {
     expect(server.paths).toEqual([
       'GET /preferences?key=relay.offers.v1', 'GET /preferences?key=providers.use.v1%3Adevice%2F1',
     ]);
+  });
+
+  it.each<[string, unknown]>([
+    ['no body', null],
+    ['text', 'oops'],
+    ['an object that is not a row list', { unexpected: true }],
+    ['a list with an empty slot', [null]],
+    ['a row without a key', [{ value: { a: 1 }, revision: 3 }]],
+    ['a row without its value', [{ key: 'key', revision: 3 }]],
+    ['a row without its revision', [{ key: 'key', value: { a: 1 } }]],
+    ['a row with a text revision', [{ key: 'key', value: { a: 1 }, revision: '3' }]],
+    ['a row with a negative revision', [{ key: 'key', value: { a: 1 }, revision: -1 }]],
+    ['a damaged row beside the requested one', [{ key: 'key', value: 1, revision: 3 }, { key: 'other' }]],
+  ])('refuses %s instead of reading it as empty, and never writes over it', async (_name, response) => {
+    const request = vi.fn<AccountPreferenceRequest>(async () => response);
+    const preferences = createAccountPreferences({ request, operationPrefix: 'test' });
+    const change = vi.fn(() => ({ entries: [] }));
+    await expect(preferences.read('key')).rejects.toMatchObject({ name: 'AccountPreferenceError', code: 'INVALID_RESPONSE' });
+    await expect(preferences.update('key', change)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+    expect(change).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET']);
+  });
+
+  it.each<[string, unknown, { value: unknown; revision: number }]>([
+    ['an empty list', [], { value: null, revision: 0 }],
+    ['an empty object', {}, { value: null, revision: 0 }],
+    ['a cleared row', [{ key: 'key', value: null, revision: 3 }], { value: null, revision: 3 }],
+    ['a row holding an empty object', [{ key: 'key', value: {}, revision: 3 }], { value: {}, revision: 3 }],
+    ['a row holding an empty list', [{ key: 'key', value: [], revision: 3 }], { value: [], revision: 3 }],
+  ])('still accepts %s and writes on top of it', async (_name, response, expected) => {
+    const request = vi.fn<AccountPreferenceRequest>(async (_path, init) => (init.method === 'GET' ? response : { revision: expected.revision + 1 }));
+    const preferences = createAccountPreferences({ request, operationPrefix: 'test' });
+    await expect(preferences.read('key')).resolves.toEqual(expected);
+    await preferences.update('key', () => 'next');
+    expect(request).toHaveBeenLastCalledWith('/preferences', expect.objectContaining({
+      method: 'POST', body: expect.objectContaining({ key: 'key', value: 'next', expectedRevision: expected.revision }),
+    }));
   });
 
   it('writes against the revision it read and reports the new one', async () => {

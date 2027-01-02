@@ -37,9 +37,9 @@ export function getDesktopPeerAppUpdateHandler(options: {
     apply: applyConfirmedAppUpdateForAgent,
     isBusy: async () => (await readRelaunchBlockingActivity()).busy,
     readActivity: readRelaunchActivityStatus,
-    readIdleWait: async (requesterDeviceId) => {
+    readIdleWait: async (requesterDeviceId, targetVersion) => {
       const viewer = requesterDeviceId === SELF_REQUESTER_ID ? undefined : requesterDeviceId;
-      return peerIdleWait(await readIdleInstallBlockReasonForPeer(viewer), {
+      return peerIdleWait(await readIdleInstallBlockReasonForPeer(viewer, targetVersion), {
         tasksRunning: async () => (await readRelaunchBlockingActivity()).busy,
         remotelyUsed: () => options.remotelyUsed(viewer),
       });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { FORGE_GUIDE } from '../forge.js';
+import { FORGE_GUIDE } from '../../../shared/forgeGuide/forgeGuide.js';
 
 describe('FORGE_GUIDE · oauth 凭证章节', () => {
   it('§2 清单样例含 oauth 详单字段', () => {

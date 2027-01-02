@@ -1,3 +1,4 @@
+import { appNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
@@ -86,7 +87,7 @@ export function sideChatErrorKey(error: unknown): NonNullable<RemoteSession['sid
       : 'session.sideChat.unavailable';
   }
   if (/FORK_UNSUPPORTED_HISTORY/.test(raw)) return 'session.sideChat.unavailable';
-  return 'session.sideChat.createFailed';
+  return appNotRunningI18nKey(error) ?? 'session.sideChat.createFailed';
 }
 
 export function startSideChatCreation(

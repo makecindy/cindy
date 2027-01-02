@@ -57,7 +57,7 @@ function idleHandle(input: HostedStartInput): AgentSessionHandle {
 }
 
 function makeHost(started: Array<() => void>) {
-  return createRemoteAgentHost({
+  return createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
     startHosted: async (input) => {
       started.shift()?.();
@@ -141,7 +141,7 @@ describe('hosted shadow workspace cleanup', () => {
       return tunnel;
     });
     const startHosted = vi.fn(async (input: HostedStartInput) => idleHandle(input));
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true, startHosted,
       isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
     });
@@ -169,7 +169,7 @@ describe('hosted shadow workspace cleanup', () => {
       await new Promise<void>(resolve => { confirm = resolve; });
       return { revision: command.revision, allowFast: command.allowFast };
     });
-    const host = createRemoteAgentHost({ isAgentAvailable: () => true, startHosted: async input => idleHandle(input),
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const,  isAgentAvailable: () => true, startHosted: async input => idleHandle(input),
       isControllerAuthorized: () => allowed, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot, fastPolicy,
       groupContinuity: () => allowed });
     try {
@@ -251,7 +251,7 @@ describe('hosted shadow workspace cleanup', () => {
     });
     const close = vi.fn(stop);
     const detach = vi.fn(stop);
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async input => ({
         ...idleHandle(input), close, detach,
@@ -349,7 +349,7 @@ describe('duplicate op payloads', () => {
 describe('poll size', () => {
   it('returns no more than the controller asks for, and the full budget without the field', async () => {
     const emitted = whenStarted();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async input => ({
         ...idleHandle(input),
@@ -407,7 +407,7 @@ describe('idle reclaim by the provider', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let handle!: ReturnType<typeof busyHandle>;
     const started = whenStarted();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: minutes }),
       isAgentAvailable: () => true,
       startHosted: async (input) => { handle = busyHandle(input, busy); started.resolve(); return handle; },
@@ -572,7 +572,7 @@ describe('idle reclaim by the provider', () => {
     }
     const oldNames = fs.existsSync(scopeDir) ? fs.readdirSync(scopeDir) : [];
     expect(oldNames).toHaveLength(marker === 'none' ? 0 : 1);
-    const makeRestarted = () => createRemoteAgentHost({
+    const makeRestarted = () => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot, archiveStartupId: randomUUID(), isAgentAvailable: () => true,
       isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true,
       startHosted: vi.fn(async input => idleHandle(input)),
@@ -609,7 +609,7 @@ describe('idle reclaim by the provider', () => {
     fs.mkdirSync(currentMarker, { recursive: true });
     fs.mkdirSync(previousMarker, { recursive: true });
     const startHosted = vi.fn(async (input: HostedStartInput) => idleHandle(input));
-    const makeProvider = (root: string) => createRemoteAgentHost({
+    const makeProvider = (root: string) => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot: root, archiveStartupId: randomUUID(), isAgentAvailable: () => true,
       isControllerAuthorized: id => id === controller, captureOwner: () => 'owner', isOwnerCurrent: () => true, startHosted,
     });
@@ -676,7 +676,7 @@ describe('idle reclaim by the provider', () => {
 
   it('rejects a recovery confirmation if a new open is admitting or was admitted', async () => {
     const entered = whenStarted(), resume = whenStarted(), started = whenStarted();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
       captureOwner: () => 'owner', isOwnerCurrent: () => true,
       providerAccess: { resolve: async () => { entered.resolve(); await resume.promise; return 'provider'; }, isAllowed: () => true },
@@ -702,7 +702,7 @@ describe('idle reclaim by the provider', () => {
     const scopeDir = path.join(runsRoot, 'worker-archive', createHash('sha256').update(`${controller}\0${target.sessionId}`).digest('hex'));
     const oldMarker = path.join(scopeDir, randomUUID());
     fs.mkdirSync(oldMarker, { recursive: true });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
       captureOwner: () => 'owner', isOwnerCurrent: () => true,
       startHosted: async input => busyHandle(input, { turn: true, wake: 0, background: 0 }),
@@ -763,7 +763,7 @@ describe('idle reclaim by the provider', () => {
       if (blockAdmission) throw new AgentNotAuthenticatedError('claude-code');
       return busyHandle(input, { turn: false, background: 0, wake: 0 });
     });
-    const a = createRemoteAgentHost({
+    const a = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot: path.join(runsRoot, 'a'), isAgentAvailable: () => true, isControllerAuthorized: id => id === controller,
       captureOwner: () => owner, isOwnerCurrent: value => value === owner, startHosted: startA,
       providerAccess: { resolve: async () => {
@@ -816,7 +816,7 @@ describe('idle reclaim by the provider', () => {
   it.each([false, true])('records an initial denied open without replacing an overlapping admission (replacement=%s)', async replace => {
     const entered = whenStarted(), resume = whenStarted(), started = whenStarted();
     let first = true;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
       captureOwner: () => 'owner', isOwnerCurrent: () => true,
       providerAccess: { resolve: async () => {
@@ -850,7 +850,7 @@ describe('idle reclaim by the provider', () => {
 
   it('confirms the archive of a denied open and seals it against a replayed open', async () => {
     let first = true, starts = 0;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
       captureOwner: () => 'owner', isOwnerCurrent: () => true,
       providerAccess: { resolve: async () => {
@@ -878,7 +878,7 @@ describe('idle reclaim by the provider', () => {
       await release.promise;
       if (outcome === 'failure') throw new Error('still alive');
     });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot, isControllerAuthorized: () => true, isAgentAvailable: () => true,
       captureOwner: () => 'owner', isOwnerCurrent: () => true,
       startHosted: async input => ({
@@ -909,7 +909,7 @@ describe('idle reclaim by the provider', () => {
   it('keeps a live successor current when cleanup of the previous startup arrives late', async () => {
     const cleanup = whenStarted(), failed = whenStarted(), ready = whenStarted();
     let first = true;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
       captureOwner: () => 'owner', isOwnerCurrent: () => true,
       startHosted: async input => {
@@ -942,7 +942,7 @@ describe('idle reclaim by the provider', () => {
     const entered = whenStarted();
     const cleanup = whenStarted();
     const cause = new Error('synthetic startup failure');
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
       captureOwner: () => 'owner', isOwnerCurrent: () => true,
       startHosted: async () => {
@@ -978,7 +978,7 @@ describe('idle reclaim by the provider', () => {
     const entered = whenStarted();
     const release = whenStarted();
     const lateClose = vi.fn(async () => { if (fails) throw new Error('still running'); });
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
       captureOwner: () => 'owner', isOwnerCurrent: () => true,
       startHosted: async input => {
@@ -1178,7 +1178,7 @@ it.each([false, true])('drains image preparation and forwards the controller rec
   let release!: () => void;
   const waiting = new Promise<void>((resolve) => { release = resolve; });
   const entered = whenStarted();
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true, isControllerAuthorized: () => true,
     captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
     startHosted: async (input) => ({ ...idleHandle(input), events: () => ({
@@ -1210,7 +1210,7 @@ it.each([false, true])('drains image preparation and forwards the controller rec
 });
 
 it('strips local path and marks pathOrigin on codex generated image events when prepareImageEvent is absent', async () => {
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true, isControllerAuthorized: () => true,
     captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
     startHosted: async (input) => ({ ...idleHandle(input), events: () => ({
@@ -1256,7 +1256,7 @@ it('strips local path and marks pathOrigin on codex generated image events when 
 });
 
 it('preserves inline image data and external url while stripping local path when prepareImageEvent is absent', async () => {
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true, isControllerAuthorized: () => true,
     captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
     startHosted: async (input) => ({ ...idleHandle(input), events: () => ({
@@ -1329,7 +1329,7 @@ it.each(['authorization', 'owner'])('scopes image recovery to the caller and rej
   let allowed = true;
   let ownerCurrent = true;
   const imageArtifacts = vi.fn(async () => { if (boundary === 'owner') ownerCurrent = false; else allowed = false; return { images: [] }; });
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true, startHosted: async (input) => idleHandle(input),
     isControllerAuthorized: () => allowed, captureOwner: () => 'owner', isOwnerCurrent: () => ownerCurrent,
     runsRoot, imageArtifacts,
@@ -1419,8 +1419,11 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     const cursors = new Map<string, number>();
     const rowsByRun = new Map<string, Array<Record<string, unknown>>>();
     const runIds: string[] = [];
+    const info = vi.fn();
     let idleMinutes = options.idleMinutes ?? 30;
     const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      log: { info, warn: vi.fn() },
       readLimits: () => ({ perDevice: options.perDevice ?? 64, total: options.total ?? 256, idleMinutes }),
       isAgentAvailable: () => true,
       startHosted: async (input) => {
@@ -1500,6 +1503,7 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
 
     return {
       host,
+      info,
       openRun,
       pollAll,
       advanceAndSweep,
@@ -2093,6 +2097,39 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     expect(parseDarwinMemoryPressureLevel('oops')).toBeUndefined();
   });
 
+  it('distinguishes code pressure, simultaneous system signals and hysteresis in reclaim logs', async () => {
+    const mib = 2 ** 20;
+    const snapshot: HostMemorySnapshot = {
+      totalBytes: 32 * GIB, availableBytes: 20 * GIB,
+      v8HeapUsedBytes: 605 * mib, v8HeapLimitBytes: 4 * GIB,
+      v8CodeCommittedBytes: 205 * mib, v8CodeLimitBytes: 256 * mib,
+    };
+    const h = await createHarness({ readMemory: () => snapshot, policy: { memoryPressureEvictBatch: 1 } });
+    const message = 'remote agent: gently reclaiming cold idle run';
+    try {
+      for (let n = 1; n <= 3; n++) await h.openRun(n);
+      await h.advanceAndSweep(6 * 60_000);
+      expect(h.info).toHaveBeenCalledWith(message, expect.objectContaining({
+        trigger: 'memory-pressure', pressureSources: ['v8-code'], v8CodeCommittedBytes: 205 * mib, v8HeapUsedBytes: 605 * mib,
+      }));
+      snapshot.v8CodeCommittedBytes = 120 * mib;
+      await h.advanceAndSweep(15_000);
+      expect(h.info).toHaveBeenCalledWith(message, expect.objectContaining({
+        pressureSources: ['hysteresis'], v8CodeCommittedBytes: 120 * mib,
+      }));
+      snapshot.pressureLevel = 'warn';
+      snapshot.compressedBytes = 9 * GIB;
+      snapshot.availableBytes = GIB;
+      snapshot.v8HeapUsedBytes = 3 * GIB;
+      await h.advanceAndSweep(15_000);
+      expect(h.info).toHaveBeenCalledWith(message, expect.objectContaining({
+        pressureSources: ['available', 'system', 'compressed', 'v8-heap'],
+      }));
+    } finally {
+      await h.host.dispose();
+    }
+  });
+
   it('reclaims cold runs on darwin compressor/pressure signals with full hysteresis while sparing active runs', async () => {
     let snapshot: HostMemorySnapshot = {
       totalBytes: 16 * GIB,
@@ -2244,7 +2281,7 @@ describe('hosted MCP session teardown during run close', () => {
     const releaseClose = whenStarted();
     let endEvents: (() => void) | undefined;
     let tunnelInfo: { url: string; token: string } | undefined;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         tunnelInfo = { url: input.tunnel.url, token: input.tunnel.token };
@@ -2329,7 +2366,7 @@ describe('hosted MCP session teardown during run close', () => {
     const releaseClose = whenStarted();
     let endEvents: (() => void) | undefined;
     let tunnelInfo: { url: string; token: string } | undefined;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         tunnelInfo = { url: input.tunnel.url, token: input.tunnel.token };
@@ -2397,7 +2434,7 @@ describe('hosted MCP session teardown during run close', () => {
   it('keeps active-run MCP DELETE tunnel errors as 502', async () => {
     let endEvents: (() => void) | undefined;
     let tunnelInfo: { url: string; token: string } | undefined;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         tunnelInfo = { url: input.tunnel.url, token: input.tunnel.token };
@@ -2451,7 +2488,7 @@ describe('hosted MCP session teardown during run close', () => {
     const releaseClose = whenStarted();
     let endEvents: (() => void) | undefined;
     let tunnelInfo: { url: string; token: string } | undefined;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         tunnelInfo = { url: input.tunnel.url, token: input.tunnel.token };
@@ -2511,7 +2548,7 @@ describe('hosted MCP session teardown during run close', () => {
   it('cancels an aborted in-flight MCP DELETE cleanly without stalling tunnel activity', async () => {
     let endEvents: (() => void) | undefined;
     let tunnelInfo: HostedStartInput['tunnel'] | undefined;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         tunnelInfo = input.tunnel;
@@ -2560,7 +2597,7 @@ describe('hosted MCP session teardown during run close', () => {
     let tunnelInfo: { url: string; token: string } | undefined;
     const storageKey = 'a'.repeat(64);
     const providerId = 'acp-plugin:_root__app-engine:app';
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => idleHandle(input),
       pluginEngines: {
@@ -2644,7 +2681,7 @@ describe('hosted MCP session teardown during run close', () => {
   it('answers configured MCP GET stream and OAuth discovery probes locally without crossing device-link', async () => {
     let tunnel: HostedStartInput['tunnel'] | undefined;
     let endEvents: (() => void) | undefined;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (start) => {
         tunnel = start.tunnel;
@@ -2727,7 +2764,7 @@ describe('hosted MCP session teardown during run close', () => {
   it('preserves controller 403 enforcement for hostToolsOnly built-in runs on cindy_exec and .well-known GET probes', async () => {
     let tunnel: HostedStartInput['tunnel'] | undefined;
     let endEvents: (() => void) | undefined;
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (start) => {
         tunnel = start.tunnel;
@@ -2812,7 +2849,7 @@ describe('run closed while its native session is still starting', () => {
   }
 
   function hostWith(startHosted: (input: HostedStartInput) => Promise<AgentSessionHandle>) {
-    return createRemoteAgentHost({
+    return createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted,
       isControllerAuthorized: () => true,
@@ -2926,7 +2963,7 @@ describe('run closed while its native session is still starting', () => {
     const release = whenStarted();
     const providerId = 'acp-plugin:_root__engine:main';
     const initializeStatuses: number[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       startHosted: async (input) => idleHandle(input),
       pluginEngines: {

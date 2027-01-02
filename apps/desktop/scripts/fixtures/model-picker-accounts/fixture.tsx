@@ -42,6 +42,14 @@ commitProvidersSnapshot(beginProvidersRefresh(), snapshot);
 
 void mountPage({
   host: (ctx) => ({
+    ...(ctx.case === 'full-panel-group' ? {
+      providerGroup: { command: async () => ({
+        anthropic: { strategy: 'expiring', autoSwitch: true, members: [
+          { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false },
+          { key: 'device:laptop:anthropic', kind: 'device', agentDeviceId: 'laptop', providerId: 'anthropic', limit: 4, weight: 1, paused: false },
+        ] },
+      }) },
+    } : {}),
     maker: {
       listProviders: async () => snapshot,
       requestProviderModelsAutoRefresh: async () => undefined,
@@ -93,7 +101,7 @@ void mountPage({
             plan: 'pro',
             ...(ctx.case.startsWith('official-plan-name') ? { planTier: 'pro', planDisplayName: 'Ultra' } : {}),
             usage: {
-              claude: { ...(ctx.case.startsWith('quota-') ? { fiveHour: { utilization: ctx.case === 'quota-low' ? 92 : ctx.case === 'quota-partial' ? 20 : 100, resetsAt: Date.now() / 1000 + 32 * 60 } } : {}), sevenDay: { utilization: 20, resetsAt: Date.now() / 1000 + (ctx.case === 'reset-urgent' || ctx.case === 'full-panel' ? 5 * 3600 : ctx.case === 'reset-soon' || ctx.case === 'unknown' || ctx.case === 'full-panel-warning' ? 12 * 3600 : 2 * 86400) } },
+              claude: { ...(ctx.case.startsWith('quota-') ? { fiveHour: { utilization: ctx.case === 'quota-low' ? 92 : ctx.case === 'quota-partial' ? 20 : 100, resetsAt: Date.now() / 1000 + 32 * 60 } } : {}), sevenDay: { utilization: ctx.case === 'full-panel-group' ? 100 : 20, resetsAt: Date.now() / 1000 + (ctx.case === 'reset-urgent' || ctx.case === 'full-panel' ? 5 * 3600 : ctx.case === 'reset-soon' || ctx.case === 'unknown' || ctx.case === 'full-panel-warning' ? 12 * 3600 : 2 * 86400) } },
             },
           },
         ],

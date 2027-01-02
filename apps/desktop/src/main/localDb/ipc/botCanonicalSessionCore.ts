@@ -193,6 +193,9 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       .limit(1);
     owner.assertCurrent();
     if (!canonical) throwIpcError('NOT_FOUND', 'Bot 主任务不存在');
+    if (canonical.status !== 'active' || canonical.source !== 'bot') {
+      throwIpcError('PRECONDITION_FAILED', 'Bot 主任务不可用，请刷新后重试');
+    }
     ports.onChanged(botId);
     return {
       created,

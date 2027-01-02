@@ -162,7 +162,7 @@ async function sharedOwner(t: TestContext, owner: string, reply: 'delivered' | '
           });
         },
       });
-      host = createRemoteAgentHost({
+      host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         ...runtime.guest, isAgentAvailable: () => true, startHosted: async () => assert.fail('unexpected start'),
         captureOwner: () => binding.scope()?.key ?? 'held', isOwnerCurrent: key => key === binding.scope()?.key,
         isControllerAuthorized: id => runtime.admission.access.guestAccess(id) !== null, controllerTrust: () => 'guest',

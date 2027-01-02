@@ -41,6 +41,14 @@ describe('teammates section collapse preference', () => {
   });
 });
 
+it('restores compact lists only for the chosen account and falls back to list for unknown modes', () => {
+  writeTeammatesViewMode('owner-a', 'compact');
+  expect(readTeammatesViewMode('owner-a')).toBe('compact');
+  expect(readTeammatesViewMode('owner-b')).toBe('list');
+  localStorage.setItem('sidebar.teammatesView.v1.owner.owner-a', 'unknown');
+  expect(readTeammatesViewMode('owner-a')).toBe('list');
+});
+
 it('stores icon mode independently from collapse and other accounts', () => {
   writeTeammatesViewMode('owner-a', 'icons');
   writeTeammatesSectionCollapsed('owner-a', true);

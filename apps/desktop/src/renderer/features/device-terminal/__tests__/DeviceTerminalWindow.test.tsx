@@ -291,4 +291,92 @@ describe('DeviceTerminalWindow frame write batching', () => {
     await act(async () => onExitListener?.({ generation: 1, exit: { code: 0, signal: null } }));
     expect(screen.getByRole('status').textContent).toContain('deviceTerminal.ended');
   });
+
+  it('on macOS copies on Cmd+C (and Cmd+Ctrl+C) with selection and lets Ctrl+C reach xterm', async () => {
+    const clipboardWriteText = vi.fn(async () => undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: clipboardWriteText },
+    });
+    (window.electronAPI as unknown as { platform?: string }).platform = 'darwin';
+    try {
+      render(<DeviceTerminalWindow />);
+      await act(async () => {});
+      const term = terminalMocks.instances[0]!;
+      term.hasSelection.mockReturnValue(true);
+      term.getSelection.mockReturnValue('remote-output');
+      const keyHandler = term.attachCustomKeyEventHandler.mock.calls[0]?.[0] as
+        | ((event: KeyboardEvent) => boolean)
+        | undefined;
+      expect(keyHandler).toBeTypeOf('function');
+
+      const cmdC = new KeyboardEvent('keydown', { key: 'c', metaKey: true, cancelable: true });
+      expect(keyHandler!(cmdC)).toBe(false);
+      expect(cmdC.defaultPrevented).toBe(true);
+      expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+      expect(clipboardWriteText).toHaveBeenCalledWith('remote-output');
+
+      const ctrlC = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, cancelable: true });
+      expect(keyHandler!(ctrlC)).toBe(true);
+      expect(ctrlC.defaultPrevented).toBe(false);
+      expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+
+      const cmdCtrlC = new KeyboardEvent('keydown', {
+        key: 'c',
+        metaKey: true,
+        ctrlKey: true,
+        cancelable: true,
+      });
+      expect(keyHandler!(cmdCtrlC)).toBe(false);
+      expect(cmdCtrlC.defaultPrevented).toBe(true);
+      expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      else delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it.each(['win32', 'linux'] as const)(
+    'on %s copies on Ctrl+C (and Meta+C) with selection and passes Ctrl+C through without selection',
+    async (platform) => {
+      const clipboardWriteText = vi.fn(async () => undefined);
+      const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: clipboardWriteText },
+      });
+      (window.electronAPI as unknown as { platform?: string }).platform = platform;
+      try {
+        render(<DeviceTerminalWindow />);
+        await act(async () => {});
+        const term = terminalMocks.instances[0]!;
+        term.hasSelection.mockReturnValue(true);
+        term.getSelection.mockReturnValue('remote-output');
+        const keyHandler = term.attachCustomKeyEventHandler.mock.calls[0]?.[0] as
+          | ((event: KeyboardEvent) => boolean)
+          | undefined;
+        expect(keyHandler).toBeTypeOf('function');
+
+        const ctrlCSelected = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, cancelable: true });
+        expect(keyHandler!(ctrlCSelected)).toBe(false);
+        expect(ctrlCSelected.defaultPrevented).toBe(true);
+        expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+
+        const metaCSelected = new KeyboardEvent('keydown', { key: 'c', metaKey: true, cancelable: true });
+        expect(keyHandler!(metaCSelected)).toBe(false);
+        expect(metaCSelected.defaultPrevented).toBe(true);
+        expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+
+        term.hasSelection.mockReturnValue(false);
+        const ctrlCUnselected = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, cancelable: true });
+        expect(keyHandler!(ctrlCUnselected)).toBe(true);
+        expect(ctrlCUnselected.defaultPrevented).toBe(false);
+        expect(clipboardWriteText).toHaveBeenCalledTimes(2);
+      } finally {
+        if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+        else delete (navigator as { clipboard?: unknown }).clipboard;
+      }
+    },
+  );
 });

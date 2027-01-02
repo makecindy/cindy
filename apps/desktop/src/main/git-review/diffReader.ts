@@ -1,10 +1,12 @@
-import { runGit, GitRunError } from './gitRunner.js';
+import { runGit, runGitBuffer, GitRunError } from './gitRunner.js';
 import { findGitPatchStart, IGNORE_WHITESPACE_PATCH_ARGS, parseGitDiff, parseGitDiffs } from './diffParser.js';
 import {
+  hasReviewFileExecutionBackend,
   lstatReviewWorktreePath,
   readReviewWorktreeFile,
   readReviewWorktreePrefix,
 } from './reviewFileRunner.js';
+import { computeEmptyWorktreeDirOid, computeWorktreeContentOid } from './worktreeFingerprint.js';
 import {
   buildCappedDiffData,
   createDiffSummaryEntry,
@@ -22,7 +24,7 @@ import {
 import { getPorcelainObjectOids, type PorcelainObjectOids } from './statusReader.js';
 import type { FileDiff, FileStatus, ReviewCappedDiffData, ReviewDiffReadOptions, ReviewDiffSummaryEntry, ReviewScope, ReviewStatus } from './types.js';
 
-const LARGE_TEXT_THRESHOLD_BYTES = Math.floor(4.4 * 1024 * 1024);
+export const LARGE_TEXT_THRESHOLD_BYTES = Math.floor(4.4 * 1024 * 1024);
 const TOO_LARGE_THRESHOLD_BYTES = 70 * 1024 * 1024;
 const BULK_DIFF_MAX_STDOUT_BYTES = 128 * 1024 * 1024;
 const REVIEW_DIFF_IO_CONCURRENCY = 8;
@@ -38,6 +40,40 @@ interface ClassificationHints {
   mergeBinary?: ReadonlySet<string>;
   untrackedNulMap?: ReadonlyMap<string, boolean>;
   precomputedClassification?: FileClassification;
+  porcelainOids?: ReadonlyMap<string, PorcelainObjectOids>;
+}
+
+function isEmptyOid(oid: string | null): boolean {
+  return !oid || /^0+$/u.test(oid);
+}
+
+async function populateUnstagedDiscardIdentity(
+  repoRoot: string,
+  file: FileStatus,
+  diff: FileDiff,
+  porcelainOids?: ReadonlyMap<string, PorcelainObjectOids>,
+): Promise<FileDiff> {
+  if (diff.source !== 'unstaged' || file.isSubmodule || hasReviewFileExecutionBackend()) {
+    return diff;
+  }
+  let oldOid = diff.index.oldOid;
+  let newOid = diff.index.newOid;
+  if (!file.isUntracked && isEmptyOid(oldOid)) {
+    oldOid = porcelainOids?.get(file.path)?.indexOid ?? oldOid;
+  }
+  if (diff.status !== 'deleted' && isEmptyOid(newOid)) {
+    const worktreeOid = await computeWorktreeContentOid(repoRoot, file.path);
+    if (worktreeOid) newOid = worktreeOid;
+  }
+  if (diff.status === 'deleted' && isEmptyOid(newOid)) {
+    const emptyDirOid = await computeEmptyWorktreeDirOid(repoRoot, file.path);
+    if (emptyDirOid) newOid = emptyDirOid;
+  }
+  if (oldOid === diff.index.oldOid && newOid === diff.index.newOid) return diff;
+  return {
+    ...diff,
+    index: { oldOid, newOid },
+  };
 }
 
 interface DiffSummaryData {
@@ -148,7 +184,7 @@ async function readNumstatMap(
     if (scopedFiles && pathspecs.length <= MAX_SCOPED_NUMSTAT_PATHSPECS) {
       args.push('--', ...pathspecs);
     }
-    const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: 32 * 1024 * 1024 });
+    const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: 32 * 1024 * 1024, settleAfterExit: true, keepStdoutLimitAfterExit: true });
     return parseNumstat(stdout);
   } catch {
     return new Map();
@@ -619,14 +655,21 @@ async function readRawDiff(
   file: FileStatus,
   options: ReviewDiffReadOptions = {},
   includeNumstat = false,
+  capture?: (raw: Buffer) => void,
 ): Promise<string> {
+  const read = async (args: string[], allowedExitCodes?: number[]): Promise<string> => {
+    const opts = { cwd: repoRoot, allowedExitCodes, maxStdoutBytes: BULK_DIFF_MAX_STDOUT_BYTES };
+    if (!capture) return (await runGit(args, opts)).stdout;
+    const { stdout } = await runGitBuffer(args, opts);
+    capture(stdout);
+    return stdout.toString();
+  };
   const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   if (file.isUntracked) {
-    const { stdout } = await runGit(
+    return read(
       ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '--no-index', '--', '/dev/null', file.path],
-      { cwd: repoRoot, allowedExitCodes: [0, 1], maxStdoutBytes: BULK_DIFF_MAX_STDOUT_BYTES },
+      [0, 1],
     );
-    return stdout;
   }
 
   const args = ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short'];
@@ -634,8 +677,7 @@ async function readRawDiff(
   args.push('-z', '--no-color', '-M');
   if (source === 'staged') args.push('--cached');
   args.push('--', ...uniquePathspecsForFiles([file]));
-  const { stdout } = await runGit(args, { cwd: repoRoot, maxStdoutBytes: BULK_DIFF_MAX_STDOUT_BYTES });
-  return stdout;
+  return read(args);
 }
 
 async function readRawDiffs(
@@ -696,6 +738,7 @@ async function readTrackedDiffs(
       for (const file of files) {
         fallback.push(await readFileDiffWithHints(scope, source, file, options, {
           precomputedClassification: classifications.get(file.path),
+          porcelainOids: hints.porcelainOids,
         }));
       }
       return fallback;
@@ -708,28 +751,53 @@ async function readTrackedDiffs(
     if (changeKind(file, source) === 'typechange') {
       diffs.push(await readFileDiffWithHints(scope, source, file, options, {
         precomputedClassification: classification,
+        porcelainOids: hints.porcelainOids,
       }));
       continue;
     }
     if (classification.kind !== 'text') {
-      diffs.push(emptyDiff(source, file, classification));
+      diffs.push(await populateUnstagedDiscardIdentity(
+        scope.repoRoot,
+        file,
+        emptyDiff(source, file, classification),
+        hints.porcelainOids,
+      ));
       continue;
     }
     const parsed = parsedByPath.get(file.path);
     if (!parsed || !parsed.rawPatch.trim() || !parsed.rawPatch.includes('diff --git')) {
-      diffs.push(emptyDiff(source, file, { kind: 'text', size: classification.size }));
+      diffs.push(await populateUnstagedDiscardIdentity(
+        scope.repoRoot,
+        file,
+        emptyDiff(source, file, { kind: 'text', size: classification.size }),
+        hints.porcelainOids,
+      ));
       continue;
     }
     const isBinary = rawDiffIsBinary(parsed.rawPatch);
-    diffs.push({
-      ...parsed,
-      oldPath: file.oldPath ?? parsed.oldPath,
-      status: parsed.status === 'unknown' ? changeKind(file, source) : parsed.status,
-      kind: isBinary ? 'binary' : 'text',
-      size: classification.size,
-      isBinary,
-      error: isBinary ? 'Binary file' : null,
-    });
+    if (isBinary) {
+      diffs.push(await populateUnstagedDiscardIdentity(
+        scope.repoRoot,
+        file,
+        emptyDiff(source, file, { kind: 'binary', size: classification.size, error: 'Binary file' }),
+        hints.porcelainOids,
+      ));
+      continue;
+    }
+    diffs.push(await populateUnstagedDiscardIdentity(
+      scope.repoRoot,
+      file,
+      {
+        ...parsed,
+        oldPath: file.oldPath ?? parsed.oldPath,
+        status: parsed.status === 'unknown' ? changeKind(file, source) : parsed.status,
+        kind: 'text',
+        size: classification.size,
+        isBinary: false,
+        error: null,
+      },
+      hints.porcelainOids,
+    ));
   }
   return diffs;
 }
@@ -740,21 +808,37 @@ async function readFileDiffWithHints(
   file: FileStatus,
   options: ReviewDiffReadOptions = {},
   hints?: ClassificationHints,
+  capture?: (raw: Buffer) => void,
 ): Promise<FileDiff> {
   if (!scope.repoRoot) return emptyDiff(source, file, { kind: 'unrenderable', error: 'No git repository' });
   const classification = await classify(scope.repoRoot, source, file, hints);
   if (classification.kind !== 'text') {
-    return emptyDiff(source, file, classification);
+    return populateUnstagedDiscardIdentity(
+      scope.repoRoot,
+      file,
+      emptyDiff(source, file, classification),
+      hints?.porcelainOids,
+    );
   }
   try {
-    const raw = await readRawDiff(scope.repoRoot, source, file, options);
+    const raw = await readRawDiff(scope.repoRoot, source, file, options, false, capture);
     if (!raw.trim() || !raw.includes('diff --git')) {
-      return emptyDiff(source, file, { kind: 'text', size: classification.size });
+      return populateUnstagedDiscardIdentity(
+        scope.repoRoot,
+        file,
+        emptyDiff(source, file, { kind: 'text', size: classification.size }),
+        hints?.porcelainOids,
+      );
     }
     if (rawDiffIsBinary(raw)) {
-      return emptyDiff(source, file, { kind: 'binary', size: classification.size, error: 'Binary file' });
+      return populateUnstagedDiscardIdentity(
+        scope.repoRoot,
+        file,
+        emptyDiff(source, file, { kind: 'binary', size: classification.size, error: 'Binary file' }),
+        hints?.porcelainOids,
+      );
     }
-    return parseGitDiff(raw, {
+    const parsed = parseGitDiff(raw, {
       source,
       pathHint: file.path,
       oldPathHint: file.oldPath,
@@ -763,9 +847,15 @@ async function readFileDiffWithHints(
       isSubmodule: file.isSubmodule,
       isUntracked: file.isUntracked,
     });
+    return populateUnstagedDiscardIdentity(scope.repoRoot, file, parsed, hints?.porcelainOids);
   } catch (err) {
     const message = err instanceof GitRunError ? err.stderr || err.message : err instanceof Error ? err.message : String(err);
-    return emptyDiff(source, file, { kind: 'unrenderable', size: classification.size, error: message });
+    return populateUnstagedDiscardIdentity(
+      scope.repoRoot,
+      file,
+      emptyDiff(source, file, { kind: 'unrenderable', size: classification.size, error: message }),
+      hints?.porcelainOids,
+    );
   }
 }
 
@@ -774,8 +864,9 @@ export async function readFileDiff(
   source: 'staged' | 'unstaged',
   file: FileStatus,
   options: ReviewDiffReadOptions = {},
+  capture?: (raw: Buffer) => void,
 ): Promise<FileDiff> {
-  return readFileDiffWithHints(scope, source, file, options);
+  return readFileDiffWithHints(scope, source, file, options, undefined, capture);
 }
 
 function tooLargeDiff(source: 'staged' | 'unstaged', file: FileStatus, size: number | null, reason: string): FileDiff {
@@ -878,6 +969,19 @@ export async function readCappedFileDiff(
     item.path === target.path &&
     (target.oldPath === null || item.oldPath === target.oldPath));
   if (!file) return null;
+  const diff = await readCappedFileDiffRaw(scope, status, repoRoot, source, file, options);
+  if (!diff || source !== 'unstaged') return diff;
+  return populateUnstagedDiscardIdentity(repoRoot, file, diff, getPorcelainObjectOids(status));
+}
+
+async function readCappedFileDiffRaw(
+  scope: ReviewScope,
+  status: ReviewStatus,
+  repoRoot: string,
+  source: 'staged' | 'unstaged',
+  file: FileStatus,
+  options: ReviewDiffReadOptions = {},
+): Promise<FileDiff | null> {
   if (file.isSubmodule) {
     return emptyDiff(source, file, { kind: 'submodule', size: null, error: 'Submodule diff is not rendered in M1' });
   }
@@ -1047,6 +1151,7 @@ export async function readDiffs(
   const mergeBinary = scope.repoRoot && attrFiles.length > 0
     ? await bulkMergeBinaryPaths(scope.repoRoot, attrFiles)
     : new Set<string>();
+  const porcelainOids = getPorcelainObjectOids(status);
   const [staged, trackedUnstaged] = await Promise.all([
     capped.staged
       ? Promise.resolve([])
@@ -1061,6 +1166,7 @@ export async function readDiffs(
         sizeMap: unstagedSummaryData.classificationSizeMap,
         numstat: unstagedSummaryData.numstat,
         mergeBinary,
+        porcelainOids,
       }),
   ]);
   const untracked = capped.unstaged
@@ -1072,6 +1178,7 @@ export async function readDiffs(
         sizeMap: unstagedSummaryData.classificationSizeMap,
         mergeBinary,
         untrackedNulMap: unstagedSummaryData.untrackedNulMap,
+        porcelainOids,
       }),
     );
   const unstaged = trackedUnstaged.concat(untracked);

@@ -9,9 +9,11 @@ const input = vi.hoisted(() => ({
   onChangeText: undefined as undefined | ((value: string) => void),
   onSubmitEditing: undefined as undefined | ((event: { nativeEvent: { text: string } }) => void),
   value: undefined as string | undefined,
+  autoFocus: undefined as boolean | undefined,
 }));
 const modal = vi.hoisted(() => ({
   onRequestClose: undefined as undefined | (() => void),
+  fadesOut: false,
 }));
 
 vi.mock('react-native', async () => {
@@ -22,19 +24,21 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'android' },
     Modal: ({ children, visible, onRequestClose }: { children?: ReactNode; visible?: boolean; onRequestClose?: () => void }) => {
       modal.onRequestClose = onRequestClose;
-      return visible ? createElement('div', null, children) : null;
+      return visible || modal.fadesOut ? createElement('div', null, children) : null;
     },
     View: view,
     Text: view,
     Pressable: view,
-    TextInput: ({ testID, onChangeText, onSubmitEditing, value }: any) => {
+    TextInput: ({ autoFocus, testID, onChangeText, onSubmitEditing, placeholder, value }: any) => {
       if (testID === 'home.renameSession.input') {
         input.onChangeText = onChangeText;
         input.onSubmitEditing = onSubmitEditing;
         input.value = value;
+        input.autoFocus = autoFocus;
       }
       return createElement('input', {
         'data-testid': testID,
+        placeholder,
         value,
         readOnly: true,
         onKeyDown: (event: any) => {
@@ -52,7 +56,7 @@ vi.mock('@/components/AppText', async () => {
 });
 vi.mock('@/components/MobilePrimitives', async () => {
   const { createElement } = await import('react');
-  type Action = { onPress?: (event?: unknown) => void; testID?: string; disabled?: boolean; label?: string };
+  type Action = { onPress?: (event?: unknown) => void; testID?: string; disabled?: boolean; label?: string; accessibilityLabel?: string };
   return {
     MainWindowActionButton: ({ action }: { action: Action }) =>
       createElement('button', { 'data-testid': action.testID, disabled: action.disabled }, action.label),
@@ -61,6 +65,7 @@ vi.mock('@/components/MobilePrimitives', async () => {
         createElement('button', {
           key: action.testID,
           'data-testid': action.testID,
+          'aria-label': action.accessibilityLabel,
           disabled: action.disabled,
           onClick: (event: unknown) => action.onPress?.(event),
         }, action.label))),
@@ -142,7 +147,28 @@ beforeEach(() => {
   input.onChangeText = undefined;
   input.onSubmitEditing = undefined;
   input.value = undefined;
+  input.autoFocus = undefined;
   modal.onRequestClose = undefined;
+  modal.fadesOut = false;
+});
+
+it.each([
+  ['a task', {}, 'devices.list.renameSession.title', 'devices.list.renameSession.placeholder', 'devices.list.renameSession.saveA11y'],
+  ['a topic', { title: 'Rename topic', placeholder: 'Enter topic name', saveLabel: 'Save' }, 'Rename topic', 'Enter topic name', 'Save'],
+])('names %s in the dialog', async (_kind, copy, title, placeholder, saveLabel) => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(RenameSessionModal, {
+    draft: '', onCancel: vi.fn(), onChangeDraft: vi.fn(), onConfirm: vi.fn(), saving: false, visible: true, ...copy,
+  })));
+  try {
+    expect(host.querySelector('[data-testid="home.renameSession.modal"]')!.textContent).toContain(title);
+    expect(host.querySelector('input')!.placeholder).toBe(placeholder);
+    expect(host.querySelector('[data-testid="home.renameSession.save"]')!.getAttribute('aria-label')).toBe(saveLabel);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 it('saves the final native keyboard edit before the changed draft is rendered', async () => {
@@ -183,6 +209,19 @@ it('does not save the stale draft when native Done sends an empty final name', a
       input.onSubmitEditing?.({ nativeEvent: { text: '  ' } });
     });
     expect(onSave).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('does not reopen the keyboard while the dialog closes after saving', async () => {
+  modal.fadesOut = true;
+  const control = {} as ModalControl;
+  const { root, save } = await renderModal(() => control.close(), { control });
+  try {
+    expect(input.autoFocus).toBe(true);
+    await act(async () => save().click());
+    expect(input.autoFocus).toBe(false);
   } finally {
     await act(async () => root.unmount());
   }

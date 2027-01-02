@@ -30,6 +30,8 @@ export function modelFamily(model: { id: string; displayName?: string | null }):
 }
 
 export function recognizedModelFamily(id: string): string | undefined {
+  const exact = matchConfiguredExactModel(id, exactModelIds);
+  if (exact) return identity.family(exact.base);
   const slash = id.indexOf('/');
   const namespace = slash > 0 ? id.slice(0, slash).toLowerCase() : undefined;
   if (!namespace || vendors.has(namespace) || channels.has(namespace)) return identity.family(id);

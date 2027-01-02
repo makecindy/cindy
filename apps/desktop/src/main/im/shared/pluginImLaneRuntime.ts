@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
+import { adaptPluginImToExecutionSubject, evaluateTurnExecutionPolicy } from '@cindy/maker-shared/execution-policy';
 import { PLUGIN_IM_BINDINGS_CHANGED } from '@cindy/plugin-protocol';
 
 import {
@@ -264,7 +265,11 @@ export async function ensurePluginImLane(
     if (request.permissionMode && request.routeOverride?.permissionMode && request.permissionMode !== request.routeOverride.permissionMode) {
       throwIpcError('INVALID_PARAMS', 'IM_PERMISSION_CONFLICT');
     }
-    if ((!isOwnerLane && permissionMode !== undefined && permissionMode !== 'ask') || request.routeOverride?.permissionGrant) {
+    const laneModeCap = evaluateTurnExecutionPolicy(
+      adaptPluginImToExecutionSubject({ senderIsOwner: isOwnerLane }),
+    ).permissionModeCap;
+    if ((laneModeCap !== undefined && permissionMode !== undefined && permissionMode !== laneModeCap)
+      || request.routeOverride?.permissionGrant) {
       throwIpcError('PERMISSION_DENIED', 'CONFIRMATION_REQUIRED');
     }
     if (target === 'canonical' && (request.routeOverride || permissionMode)) {

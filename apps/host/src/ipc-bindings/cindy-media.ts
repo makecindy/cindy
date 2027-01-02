@@ -11,7 +11,7 @@ import {
 } from '../../../desktop/src/main/cindy-media/storageReadCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
-import { readOwnerCachedImage } from '../../../desktop/src/main/cindy-media/ownerCachedImage.js';
+import { readOwnerCachedImage, readOwnerPreviewSize } from '../../../desktop/src/main/cindy-media/ownerCachedImage.js';
 import { reconcileHostMedia } from '../media-reconciliation.js';
 import { MediaDirectoryChangedError } from '../../../desktop/src/main/cindy-media/mediaDirectory.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
@@ -27,6 +27,7 @@ export interface CindyMediaDeps {
 const DIRECTORY_FIELDS = { bytes: 'required', fileCount: 'required' } as const satisfies ResultFields<FixedDirectoryStats>;
 
 export const CINDY_MEDIA_RESULT_FIELDS = {
+  'image-cache:preview-size': { result: { width: 'required', height: 'required' } },
   'image-cache:read-base64': { result: { base64: 'required', mimeType: 'required' } },
   'cindy-media:storage-reconcile': {
     result: {
@@ -66,6 +67,8 @@ export function cindyMediaIpcBindings(deps: CindyMediaDeps): Record<string, Host
   const isOwnerBoundaryPending = deps.isOwnerBoundaryPending ?? isAppSessionBoundaryPending;
 
   return {
+    'image-cache:preview-size': ([input], ctx) => withOwnerMediaRead(ctx, (db, _owner, check) =>
+      readOwnerPreviewSize(db, deps.getUserDataDir(), (input as { url: string }).url, check)),
     'image-cache:read-base64': ([input], ctx) => withOwnerMediaRead(ctx, (db, _owner, check) =>
       readOwnerCachedImage(db, deps.getUserDataDir(), (input as { url: string }).url, check)),
     'cindy-media:storage-stats': (_args, ctx) => withOwnerMediaRead(ctx, (db, ownerId) => {

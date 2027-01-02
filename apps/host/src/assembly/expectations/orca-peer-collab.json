@@ -1,0 +1,15 @@
+{
+  "replyChannels": [
+    "maker:orca-peer-collab:get-board-live-queue",
+    "maker:orca-peer-collab:get-board-snapshot",
+    "maker:orca-peer-collab:get-message-detail",
+    "maker:orca-peer-collab:get-settings",
+    "maker:orca-peer-collab:list-pending-reviews",
+    "maker:orca-peer-collab:set-settings",
+    "maker:orca-peer-collab:set-team-links",
+    "maker:orca-peer-collab:sync-board-delta"
+  ],
+  "nativeOwnerPush": [
+    { "channel": "maker:orca-peer-collab:board-changed", "stampedOnly": true }
+  ]
+}

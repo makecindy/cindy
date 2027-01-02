@@ -15,6 +15,10 @@ import { toast } from '@/lib/toast';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import { DisableAutoSidebarPreviewProvider } from '@/components/chat/SidebarPreviewAction';
 import {
+  clearTabExternalFilePath,
+  setTabExternalFilePath,
+} from '../../lib/externalFileTabs';
+import {
   useSessionScopedTreeWidth,
   TREE_MIN_WIDTH,
   TREE_MAX_WIDTH,
@@ -43,6 +47,8 @@ import {
   filterFiles,
 } from '@/features/cc-agent/workdir-browse/lib/filterFiles';
 import { basename, dirname, toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
+import { normalizeRelFilePath } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
 import { setFileTabUnsaved } from '@/features/right-sidebar/lib/unsavedFileTabs';
 import { addTab, ensureHydrated } from '@/features/right-sidebar/store';
 import { toWorkdirRel } from '../../../../../shared/workdirPath';
@@ -92,14 +98,20 @@ export function FileBrowserBody(props: FileBrowserBodyProps) {
   );
 }
 
+function normalizePdfSelection(path: string | null): string | null {
+  return path && isPdfPath(path) ? normalizeRelFilePath(path) : path;
+}
+
 function FileBrowserBodyWithWorkdir({
-  state,
+  state: tabState,
   ctx,
   workdir,
   active,
   shellVisible,
 }: FileBrowserBodyProps & { workdir: string }) {
   const { t } = useTranslation();
+  const selectedFilePath = normalizePdfSelection(tabState.selectedFilePath);
+  const state = selectedFilePath === tabState.selectedFilePath ? tabState : { ...tabState, selectedFilePath };
   const registeredDeviceId = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
     ctx.sessionId ? getSessionDeviceId(ctx.sessionId) ?? null : null,
   );
@@ -124,6 +136,13 @@ function FileBrowserBodyWithWorkdir({
   const [directoryFilter, setDirectoryFilter] = useState('');
   const [grid, setGrid] = useState(false);
   const [externalFile, setExternalFile] = useState<ExternalFileSelection | null>(null);
+  useEffect(() => {
+    const absPath = externalFile?.absPath ?? null;
+    setTabExternalFilePath(ctx.tabId, absPath);
+    return () => {
+      if (absPath) clearTabExternalFilePath(ctx.tabId, absPath);
+    };
+  }, [ctx.tabId, externalFile?.absPath]);
   const [imageLightboxSrc, setImageLightboxSrc] = useState<string | null>(null);
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);
@@ -247,7 +266,7 @@ function FileBrowserBodyWithWorkdir({
     };
   }, [visible, revealDirPath, revealDirNonce]);
 
-  const revealFilePath = state.revealFilePath ?? null;
+  const revealFilePath = normalizePdfSelection(state.revealFilePath ?? null);
   const revealFileNonce = state.revealFileNonce ?? 0;
   useEffect(() => {
     if (!visible || !revealFilePath) return;
@@ -262,7 +281,11 @@ function FileBrowserBodyWithWorkdir({
       setMode('tree');
       setFilterQuery('');
       setExternalFile(null);
-      ctx.patchState({ selectedFilePath: revealFilePath, currentDirectory: dirname(revealFilePath), previewHtmlPath: null });
+      ctx.patchState({
+        selectedFilePath: revealFilePath,
+        currentDirectory: dirname(revealFilePath),
+        previewHtmlPath: null,
+      });
       await revealFileInTree(revealFilePath);
       if (cancelled) return;
       ctx.patchState({ revealFilePath: null });
@@ -614,11 +637,13 @@ function FileBrowserBodyWithWorkdir({
                 sessionId={externalFile ? undefined : ctx.sessionId}
                 relPath={activeRelPath}
                 content={activeContent}
+                videoStream={externalFile ? undefined : fileContent.videoStream}
                 jumpQuery={pendingJump?.query}
                 jumpLine={pendingJump?.line}
                 onSearchJumpConsumed={() => setSearchJump(null)}
                 allowEdit={!externalFile}
                 onSaved={externalFile ? undefined : fileContent.setLocal}
+                onPdfRenderStateChange={externalFile ? externalFileContent.setPreviewFailed : fileContent.setPreviewFailed}
               />
             </DisableAutoSidebarPreviewProvider>}
           </div>

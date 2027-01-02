@@ -1,3 +1,4 @@
+import { createChatReconnectBackoff, serviceRestartDelayMs, type ChatConnectionEnd } from '@cindy/maker-shared/chat-reconnect';
 import { chatCursor, chatHttpsUrl, chatId, chatRetryWaitMs } from './chatServerClient';
 
 export interface ChatSocket {
@@ -32,8 +33,10 @@ export function subscribeChatServer(options: {
   let stopped = false;
   let socket: ChatSocket | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let retryDueAt = 0;
+  let retired: ChatSocket | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
-  let delay = 1000;
+  const backoff = createChatReconnectBackoff({ baseMs: 1_000, maxMs: 15_000 });
   let nextRetryAt = 0;
   const noteRetryAt = (error: unknown) => {
     if (!error || typeof error !== 'object') return;
@@ -45,6 +48,7 @@ export function subscribeChatServer(options: {
   };
   const current = (candidate: ChatSocket) => !stopped && options.current() && socket === candidate;
   const connect = async () => {
+    retired = undefined;
     if (stopped || !options.current()) return;
     try {
       options.connecting?.();
@@ -60,16 +64,18 @@ export function subscribeChatServer(options: {
       const cursors = new Map<string, string>();
       let frames = Promise.resolve();
       let readyStarted = false;
+      let healthySince: number | undefined;
       const readyCurrent = () => current(ws) && ws.readyState === 1;
-      const disconnected = () => {
+      const disconnected = (closeCode?: number) => {
         if (!current(ws)) return;
         socket = undefined;
         clearTimeout(deadline);
-        schedule();
+        schedule({ closeCode, healthySince });
       };
       const retireAndClose = () => {
         if (!current(ws)) return;
         disconnected();
+        retired = ws;
         try { ws.close(); } catch {}
       };
       ws.onmessage = event => {
@@ -87,7 +93,7 @@ export function subscribeChatServer(options: {
             try {
               const subscription = await options.ready(chatId(value.actorId), readyCurrent);
               if (readyCurrent()) {
-                delay = 1000; nextRetryAt = 0;
+                healthySince = Date.now(); nextRetryAt = 0;
                 for (const entry of Array.isArray(subscription) ? subscription : [subscription]) {
                   const cursor = chatCursor(entry.cursor);
                   scopes.add(entry.scope);
@@ -142,18 +148,26 @@ export function subscribeChatServer(options: {
         });
       };
       ws.onerror = () => { if (current(ws)) ws.close(); };
-      ws.onclose = disconnected;
+      ws.onclose = event => {
+        if (retired === ws) postponeRetry(serviceRestartDelayMs(event.code));
+        else disconnected(event.code);
+      };
     } catch (error) {
       noteRetryAt(error);
       if (!stopped && options.current()) schedule();
     }
   };
-  const schedule = () => {
+  const schedule = (end?: ChatConnectionEnd) => {
     options.unavailable('retrying');
+    retryAfter(Math.max(backoff.nextDelay(end), chatRetryWaitMs(nextRetryAt)));
+  };
+  const retryAfter = (waitMs: number) => {
     clearTimeout(retry);
-    const waitMs = Math.max(delay, chatRetryWaitMs(nextRetryAt));
+    retryDueAt = Date.now() + waitMs;
     retry = setTimeout(() => { void connect(); }, waitMs);
-    delay = Math.min(delay * 2, 15000);
+  };
+  const postponeRetry = (waitMs: number) => {
+    if (!stopped && options.current() && Date.now() + waitMs > retryDueAt) retryAfter(waitMs);
   };
   void connect();
   return () => { stopped = true; clearTimeout(retry); clearTimeout(deadline); socket?.close(); };

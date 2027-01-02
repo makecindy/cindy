@@ -12,4 +12,7 @@ export const NativeHistorySlot = native?.residentHistoryAvailable
 export const NativeTaskDrawerHost = native?.sharedTaskDrawerAvailable
   ? requireNativeViewManager<ViewProps & { surfaceId: string }>('XdtIosActionSheet', 'TaskDrawerHost') : null;
 
+export const sessionPanesCanSlide = Platform.OS === 'android'
+  || (Platform.OS === 'ios' && Platform.isPad && NativeHistorySlot !== null && NativeTaskDrawerHost !== null);
+
 export const taskDrawerHandoffAvailable = native?.taskDrawerHandoffAvailable === true;

@@ -9,7 +9,7 @@ import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { BOT_GROUP_ATTACHMENT_MAX_BYTES } from '@/hooks/useGroupAttachmentDrop';
 import type { BotGroupDetail, BotGroupMessageView } from '../../../../shared/botGroupChat';
-import { botGroupThreadDraftKey } from '../botGroupAttachments';
+import { botGroupAttachmentScope, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { BotGroupChatView } from '../BotGroupChatView';
 import { FeatureSidebarSlotProvider } from '../../feature-context';
@@ -266,6 +266,7 @@ describe('ChatThreadPanel', () => {
     vi.clearAllMocks();
     mocks.filePaths.clear();
     clearBotGroupDetails();
+    clearDraft(botGroupAttachmentScope('g1'));
     clearDraft(botGroupThreadDraftKey('g1', 'root-1'));
     clearDraft(botGroupThreadDraftKey('g1', 'root-2'));
     shareSelectionStore.exit();
@@ -280,6 +281,120 @@ describe('ChatThreadPanel', () => {
     cleanup();
     shareSelectionStore.exit();
     vi.unstubAllGlobals();
+  });
+
+  const copyFailure = { ok: false, errorCode: 'SERVICE_ERROR' };
+  const copySuccess = { ok: true, messageId: 'receipt', alreadyShared: false };
+  const retryCopy = () => screen.getByRole<HTMLButtonElement>('button', { name: 'bots.groupChat.server.thread.retryPost' });
+  function deferCopy() {
+    let resolve!: (result: unknown) => void;
+    mocks.shareToMain.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    return (result: unknown) => act(async () => resolve(result));
+  }
+  function openCopies(id: string, replies: BotGroupMessageView[] = []) {
+    const root = makeMessage({ id });
+    mocks.thread.mockResolvedValue({ ok: true, root, replies, hasMore: false, following: true });
+    const panel = (overrides: Partial<BotGroupDetail> = {}) => (
+      <Tooltip.Provider>
+        <ChatThreadPanel group={makeGroup({ messages: [root], ...overrides })} rootId={id} onClose={vi.fn()} />
+      </Tooltip.Provider>
+    );
+    return { panel, ...render(panel()) };
+  }
+  async function submitCopy(id: string) {
+    mocks.reply.mockResolvedValueOnce({ ok: true, messageId: id });
+    const input = await screen.findByRole('textbox');
+    fireEvent.change(input, { target: { value: 'copy ' + id } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledWith({ groupId: 'g1', messageId: id }));
+  }
+
+  it.each(['B', null])('retries reversed failures in submission order after reopening with %s visible', async visible => {
+    const id = 'ordered-' + String(visible);
+    const first = openCopies(id);
+    const finishA = deferCopy();
+    const finishB = deferCopy();
+    await submitCopy('A');
+    await submitCopy('B');
+    await finishB(copyFailure);
+    await finishA(copyFailure);
+    first.unmount();
+    openCopies(id, visible ? [makeMessage({ id: visible, sequence: 11, threadRootId: id })] : []);
+    await screen.findByRole('textbox');
+    mocks.shareToMain.mockClear();
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(2));
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'B']);
+  });
+
+  it('keeps original positions across retries during a pending share and partial success', async () => {
+    openCopies('retry-original-positions');
+    const finishA = deferCopy();
+    mocks.shareToMain.mockResolvedValue(copyFailure);
+    await submitCopy('A');
+    await submitCopy('B');
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(3));
+    await submitCopy('C');
+    await finishA(copyFailure);
+    mocks.shareToMain.mockClear().mockImplementation(async ({ messageId }) => messageId === 'B' ? copySuccess : copyFailure);
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(3));
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'B', 'C']);
+    mocks.shareToMain.mockClear().mockResolvedValue(copySuccess);
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(2));
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'C']);
+  });
+
+  it('uses authoritative thread sequence when the loaded timeline differs from submission order', async () => {
+    const id = 'order-from-thread';
+    const first = openCopies(id);
+    mocks.shareToMain.mockResolvedValue(copyFailure);
+    await submitCopy('B');
+    await submitCopy('A');
+    first.unmount();
+    openCopies(id, ['A', 'B'].map((name, i) => makeMessage({ id: name, content: name, sequence: 10 + i, threadRootId: id })));
+    await screen.findByText('A');
+    mocks.shareToMain.mockClear().mockResolvedValue(copySuccess);
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(mocks.shareToMain).toHaveBeenCalledTimes(2));
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'B']);
+  });
+
+  it('keeps ordered failed copies across same-owner repair and clears them when switching accounts', async () => {
+    const initial = getDataOwnerGeneration();
+    onTestFinished(() => setDataOwnerGeneration(initial.dataOwnerId, initial.generation));
+    setDataOwnerGeneration('account-a', 1);
+    const id = 'repair-and-switch';
+    const first = openCopies(id);
+    const finishA = deferCopy();
+    const finishB = deferCopy();
+    await submitCopy('A');
+    await submitCopy('B');
+    await finishB(copyFailure);
+    await finishA(copyFailure);
+    first.unmount();
+
+    setDataOwnerGeneration('account-a', 2);
+    const repaired = openCopies(id);
+    await screen.findByRole('textbox');
+    expect(retryCopy()).toBeTruthy();
+    mocks.shareToMain.mockClear().mockResolvedValue(copySuccess);
+    fireEvent.click(retryCopy());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'bots.groupChat.server.thread.retryPost' })).toBeNull());
+    expect(mocks.shareToMain.mock.calls.map(([input]) => input.messageId)).toEqual(['A', 'B']);
+
+    mocks.shareToMain.mockClear().mockResolvedValue(copyFailure);
+    await submitCopy('C');
+    await waitFor(() => expect(retryCopy()).toBeTruthy());
+    repaired.unmount();
+
+    setDataOwnerGeneration('account-b', 3);
+    openCopies(id);
+    await screen.findByRole('textbox');
+    expect(screen.queryByRole('button', { name: 'bots.groupChat.server.thread.retryPost' })).toBeNull();
   });
 
   async function editFirstReply(groupId: string) {
@@ -756,5 +871,139 @@ describe('ChatThreadPanel', () => {
     fireEvent.drop(main, { dataTransfer: makeFileTransfer([huge]) });
 
     expect(await screen.findByText('bots.groupChat.errors.attachmentTooLarge')).toBeTruthy();
+  });
+
+  it.each([
+    ['oversized', 'bots.groupChat.errors.attachmentTooLarge'],
+    ['virtual', 'logic.toasts.attachmentLocalOnly'],
+  ])('keeps a later %s file rejection when a pending reply succeeds', async (kind, message) => {
+    let finishReply!: () => void;
+    mocks.reply.mockImplementationOnce(() => new Promise((resolve) => {
+      finishReply = () => resolve({ ok: true, messageId: 'reply-1' });
+    }));
+    const group = makeGroup();
+    const root = group.messages[0]!;
+    mocks.thread.mockResolvedValue({ ok: true, root, replies: [], hasMore: false, following: true });
+
+    const { container } = render(
+      <Tooltip.Provider>
+        <ChatThreadPanel group={group} rootId="root-1" onClose={vi.fn()} />
+      </Tooltip.Provider>,
+    );
+    await screen.findByRole('textbox');
+    const aside = container.querySelector('aside')!;
+
+    const valid = makeDiskFile('valid.pdf', 'application/pdf', 256);
+    fireEvent.drop(aside, { dataTransfer: makeFileTransfer([valid]) });
+    expect(await screen.findByText('valid.pdf')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
+
+    const rejected = kind === 'oversized'
+      ? makeDiskFile('large.pdf', 'application/pdf', BOT_GROUP_ATTACHMENT_MAX_BYTES + 1)
+      : new File(['hello'], 'remote.pdf', { type: 'application/pdf' });
+    fireEvent.drop(aside, { dataTransfer: makeFileTransfer([rejected]) });
+    expect(await screen.findByText(message)).toBeTruthy();
+
+    await act(async () => { finishReply(); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove valid.pdf' })).toBeNull());
+    expect(screen.queryByText(message)).toBeTruthy();
+  });
+
+  it('clears drop rejections in ChatThreadPanel after sending a reply or adding files via picker', async () => {
+    const group = makeGroup();
+    const root = group.messages[0]!;
+    mocks.thread.mockResolvedValue({ ok: true, root, replies: [], hasMore: false, following: true });
+
+    const { container } = render(
+      <Tooltip.Provider>
+        <ChatThreadPanel group={group} rootId="root-1" onClose={vi.fn()} />
+      </Tooltip.Provider>,
+    );
+    await screen.findByRole('textbox');
+    const aside = container.querySelector('aside')!;
+
+    const valid = makeDiskFile('valid.pdf', 'application/pdf', 256);
+    const huge = makeDiskFile('oversized.pdf', 'application/pdf', BOT_GROUP_ATTACHMENT_MAX_BYTES + 1);
+    fireEvent.drop(aside, { dataTransfer: makeFileTransfer([valid, huge]) });
+
+    expect(await screen.findByText('valid.pdf')).toBeTruthy();
+    expect(screen.getByText('bots.groupChat.errors.attachmentTooLarge')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
+    await waitFor(() => {
+      expect(screen.queryByText('bots.groupChat.errors.attachmentTooLarge')).toBeNull();
+    });
+
+    const huge2 = makeDiskFile('oversized-2.pdf', 'application/pdf', BOT_GROUP_ATTACHMENT_MAX_BYTES + 1);
+    fireEvent.drop(aside, { dataTransfer: makeFileTransfer([huge2]) });
+    expect(await screen.findByText('bots.groupChat.errors.attachmentTooLarge')).toBeTruthy();
+
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const picked = makeDiskFile('picked.pdf', 'application/pdf', 128);
+    fireEvent.change(fileInput, { target: { files: [picked] } });
+
+    expect(await screen.findByText('picked.pdf')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByText('bots.groupChat.errors.attachmentTooLarge')).toBeNull();
+    });
+  });
+
+  it('clears drop rejections in topic-mode BotGroupChatView after sending a new topic', async () => {
+    const topicGroup = makeGroup({
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+    });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: topicGroup });
+    mocks.sendBotGroupMessage.mockResolvedValue({ ok: true, messageId: 'topic-1' });
+
+    const { container } = render(
+      <Tooltip.Provider>
+        <ConfirmDialogProvider>
+          <FeatureSidebarSlotProvider isCollapsed={false}>
+            <BotGroupChatView />
+          </FeatureSidebarSlotProvider>
+        </ConfirmDialogProvider>
+      </Tooltip.Provider>,
+    );
+    await screen.findByTestId('bot-group-new-topic-button');
+
+    const main = container.querySelector('main')!;
+    const valid = makeDiskFile('topic-ok.pdf', 'application/pdf', 256);
+    const huge = makeDiskFile('topic-huge.pdf', 'application/pdf', BOT_GROUP_ATTACHMENT_MAX_BYTES + 1);
+    fireEvent.drop(main, { dataTransfer: makeFileTransfer([valid, huge]) });
+
+    expect(await screen.findByText('topic-ok.pdf')).toBeTruthy();
+    expect(screen.getByText('bots.groupChat.errors.attachmentTooLarge')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
+    expect(await screen.findByTestId('bot-group-new-topic-button')).toBeTruthy();
+    expect(screen.queryByText('bots.groupChat.errors.attachmentTooLarge')).toBeNull();
+  });
+
+  it('clears previous attachment rejection when a subsequent drop is rejected before addFiles', async () => {
+    const group = makeGroup();
+    const root = group.messages[0]!;
+    mocks.thread.mockResolvedValue({ ok: true, root, replies: [], hasMore: false, following: true });
+
+    const { container } = render(
+      <Tooltip.Provider>
+        <ChatThreadPanel group={group} rootId="root-1" onClose={vi.fn()} />
+      </Tooltip.Provider>,
+    );
+    await screen.findByRole('textbox');
+    const aside = container.querySelector('aside')!;
+
+    const virtualFile = new File(['hello'], 'remote.pdf', { type: 'application/pdf' });
+    fireEvent.drop(aside, { dataTransfer: makeFileTransfer([virtualFile]) });
+    expect(await screen.findByText('logic.toasts.attachmentLocalOnly')).toBeTruthy();
+
+    const huge = makeDiskFile('too-big.pdf', 'application/pdf', BOT_GROUP_ATTACHMENT_MAX_BYTES + 1);
+    fireEvent.drop(aside, { dataTransfer: makeFileTransfer([huge]) });
+
+    expect(await screen.findByText('bots.groupChat.errors.attachmentTooLarge')).toBeTruthy();
+    expect(screen.queryByText('logic.toasts.attachmentLocalOnly')).toBeNull();
   });
 });

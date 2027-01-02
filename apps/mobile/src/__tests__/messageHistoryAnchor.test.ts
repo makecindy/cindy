@@ -15,7 +15,7 @@ import {
 } from '@/session/messageHistoryAnchor';
 import {
   mobileMessageHistoryAnchorIdentity,
-  mobileMessageHistoryOnlyExpandedFirstWorkGroup,
+  mobileHistoryPageAddedRows,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
@@ -265,14 +265,15 @@ describe('messageHistoryAnchor', () => {
     const identityKey = mobileMessageHistoryAnchorIdentity(beforeGroup);
     expect(identityKey).toBeTruthy();
     expect(mobileMessageHistoryRowKeyByIdentity(after, identityKey!)).toBe(afterGroup.key);
-    expect(mobileMessageHistoryOnlyExpandedFirstWorkGroup(before, before)).toBe(false);
-    expect(mobileMessageHistoryOnlyExpandedFirstWorkGroup(before, after)).toBe(true);
-    expect(mobileMessageHistoryOnlyExpandedFirstWorkGroup(before, buildMobileMessageRenderItems([
+    expect(mobileHistoryPageAddedRows(before, before)).toBe(false);
+    expect(mobileHistoryPageAddedRows(before, after)).toBe(false);
+    expect(mobileHistoryPageAddedRows(before, [{ type: 'history_gap', key: 'gap', loading: false }, ...after])).toBe(false);
+    expect(mobileHistoryPageAddedRows(before, buildMobileMessageRenderItems([
       userMessage('earlier-user', 0),
       toolUse('tool-a', 1),
       toolUse('tool-b', 2),
       assistantMessage('answer', 3),
-    ]))).toBe(false);
+    ]))).toBe(true);
     const anchor = captureMobileHistoryAnchor({
       data: before,
       positionAtIndex: (index) => [0, 180][index],

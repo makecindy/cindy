@@ -169,12 +169,12 @@ describe('runtime writes', () => {
       workerRuntimeFeatures(remoteTarget, modern), check)).rejects.toThrow(code);
   });
 
-  it('uses the ACP provider in set-model and disables Fast when editing the existing plugin', async () => {
+  it('uses the ACP provider in set-model and keeps the chosen speed when editing the existing plugin', async () => {
     const read = baseline();
     read.effective = { ...read.effective, agentKind: 'acp', providerId: 'acp:example' };
     await expect(saveWorkerRuntime(localTarget, read, { ...read.effective, model: 'plugin-model', fastMode: true },
       workerRuntimeFeatures(localTarget, modern), check)).resolves.toMatchObject({ decision: 'effective' });
-    expect(api.local.setModel).toHaveBeenCalledWith('worker-task', 'plugin-model', 'acp:example', undefined, { effort: 'high', fastMode: false });
+    expect(api.local.setModel).toHaveBeenCalledWith('worker-task', 'plugin-model', 'acp:example', undefined, { effort: 'high', fastMode: true });
   });
 
   it('does not claim success or commit a decision when the model changes but binding fails', async () => {

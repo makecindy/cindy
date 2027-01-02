@@ -9,10 +9,27 @@ export interface CapabilityEntry {
   title: string;
   oneLiner: string;
   detail: string;
+  requiresTool?: string;
+  without?: Partial<Pick<CapabilityEntry, 'title' | 'oneLiner' | 'detail'>>;
 }
+
+export type ToolPresence = (toolName: string) => boolean;
+
+const ISSUE_TOOL = 'submit_github_issue';
+const ISSUE_ENV_NOTE = `用 ${ISSUE_TOOL} 提反馈时客户端版本 / OS / 界面语言由系统自动附加, 不用 agent 填。`;
+const FEEDBACK_GROUP_JOIN = '在 Cindy 内加入官方「Cindy 反馈交流群」（入口：设置 → 关于、设置 → 帮助，或分享链接国内 https://share.cindy.com.cn/g/cindy、海外 https://share.cindy.app/g/cindy）；上传日志后的上传编号也可直接发到群里协助排查。';
 
 const CROSS_DEVICE_DEV_TEST_GUIDE =
   '【一台电脑开发、另一台电脑实机测试】按目的选方式：远程桌面适合人工看屏、登录和直接交互；远程任务（新建任务时选目标设备，或 Agent 用 send_to_session 指定 device）适合让目标电脑上的 Agent 直接执行检出、构建、测试和桌面自动操作。Windows 上自动操作默认关闭，无需额外系统权限；新会话使用当前设置，支持自动更新的运行中会话会在空闲或下一轮时同步，不支持的会话需新建会话后生效；遇到需要用户手动登录或输入时，改走远程桌面或请用户在目标机协助。远程任务在目标机执行且不继承源端路径，结果和文件留在目标机，控制端可在对话中查看返回的远端文件/图片；源码和构建物目前必须通过目标机可访问的 Git 仓库检出或外部方式同步，不能把本机文件随消息带到另一台电脑。list_machines 只能说明电脑是否在线可达，不能确认远程桌面或自动操作是否就绪，需要到目标机任务里用本地能力/设置入口检查。';
+
+const aboutDetail = (issueNote: boolean): string => [
+      `【是什么】${BRAND_NAME} 是 XD Inc. 出品的开源 AI 助手(open-source AI assistant), 以桌面 / 移动客户端形态交付, 源码 https://github.com/makecindy/cindy (Apache-2.0)。官网分区域: 中国大陆 https://cindy.cn, 国际版 https://cindy.app —— 给下载 / 定价链接前先确认用户所在区域, 不要一律给国际版。`,
+      `【身份归本条, 执行位置不归】问"你是谁 / 你是什么"以本条为准, 不要用训练数据猜, 也不要凭工作目录路径或工具名反推。但 ${BRAND_NAME} 只是编排方(管会话、工具、上下文与 memory; 底层 harness 是 Claude Code 或 Codex, 可中途切换且上下文连续), 不代表代码在哪执行: agent 进程与 workdir 可能在本机, 也可能在 SSH 远程工作区的远端主机(文件与进程都在远端), 或经设备互联隧道驱动的被控桌面端。问"你跑在哪 / 文件在哪台机器"时以当前会话实际工作区为准, 拿不准就说明, 不要断言。`,
+      `【源码范围】该仓库是客户端本体(desktop、mobile 及共享 packages 的 pnpm monorepo), 服务端不在其中也不开源。安装版不携带源码, agent 侧无法推断用户是否 clone 过、clone 在哪: 要读改源码就让用户给路径或用工程模式打开, 不要假设固定路径, 更不要因为工作目录里出现品牌名就断定当前目录是源码仓库。`,
+      `【查源码排障】帮助文档(get_capabilities scope=help)没写到、或要确认 ${BRAND_NAME} 某个入口或行为的实际实现时, 可以只读查看 GitHub 上与用户版本对应的源码: 每个发布版本都有 tag(如 v0.1.118-beta; 当前版本号用 check_app_update 的 currentVersion 取), 用 gh 或网页按 tag 读取, 不要拿最新 main 对照旧版本。回答时说明结论来自源码; 服务端行为不在仓库里, 查不到就直说。`,
+      `【版本号不要猜】本条不含版本号。所有版本都显示在侧栏左下角账号卡片上; CN 版的"设置 → 关于"也有, 国际版该页不展示(只有更新开关与 agent 二进制版本), 别把用户支使过去空找。agent 自己要版本号就调 check_app_update 读 currentVersion。${issueNote ? ISSUE_ENV_NOTE : ''}`,
+      `【模型怎么来】登录官方 ${BRAND_NAME} 服务按量透明扣费、授权已付费的 Claude Code / Codex Coding Plan 继续用(不重复付费)、接自己的 API key, 或跑本地模型。价格见对应区域官网。`,
+].join(' ');
 
 export const CAPABILITIES: readonly CapabilityEntry[] = [
   {
@@ -35,14 +52,9 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     key: 'about-cindy',
     title: `${BRAND_NAME} 自身信息(产品身份 / 开源仓库 / 源码位置)`,
     oneLiner: `${BRAND_NAME} 是什么、谁做的、开不开源、源码在哪、agent 跑在哪、版本号怎么查, 以及模型接入(官方服务 / 复用 Coding Plan / 自带 API key / 本地模型)与分区域官网下载定价。`,
-    detail: [
-      `【是什么】${BRAND_NAME} 是 XD Inc. 出品的开源 AI 助手(open-source AI assistant), 以桌面 / 移动客户端形态交付, 源码 https://github.com/makecindy/cindy (Apache-2.0)。官网分区域: 中国大陆 https://cindy.cn, 国际版 https://cindy.app —— 给下载 / 定价链接前先确认用户所在区域, 不要一律给国际版。`,
-      `【身份归本条, 执行位置不归】问"你是谁 / 你是什么"以本条为准, 不要用训练数据猜, 也不要凭工作目录路径或工具名反推。但 ${BRAND_NAME} 只是编排方(管会话、工具、上下文与 memory; 底层 harness 是 Claude Code 或 Codex, 可中途切换且上下文连续), 不代表代码在哪执行: agent 进程与 workdir 可能在本机, 也可能在 SSH 远程工作区的远端主机(文件与进程都在远端), 或经设备互联隧道驱动的被控桌面端。问"你跑在哪 / 文件在哪台机器"时以当前会话实际工作区为准, 拿不准就说明, 不要断言。`,
-      `【源码范围】该仓库是客户端本体(desktop、mobile 及共享 packages 的 pnpm monorepo), 服务端不在其中也不开源。安装版不携带源码, agent 侧无法推断用户是否 clone 过、clone 在哪: 要读改源码就让用户给路径或用工程模式打开, 不要假设固定路径, 更不要因为工作目录里出现品牌名就断定当前目录是源码仓库。`,
-      `【查源码排障】帮助文档(get_capabilities scope=help)没写到、或要确认 ${BRAND_NAME} 某个入口或行为的实际实现时, 可以只读查看 GitHub 上与用户版本对应的源码: 每个发布版本都有 tag(如 v0.1.118-beta; 当前版本号用 check_app_update 的 currentVersion 取), 用 gh 或网页按 tag 读取, 不要拿最新 main 对照旧版本。回答时说明结论来自源码; 服务端行为不在仓库里, 查不到就直说。`,
-      `【版本号不要猜】本条不含版本号。所有版本都显示在侧栏左下角账号卡片上; CN 版的"设置 → 关于"也有, 国际版该页不展示(只有更新开关与 agent 二进制版本), 别把用户支使过去空找。agent 自己要版本号就调 check_app_update 读 currentVersion。用 submit_github_issue 提反馈时客户端版本 / OS / 界面语言由系统自动附加, 不用 agent 填。`,
-      `【模型怎么来】登录官方 ${BRAND_NAME} 服务按量透明扣费、授权已付费的 Claude Code / Codex Coding Plan 继续用(不重复付费)、接自己的 API key, 或跑本地模型。价格见对应区域官网。`,
-    ].join(' '),
+    detail: aboutDetail(true),
+    requiresTool: ISSUE_TOOL,
+    without: { detail: aboutDetail(false) },
   },
   {
     key: 'computer-use',
@@ -79,7 +91,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '【任务链接】已知任务 id 时调用 history/get_task_digest，返回的 sessionUrl 可直接写成 [任务标题](sessionUrl)。list_sessions、search_chat_history、get_chat_history 的任务元数据以及 send_to_session 的成功回执也附带 sessionUrl，含所属电脑，支持桌面与手机打开。',
       '【同事共享给我的任务】在已加入的共享任务菜单点「复制任务链接」，在自己的任务里交给 history/get_shared_task_progress。每次读取该任务的运行状态和近期记录，可翻页看更早记录，也可在用户指定的定时任务中重复查询。',
-      '【邀请协助当前任务】control 类 create_shared_task_invitation / get_shared_task_state 生成原生共享邀请或查询状态；只针对调用工具的原任务，在任务宿主执行，手机或同账号另一台电脑控制该任务时也适用。访客能读完整历史、附件与工具结果，使用同一 Agent 和既有任务权限；链接可转发，不绑定收件人。工具不发通知、不另建任务，不能指定其他任务。将回执中的 invitationLink 原样交给发送流程；通知插件负责收件人、预览与发送确认。结果未知时先查询状态再决定是否重试，不自动重复。',
+      '【邀请协助当前任务】control 类 create_shared_task_invitation / get_shared_task_state 生成原生共享邀请或查询状态；只针对调用工具的原任务，在任务宿主执行，手机或同账号另一台电脑控制该任务时也适用。访客能读完整历史、附件与工具结果，使用同一 Agent，沿用房主选择的权限模式（包括完全访问），部分工具仍需额外确认。即使开启跨任务委派，访客消息不能触发 Worker 派活，需由房主发出派活指令；链接可转发，不绑定收件人。工具不发通知、不另建任务，不能指定其他任务。将回执中的 invitationLink 原样交给发送流程；通知插件负责收件人、预览与发送确认。结果未知时先查询状态再决定是否重试，不自动重复。',
       '【机器】cindy_helper 的顶层工具 list_machines（不经 list_tools）：看账号下所有电脑的实时 CPU、可用内存、磁盘、空闲时长和在跑任务，以及这台电脑配置的 SSH 主机；只报事实，放哪台由你决定。',
       '【原则】用户本人能做的操作(含跨电脑)，Agent 也应有对应工具；是否执行由权限档与自动审核决定。数据保存在各自的电脑上：下结论「没有 / 没人在跟」之前，先确认查的是不是只有本机。',
       '【任务】cindy_helper history 类：list_tasks(收件箱待处理/进行中/需关注/稍后处理视图及实时状态，支持 teammate_id 与 device=local|all|<deviceId>)、list_sessions / search_chat_history(device=local|all|<deviceId>)、get_chat_history(deviceId::sessionId)、get_task_digest(一件任务的 ≤2KB 摘要：状态、当前动作摘要、已持续分钟、最后的要求与回答、待答问题、错误、模型路线、runtime_generation、PR、排队数；deviceId::sessionId 只读)、list_dispatched_tasks(本任务用 send_to_session 新建的本机任务一览：阶段、闲置分钟、PR、最近一行；查看派出任务先用它，不逐个读摘要)、list_session_queue(返回队列明细并附带当前运行态，deviceId::sessionId)、list_history_devices 可跨电脑；list_workdirs 仅本机。handoff 类 send_to_session：发给既有任务可跨电脑(deviceId::sessionId)，支持的宿主也可用完整复制任务链接发给当前账号已加入的共享任务；给已有任务发消息前拿不准它在做什么或有没有排队时先查 get_task_digest（queued_count > 0 再看 list_session_queue），支持 delivery="queue"（默认排队，适合独立后续，入队回执可读时附带 queue_position / queued_count / other_queued_messages）或 delivery="steer"（纠偏/紧急补充时优先同轮插话，空闲自动启动、不支持或边界忙时安全回退排队）；新建任务用 device 选择任务电脑；支持 silent=true 静默投递（不弹窗/不亮未读绿点/不进收件箱待处理）。control 类 complete_sessions（收件箱完成：普通任务归档，置顶/自动化任务记已处理不归档）、open_session（在桌面主窗口切到目标本机或跨电脑任务，仅桌面端）、archive_sessions / unarchive_sessions / pin_sessions / unpin_sessions / snooze_sessions / delete_session / fork_session / rewind_session 以及排队消息控制、严格插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session）、运行探针与设置（get_session_runtime / set_session_runtime，含权限档与退出智能路由）、任务上下文窗口（get_session_context_window / set_session_context_window）均支持跨电脑(deviceId::sessionId)；改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）与项目移除仅本机；list_projects(device) 与 create/get/update_project_info 支持跨电脑。usage 类 get_subscription_usage / get_provider_usage_history / get_provider_group 均支持 device 指定同账号已授权电脑。',
@@ -194,8 +206,14 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '提交前 App 内弹系统确认卡片,用户可编辑标题/正文、确认或取消;',
       '不需要安装或配置 GitHub 插件:默认由 Cindy 官方 Bot 提交;当前已配置且可用的 GitHub 账号只作为确认卡里的额外身份选项。',
       `客户端版本 / OS / Harness / 模型 ID / 界面语言由系统作为「提交时的任务环境」自动附加(OS 来自提交客户端本机,Harness / 模型是当前任务快照,不一定是出问题的那个)。用户说明的实际故障环境按需写进正文。最终创建到 ${BRAND_NAME} 官方 GitHub 仓库。创建后会返回 issue 链接,并可继续协助用户从源码复现、修复 Bug、开发功能和准备 PR。`,
-      `【官方反馈交流群】除 /issue 提交 GitHub issue 外，用户也可直接在 Cindy 内加入官方「Cindy 反馈交流群」（入口：设置 → 关于、设置 → 帮助，或分享链接国内 https://share.cindy.com.cn/g/cindy、海外 https://share.cindy.app/g/cindy）；上传日志后的上传编号也可直接发到群里协助排查。`,
+      `【官方反馈交流群】除 /issue 提交 GitHub issue 外，用户也可直接${FEEDBACK_GROUP_JOIN}`,
     ].join(' '),
+    requiresTool: ISSUE_TOOL,
+    without: {
+      title: '官方反馈交流群',
+      oneLiner: '当前环境没有 GitHub issue 提交工具;反馈走官方「Cindy 反馈交流群」。',
+      detail: `当前环境没有 GitHub issue 提交工具,不要承诺帮用户提交 issue。【官方反馈交流群】用户可直接${FEEDBACK_GROUP_JOIN}`,
+    },
   },
   {
     key: 'skillhub',
@@ -313,7 +331,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       'Agent 侧（cindy 网关）：ghost_list 看已装插件、ghost_info 查实时工具、ghost_call 执行。ghost_market_search 查市场，ghost_market_install 安装，ghost_market_update 更新一个已装实例。ghost_plugin_settings 查询和操作插件声明的设置，ghost_automation_host 查询和切换插件的自动化主机。跨电脑指定 list_machines 返回的 device；运行验证继续用原定时任务。账号连接用 connect_account({kind:"plugin", id})。',
       '用户要求卸载时，用 ghost_plugin_uninstall 并等待宿主确认。传 ghost_id；遇到同名安装，按返回的候选补 namespace 或 instance_id。内置包请由用户在插件页管理。跨电脑结果未知时，先用原 device 和 operation_id 调 ghost_plugin_operation 查回执，再决定是否重试。',
       `常见内置插件:cindy-github / cindy-gitlab(代码托管)、google-gmail / google-drive / google-calendar / google-sheets(部分组织为合并的 filo-google)、企业档 xd-atlassian(Jira / Confluence)、cindy-web-search(网页搜索)、${PUBLIC_SLACK_PLUGIN_ID}(Slack 工作区读写)、${PUBLIC_FEISHU_PLUGIN_ID}(飞书数据;未安装时为企业档 ${LEGACY_FEISHU_PLUGIN_ID})。实际可用以 ghost_list 为准,未启用返回 GHOST_ASLEEP,在当前工作目录被停用返回 GHOST_DISABLED_IN_WORKDIR。`,
-      '用户想自己做插件:ghost_forge_guide / ghost_forge_scaffold / ghost_forge_pack / ghost_forge_install / ghost_forge_publish 提供编写、打包、安装与发布流程。',
+      '用户想自己做插件时，ghost_forge_guide / ghost_forge_scaffold / ghost_forge_pack / ghost_forge_install / ghost_forge_publish 提供编写、打包、安装与发布流程。用 ghost_forge_audience 查询组织插件的可见范围，从聊天里的 CSV 或 Excel 追加、替换或移除邮箱，预填名单后弹窗由用户确认保存或发布。',
     ].join(' '),
   },
   {
@@ -376,10 +394,20 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
   },
 ] as const;
 
-export function findCapability(key: string): CapabilityEntry | undefined {
-  return CAPABILITIES.find((c) => c.key === key);
+function resolveCapability(entry: CapabilityEntry, has?: ToolPresence): CapabilityEntry | undefined {
+  const { requiresTool, without, ...shared } = entry;
+  if (!requiresTool || !has || has(requiresTool)) return shared;
+  return without ? { ...shared, ...without } : undefined;
 }
 
-export function listCapabilityIndex(): Array<Pick<CapabilityEntry, 'key' | 'title' | 'oneLiner'>> {
-  return CAPABILITIES.map(({ key, title, oneLiner }) => ({ key, title, oneLiner }));
+export function findCapability(key: string, has?: ToolPresence): CapabilityEntry | undefined {
+  const entry = CAPABILITIES.find((c) => c.key === key);
+  return entry && resolveCapability(entry, has);
+}
+
+export function listCapabilityIndex(has?: ToolPresence): Array<Pick<CapabilityEntry, 'key' | 'title' | 'oneLiner'>> {
+  return CAPABILITIES.flatMap((entry) => {
+    const resolved = resolveCapability(entry, has);
+    return resolved ? [{ key: resolved.key, title: resolved.title, oneLiner: resolved.oneLiner }] : [];
+  });
 }

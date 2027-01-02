@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
-import { __testing, loadDocSnippet, storeCachedListing } from "@/session/fileBrowserCache";
+import { __testing, getCachedListingSync, loadDocSnippet, readCachedListing, storeCachedListing } from "@/session/fileBrowserCache";
 
 const storage = vi.hoisted(() => {
   const data = new Map<string, string>();
@@ -53,6 +53,18 @@ beforeEach(() => {
   storage.data.clear();
   __testing.listingMemory.clear();
   __testing.snippetMemory.clear();
+});
+
+it.each([true, false])("keeps the refreshed listing when a stale disk read finishes last (empty: %s)", async empty => {
+  const disk = Promise.withResolvers<string>();
+  storage.getItem.mockReturnValueOnce(disk.promise);
+  const pending = readCachedListing("scope", "/repo", "docs");
+  const current = empty ? [] : [{ name: "today.txt", relPath: "docs/today.txt", type: "file" as const, size: 5, mtimeMs: 2 }];
+  storeCachedListing("scope", "/repo", "docs", current);
+  disk.resolve(JSON.stringify({ entries: [{ name: "yesterday.txt", relPath: "docs/yesterday.txt", type: "file", size: 2, mtimeMs: 1 }] }));
+  expect(await pending).toEqual(current);
+  expect(getCachedListingSync("scope", "/repo", "docs")).toEqual(current);
+  await setImmediate();
 });
 
 it.each(["BINARY_FILE", "OVERSIZE"])("remembers %s only for the current snippet version", async code => {

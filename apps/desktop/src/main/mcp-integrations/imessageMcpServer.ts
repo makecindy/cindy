@@ -30,7 +30,7 @@ export function createIMessageMcpServer(deps: { getSessionContext(): LiziMcpSess
   server.tool('send_text', 'Send an immediate iMessage through the active local BlueBubbles connection. Normal final answers are sent automatically.',
     { text: z.string().min(1).max(20000), chat_id: chat },
     ({ text, chat_id }) => scoped(chat_id, (scope, target) => scope.im.sendText(target, text)));
-  server.tool('send_to_private_chat', 'Send the exact document from the companion main chat to the iMessage private chat explicitly selected by the owner. Use its existing task ID (list_sessions). A messageId confirms bridge acceptance. On an uncertain result the recipient can request the same document in that chat.',
+  server.tool('send_to_private_chat', 'Send the exact document from the companion main chat to the iMessage private chat explicitly selected by the user. Use its existing task ID (list_sessions). A messageId confirms bridge acceptance. On an uncertain result the recipient can request the same document in that chat.',
     { target_session_id: z.string().min(1).max(256), text: z.string().min(1).max(20000) },
     async ({ target_session_id, text }) => {
       const context = deps.getSessionContext();

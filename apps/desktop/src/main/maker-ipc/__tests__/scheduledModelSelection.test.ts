@@ -1,3 +1,4 @@
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { describe, expect, it, vi } from 'vitest';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -831,8 +832,9 @@ function remoteCatalog(id: string): ProviderView[] {
     id: 'test-model', efforts: ['low', 'high'], defaultEffort: 'low', supportsFastMode: false,
   }] } }] as ProviderView[];
 }
-function remoteFixture(device: string | null = 'share:test', status = 'active') {
-  let current = { ...remoteChoice, agentDeviceId: device };
+function remoteFixture(device: string | null = 'share:test', status = 'active',
+  taskAgentKind: ScheduledModelSelection['agentKind'] = remoteChoice.agentKind) {
+  let current: ScheduledModelSelection = { ...remoteChoice, agentKind: taskAgentKind, agentDeviceId: device };
   let baseline: string | null = JSON.stringify({ ...remoteChoice, scopeId: 'old-run' });
   const local = remoteCatalog('openai');
   const remote = vi.fn(async () => remoteCatalog('openai-shared'));
@@ -847,7 +849,8 @@ function remoteFixture(device: string | null = 'share:test', status = 'active') 
   const applyModel = vi.fn(async (route: ScheduledModelSelection) => {
     current = { ...current, ...route };
   });
-  const apply = async (_id: string, selection: ScheduledModelSelection) => applyScheduledModelSelection(selection, {
+  const apply = async (_id: string, selection: ScheduledModelSelection, restoring = false) => applyScheduledModelSelection(selection, {
+    restoring,
     getTarget: async () => status === 'missing' ? null : ({ ...current, status }),
     isBusy: () => false,
     resolveSelection: createScheduledModelSelectionResolver({
@@ -864,7 +867,7 @@ function remoteFixture(device: string | null = 'share:test', status = 'active') 
     read: async () => ({ profile: current, baseline }),
     write: async (_id: string, value: unknown) => { baseline = value ? JSON.stringify(value) : null; },
     isBusy: () => false, createId: () => 'new-run',
-    apply: async (id: string, profile: ScheduledModelSelection) => { await apply(id, profile); },
+    apply: async (id: string, profile: ScheduledModelSelection) => { await apply(id, profile, true); },
   };
   return { deps, apply, remote, guard, switchHarness, applyModel, scope: createScheduledModelScope(deps),
     state: () => ({ current, baseline }), save: (value: unknown) => { baseline = JSON.stringify(value); } };
@@ -1012,6 +1015,43 @@ describe('automation restore uses the execution computer', () => {
   });
 });
 
+describe('a saved choice without a location on a task that moved to another engine', () => {
+  const choice: ScheduledModelSelection = { ...remoteChoice, providerId: 'openai' };
+
+  it('runs on the automation computer when the current source does not carry the saved model', async () => {
+    const h = remoteFixture('share:test', 'active', 'claude-code');
+    h.remote.mockResolvedValueOnce([]);
+    await expect(h.apply('task', choice)).resolves.toMatchObject({ ...choice, agentDeviceId: null });
+    expect(h.remote).toHaveBeenCalledWith('share:test', 'codex', 'test-model', 'openai');
+    expect(h.switchHarness).toHaveBeenCalledWith(expect.objectContaining({ ...choice, agentDeviceId: null }));
+  });
+
+  it('stays on the current source when it carries the saved model', async () => {
+    const h = remoteFixture('other-device', 'active', 'claude-code');
+    h.remote.mockResolvedValueOnce(remoteCatalog('openai'));
+    await h.apply('task', choice);
+    expect(h.guard).not.toHaveBeenCalled();
+    expect(h.state().current).toMatchObject({ ...choice, agentDeviceId: 'other-device' });
+  });
+
+  it.each([
+    { reason: 'the task still runs the saved engine', taskAgentKind: 'codex' as const },
+    { reason: 'the location was chosen explicitly', override: { agentDeviceId: 'share:test' } },
+    { reason: 'no source was saved', override: { providerId: null } },
+    { reason: 'the owner selection is being restored', restoring: true },
+    { reason: 'the source is only paused', failure: 'REMOTE_AGENT_SHARE_PAUSED' },
+    { reason: 'this computer lacks the source too', override: { providerId: 'openai-shared' }, local: true },
+  ])('keeps the original refusal when $reason', async ({ taskAgentKind = 'claude-code' as const, override, restoring, failure, local }) => {
+    const h = remoteFixture('share:test', 'active', taskAgentKind);
+    if (failure) h.remote.mockRejectedValueOnce(new Error(failure));
+    else h.remote.mockResolvedValueOnce([]);
+    await expect(h.apply('task', { ...choice, ...override }, restoring)).rejects.toThrow(failure ?? 'MODEL_SELECTION_UNAVAILABLE');
+    expect(h.guard).toHaveBeenCalledTimes(local ? 1 : 0);
+    expect(h.switchHarness).not.toHaveBeenCalled();
+    expect(h.applyModel).not.toHaveBeenCalled();
+  });
+});
+
 describe('scheduled model discovery recovery', () => {
   const missing = (): ProviderView => ({ ...provider('custom'), subscriptionAccountPool: 'openai',
     subscriptionReadUnavailable: true, models: { pi: [] } });
@@ -1123,6 +1163,30 @@ describe('scheduled baseline permissionMode preservation', () => {
       permissionMode: 'acceptEdits',
     }));
     expect(profile.permissionMode).toBe('acceptEdits');
+  });
+
+  it.each([
+    ['studio', 'studio', 'studio'],
+    ['studio', undefined, 'studio'],
+    [null, 'studio', 'studio'],
+    ['studio', 'mini', 'mini'],
+    ['studio', null, null],
+  ] as const)('routes scheduled ACP from %s with device %s to %s', async (current, requested, expected) => {
+    const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:fixture:engine', model: 'test' };
+    const switchHarness = vi.fn(async (_route: ScheduledModelSelection) => ({ engineReady: true }));
+    await applyScheduledModelSelection({ ...route, agentDeviceId: requested, fastMode: false, effort: null }, {
+      getTarget: async () => ({ agentKind: 'codex', status: 'active', agentDeviceId: current }),
+      isBusy: () => false,
+      resolveSelection: createScheduledModelSelectionResolver({
+        readRemoteProviders: async () => [],
+        readSshCodexProviders: async () => [],
+        resolveLocalSelection: async value => value,
+        resolvePluginEngineSelection: async value => value,
+      }),
+      switchHarness,
+      applyModel: vi.fn(),
+    });
+    expect(switchHarness).toHaveBeenCalledWith(expect.objectContaining({ ...route, agentDeviceId: expected }));
   });
 
   it('switches a remote plugin-engine task to local built-in and restores remote ACP with device and permissionMode', async () => {
@@ -1316,20 +1380,23 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       }
       return undefined;
     });
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       engineName: 'Antigravity',
     }));
-    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       engineName: 'Remote Antigravity',
     }));
     const updateScheduledPreference = vi.fn(async (
       _sessionId: string,
       patch: Record<string, unknown> | null,
       expectedBaseline?: string | null,
+      _repicked?: boolean,
     ) => {
       if (expectedBaseline !== undefined && row.scheduledModelBaseline !== expectedBaseline) return false;
       if (patch === null) {
@@ -1630,6 +1697,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         effectiveModelId: 'gemini-4-neon',
         effectiveProviderId: AGY,
       });
+      expect(h.updateScheduledPreference.mock.lastCall?.[3]).toBe(false);
       expect(h.assertModelRouteUsable).not.toHaveBeenCalled();
       expect(h.persistSessionFields).not.toHaveBeenCalled();
       expect(h.runtimeSetModel).not.toHaveBeenCalled();
@@ -1655,6 +1723,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         effectiveModelId: 'gemini-4-pro',
         effectiveProviderId: AGY,
       });
+      expect(h.updateScheduledPreference.mock.lastCall?.[3]).toBe(true);
       expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
         model: 'gemini-4-pro',
         effort: 'medium',
@@ -1666,7 +1735,14 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       ).rejects.toThrow('cannot switch to another engine or model source');
       await expect(
         h.handleSetModel(h.id, 'gemini-4-pro', AGY, undefined, { effort: 'medium', fastMode: true }, { source: 'user' }),
-      ).rejects.toThrow('Fast is unavailable for plugin engines');
+      ).resolves.toMatchObject({ persistedRoute: true });
+      expect(h.admitPluginEngineTarget).toHaveBeenLastCalledWith(expect.objectContaining({ fastMode: true }));
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({ model: 'gemini-4-pro', fastMode: true });
+      h.admitPluginEngineTarget.mockImplementationOnce(() => { throw new Error('speed not offered'); });
+      await expect(
+        h.handleSetModel(h.id, 'gemini-4-pro', AGY, undefined, { effort: 'medium', fastMode: 'ultrafast' }, { source: 'user' }),
+      ).rejects.toThrow('speed not offered');
+      expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({ fastMode: true });
 
       h.updateScheduledPreference.mockResolvedValueOnce(false);
       await expect(
@@ -1704,6 +1780,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         providerId: AGY,
         model: 'gemini-4-pro',
         effort: 'high',
+        carriedFastMode: false,
       });
       expect(h.admitPluginEngineTarget).not.toHaveBeenCalled();
       expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({

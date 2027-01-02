@@ -1,5 +1,5 @@
 export class ChatOfflineError extends Error {
-  constructor() { super('CHAT_UNAVAILABLE'); }
+  constructor(options?: ErrorOptions) { super('CHAT_UNAVAILABLE', options); }
 }
 
 const TRANSIENT_RESET_CODES = new Set([
@@ -45,4 +45,13 @@ export function isRetryableProbeTransportError(error: unknown): boolean {
   if (!(error instanceof Error) || 'status' in error) return false;
   const code = 'code' in error ? error.code : error.message;
   return typeof code === 'string' && PROBE_NETWORK_CODES.has(code);
+}
+
+const UNREACHABLE_NETWORK_CODES = new Set([
+  'ERR_ADDRESS_UNREACHABLE', 'ERR_CONNECTION_FAILED', 'ERR_CONNECTION_ABORTED', 'ERR_NETWORK_IO_SUSPENDED',
+]);
+
+export function isUnreachableTransportError(error: unknown): boolean {
+  if (isRetryableProbeTransportError(error)) return true;
+  return error instanceof Error && 'code' in error && typeof error.code === 'string' && UNREACHABLE_NETWORK_CODES.has(error.code);
 }

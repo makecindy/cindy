@@ -64,7 +64,7 @@ export function useTaskAutoArchive({
   const lastFocusedTask = useRef<string | null>(null);
   if (focused) lastFocusedTask.current = sessionId;
   else if (movedToOtherTask) lastFocusedTask.current = null;
-  const canAutoArchive = lastFocusedTask.current === sessionId && enabled && !!deviceId && session?.status === 'active';
+  const canAutoArchive = lastFocusedTask.current === sessionId && enabled && !!deviceId && session?.status === 'active' && session?.pinnedAt == null;
   useEffect(() => {
     if (!sessionId || !canAutoArchive) return;
     const owner = getMobileAuthOwner();
@@ -177,13 +177,17 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   const current = () => remoteSessionStore.getSessions().find((s) => s.id === sessionId
     && (s.deviceLinkDeviceId === deviceId || (s.source !== 'plugin-page' && s.canonicalDeviceId === deviceId)));
   const stillAway = () => visitCurrent() && isMobileAuthOwnerCurrent(owner);
-  const mayContinue = () => stillAway() && (current()?.status ?? 'active') === 'active';
+  const isPinned = () => {
+    const live = current();
+    return live ? live.pinnedAt != null : session.pinnedAt != null;
+  };
+  const mayContinue = () => stillAway() && (current()?.status ?? 'active') === 'active' && !isPinned();
   const ok = () => mayContinue() && !remoteSessionStore.isSessionRunning(sessionId);
   const activeTarget = async (): Promise<RemoteSession | undefined> => {
     const cached = current();
-    if (cached) return cached.status === 'active' ? cached : undefined;
+    if (cached) return cached.status === 'active' && cached.pinnedAt == null ? cached : undefined;
     const row = await invoke<RemoteSession | null>(deviceId, 'local-db:sessions:get', [sessionId]);
-    if (row?.id !== sessionId || row.status !== 'active') return undefined;
+    if (row?.id !== sessionId || row.status !== 'active' || row.pinnedAt != null) return undefined;
     return { ...session, ...row, deviceLinkDeviceId: deviceId };
   };
   const waitIfActive = async () => (await activeTarget()) && mayContinue() ? 'waiting' as const : undefined;
@@ -224,6 +228,9 @@ async function autoArchiveLeftTask({ session, deviceId, invoke, patchSession, t,
   if (current()?.status === 'active' || !isMobileAuthOwnerCurrent(owner)) return;
   const title = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')).trim() || t('devices.list.untitled');
   showTaskArchiveUndo(title, () => {
-    if (isMobileAuthOwnerCurrent(owner)) void patchSession({ ...target, status: 'archived' }, { status: 'active' }).catch(() => {});
+    if (!isMobileAuthOwnerCurrent(owner)) return;
+    void patchSession({ ...target, status: 'archived' }, { status: 'active' }).then(() => {
+      if (isMobileAuthOwnerCurrent(owner)) taskAutoArchive.resetAfterRestore(sessionId);
+    }).catch(() => {});
   });
 }

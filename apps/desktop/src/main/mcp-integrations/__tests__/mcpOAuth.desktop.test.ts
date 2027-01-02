@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   owner: {} as object | null,
   secrets: new Map<string, string>(),
   token: null as string | null,
+  failRead: false,
   failWrite: false,
   log: { warn: vi.fn(), info: vi.fn() },
 }));
@@ -29,7 +30,10 @@ vi.mock('../../plugin-oauth/identityStore.js', () => ({
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: () => state.token,
   customMcpOAuthStorage: (digest: string) => ({
-    read: () => state.secrets.get(digest) ?? '',
+    read: () => {
+      if (state.failRead) throw new Error('safeStorage decryption failed');
+      return state.secrets.get(digest) ?? '';
+    },
     write: (value: string) => {
       if (state.failWrite) throw new Error('MCP_OAUTH_STORAGE_FAILED');
       if (value) state.secrets.set(digest, value);
@@ -42,13 +46,37 @@ vi.mock('../../logger.js', () => ({
 }));
 
 import { AppConnection } from '../../mcp-apps/connection.js';
-import { desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcpOAuth.desktop.js';
+import { getCustomMcpServer } from '../../maker-host/custom-mcp-store.desktop.js';
+import { McpToolSchemaError } from '../../../shared/customMcp.js';
+import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcpOAuth.desktop.js';
 
 afterEach(() => {
   setMcpOAuthReloginListener(undefined);
   state.owner = {};
   state.secrets.clear();
+  state.failRead = false;
   state.failWrite = false;
+  state.log.warn.mockClear();
+  vi.restoreAllMocks();
+});
+
+it('keeps discovery schema failures distinct from authorization failures', async () => {
+  const config = { id: 'tools', name: 'Tools', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };
+  vi.mocked(getCustomMcpServer).mockResolvedValue(config);
+  desktopMcpOAuth(config)!.write('fixture grant');
+  const authorize = vi.spyOn(AppConnection.prototype, 'authorize').mockResolvedValue(undefined);
+  const schemaError = new McpToolSchemaError();
+  const tools = vi.spyOn(AppConnection.prototype, 'tools').mockRejectedValue(schemaError);
+
+  await expect(authorizeMcp(config)).rejects.toBe(schemaError);
+  expect(desktopMcpOAuth(config)?.state()).toBe('connected');
+  expect(tools).toHaveBeenCalledOnce();
+  expect(state.log.warn.mock.calls).toEqual([['tools/list MCP_TOOL_SCHEMA_INVALID']]);
+
+  authorize.mockRejectedValueOnce(new Error('authorization challenge failed'));
+  await expect(authorizeMcp(config)).rejects.toThrow('MCP_OAUTH_FAILED');
+  expect(tools).toHaveBeenCalledOnce();
+  expect(state.log.warn).toHaveBeenLastCalledWith('MCP_OAUTH_FAILED');
 });
 
 function grant(origin: string, tokens: { access_token?: string; refresh_token?: string } = {}) {
@@ -212,4 +240,33 @@ it('preserves grants across ordinary header edits and respects static authorizat
   expect(desktopMcpOAuth(tenant)?.state()).toBe('connected');
   expect(desktopMcpOAuth({ ...config, headers: { AuThOrIzAtIoN: 'custom' } })).toBeUndefined();
   forgetMcpOAuth(config.id);
+});
+
+it('tolerates unreadable stored OAuth grants during rename and header repair edits while keeping explicit disconnect errors', () => {
+  const config = { id: 'repair_me', name: 'Repair Me', transport: 'http' as const, url: 'https://example.test/mcp', headers: {} };
+  const initial = desktopMcpOAuth(config)!;
+  initial.write(JSON.stringify(grant('https://example.test')));
+  const storedCountBefore = state.secrets.size;
+  state.owner = {};
+  state.failRead = true;
+
+  expect(() => forgetMcpOAuth(config.id, { ...config, name: 'Renamed', headersUnreadable: true })).not.toThrow();
+  expect(state.secrets.size).toBe(storedCountBefore);
+
+  expect(() =>
+    forgetMcpOAuth(config.id, { ...config, headers: { Authorization: 'Bearer invalid-repaired-token' } }),
+  ).not.toThrow();
+  expect(desktopMcpOAuth({ ...config, headers: { Authorization: 'Bearer invalid-repaired-token' } })).toBeUndefined();
+
+  const repairedNonAuth = { ...config, headers: { 'X-Tenant': 'repaired' } };
+  expect(() => forgetMcpOAuth(config.id, repairedNonAuth)).not.toThrow();
+  const repairedOAuth = desktopMcpOAuth(repairedNonAuth)!;
+  expect(repairedOAuth.state()).toBe('needs_relogin');
+  expect(repairedOAuth.read()).toBe('');
+
+  state.failWrite = true;
+  expect(() => forgetMcpOAuth(config.id)).toThrow('MCP_OAUTH_STORAGE_FAILED');
+  state.failWrite = false;
+  expect(() => forgetMcpOAuth(config.id)).not.toThrow();
+  expect(state.secrets.size).toBe(0);
 });

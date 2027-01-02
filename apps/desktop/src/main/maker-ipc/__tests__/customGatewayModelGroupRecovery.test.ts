@@ -3,7 +3,17 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../botDelegationHistory.js', () => ({
   hasExplicitSessionTaskModel: vi.fn(async () => false),
 }));
+vi.mock('../../maker-host/active-catalog.js', () => ({
+  getActiveCatalog: () => ({ providers: [{ id: 'gateway-a', auth: { method: 'apiKey' } }] }),
+}));
+vi.mock('../../usageBroadcaster.js', () => ({}));
+vi.mock('../../usage/subscriptionAccountUsage.js', () => ({}));
 
+import { classifyCodexError } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
+import { subscriptionFamilyOf } from '../../usage/accountUsageLimit.js';
+import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { resolveSessionUsageReset } from '../sessionUsageReset.js';
+import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../usageLimitAutoResume.js';
 import {
   modelGroupCandidateKey,
   type ModelGroupCandidate,
@@ -75,7 +85,8 @@ function makeChildInput(route: Pick<ModelGroupCandidate, 'providerId' | 'model'>
   };
 }
 
-function createModelGroupRecoveryHarness(candidates: ModelGroupCandidate[], current: ModelGroupCandidate) {
+function createModelGroupRecoveryHarness(candidates: ModelGroupCandidate[], current: ModelGroupCandidate,
+  strategy: ModelGroupRoute['strategy'] = 'expiring') {
   const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
   const currentRoute = { ...current, effort: 'high', fastMode: false as const };
   let running = false;
@@ -112,7 +123,7 @@ function createModelGroupRecoveryHarness(candidates: ModelGroupCandidate[], curr
     routes: [{
       id: 'custom-gateway',
       name: 'Custom Gateway',
-      strategy: 'expiring' as const,
+      strategy,
       candidates,
     }],
   };
@@ -393,6 +404,63 @@ function createModelGroupRecoveryHarness(candidates: ModelGroupCandidate[], curr
 }
 
 describe('custom gateway model group running child task recovery', () => {
+  it('waits for the Codex gateway clock and retries once when the group has no independent backup', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 23, 19, 40));
+    try {
+      const current: ModelGroupCandidate = { agentKind: 'codex', providerId: 'gateway-a', model: 'model-a' };
+      const h = createModelGroupRecoveryHarness([current, { ...current, model: 'model-b' }], current, 'weighted');
+      const { coordinator } = h;
+      const readLocalLimit = vi.fn();
+      const readPoolReset = vi.fn();
+      const usage = new UsageLimitAutoResume({
+        now: Date.now, random: () => 0, setTimer: setTimeout,
+        clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        isEligible: async () => true,
+        resolveResetAt: (sessionId, signals) => resolveSessionUsageReset({
+          sessionId, agentKind: 'codex', providerId: current.providerId, modelId: current.model,
+          agentDeviceId: null, remoteHostId: null, sdkSessionId: 'native-session',
+        }, signals, {
+          now: Date.now, scopeKey: () => 'owner', localFamilyOf: subscriptionFamilyOf,
+          readLocalLimit, readPoolReset, readRemoteProviders: vi.fn(), readRemoteLimit: vi.fn(), unavailable: vi.fn(),
+        }),
+        arm: (id, token, at) => coordinator.armUsageLimitWait(id, token, at),
+        isCurrent: (id, token) => coordinator.isUsageLimitWaitCurrent(id, token),
+        cancel: (id, token) => coordinator.cancelUsageLimitWait(id, token),
+        continueSession: (id, token, info) => coordinator.continueAfterUsageLimitReset(id, token, info),
+        log: h.log.info,
+      });
+      h.resumeQuotaWait.mockImplementation(coordinator.resumeModelGroupQuotaWait.bind(coordinator));
+      h.onUsageLimitedTurnError.mockImplementation((id, signals, _item, token) => usage.onTurnError(id, signals, token));
+      await h.startInput();
+      h.setRunning(false);
+      const { data } = classifyCodexError({
+        message: 'HTTP 429 usage_limit_reached: try again at 7:50 PM', codexErrorInfo: 'usageLimitExceeded',
+      });
+      const event = { type: 'error' as const, source: 'codex' as const, data };
+      const { message, signals } = readTerminalTurnErrorSignals(event, event, { providerId: current.providerId });
+      coordinator.onTurnEvent(SESSION_ID, 'error', message, signals, {
+        sessionInstanceId: 'child-runtime', sessionTurnGeneration: 1,
+      });
+      expect(coordinator.isAutoResumePending(SESSION_ID)).toBe(true);
+      h.bookkeeping.stashSuppressedError(SESSION_ID, { message, ...signals }, coordinator.getAutoResumeAttemptToken(SESSION_ID));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.resumeQuotaWait).toHaveBeenCalledOnce();
+      expect(h.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+      const resumeAt = new Date(2026, 11, 23, 19, 50).getTime() + USAGE_LIMIT_RESUME_BUFFER_MS;
+      expect(coordinator.getProjection(SESSION_ID).usageLimitWait).toEqual({ resumeAt });
+      expect(readLocalLimit).not.toHaveBeenCalled();
+      expect(readPoolReset).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(resumeAt - Date.now() - 1);
+      expect(h.dispatches).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.dispatches).toHaveLength(2);
+      expect(h.dispatches[1]).toMatchObject({ providerId: current.providerId, content: ORIGINAL_INPUT });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('switches to an independent gateway B on the 429 without a reset time and replays the original input once', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.UTC(2026, 11, 23, 2, 0, 0));

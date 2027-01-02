@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
-import { sanitizeLocalCustomModelGroupSelection } from '../../../shared/modelGroups';
+import { sanitizeLocalCustomModelGroupSelection, sanitizeLocalDraftModelGroupSelection } from '../../../shared/modelGroups';
 import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { resolveRemoteAgentDeviceDraftPref } from '../../maker-host/newMakerDefaultsCache';
 import { throwIpcError } from '../../utils/ipcValidate';
@@ -82,6 +82,7 @@ function invokeApplyDraftPref(pref: unknown) {
     throwIpcError,
     resolveRemoteAgentDeviceDraftPref,
     sanitizeLocalCustomModelGroupSelection,
+    sanitizeLocalDraftModelGroupSelection,
     isSharedPermissionMode,
     pluginEngineKeyFromProviderId,
     isPluginEngineEffort,
@@ -208,6 +209,72 @@ describe('maker:apply-new-maker-draft-pref permissionMode write-back', () => {
     setDraftPermissionMode.mockClear();
     listener({ active: false, permissionMode: 'bypassPermissions' });
     expect(setDraftPermissionMode).not.toHaveBeenCalled();
+
+    applyRemoteDraftModelGroupPreference.mockClear();
+    applyRemoteDraftPluginEnginePreference.mockClear();
+    listener({
+      agent: 'acp',
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-4-neon',
+      active: true,
+      selectDraftAgent: true,
+      modelGroup: { type: 'route', id: 'src:merged:neon' },
+    });
+    expect(applyRemoteDraftPluginEnginePreference).toHaveBeenCalledOnce();
+    expect(applyRemoteDraftModelGroupPreference).toHaveBeenCalledExactlyOnceWith({
+      type: 'route',
+      id: 'src:merged:neon',
+    });
+
+    applyRemoteDraftModelGroupPreference.mockClear();
+    applyAgentDeviceModelPreference.mockClear();
+    listener({
+      agent: 'claude-code',
+      providerId: 'anthropic',
+      modelId: 'claude-opus-5-6',
+      agentDeviceId: 'share:peer-a',
+      active: true,
+      modelGroup: { type: 'route', id: 'src:merged:opus' },
+    });
+    expect(applyAgentDeviceModelPreference).toHaveBeenCalledOnce();
+    expect(applyRemoteDraftModelGroupPreference).toHaveBeenCalledExactlyOnceWith({
+      type: 'route',
+      id: 'src:merged:opus',
+    });
+  });
+
+  it('accepts expanded source routes standalone and combined with acp or built-in draft prefs', () => {
+    const standalone = invokeApplyDraftPref({
+      active: true,
+      modelGroup: { type: 'route', id: 'src:merged:opus' },
+    });
+    expect(standalone).toHaveBeenCalledExactlyOnceWith('maker:draft-pref:apply', {
+      active: true,
+      modelGroup: { type: 'route', id: 'src:merged:opus' },
+    });
+
+    const withAcp = invokeApplyDraftPref({
+      agent: 'acp',
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-4-neon',
+      active: true,
+      modelGroup: { type: 'route', id: 'src:merged:neon' },
+    });
+    expect(withAcp).toHaveBeenCalledExactlyOnceWith('maker:draft-pref:apply', {
+      agent: 'acp',
+      providerId: 'acp-plugin:agy-plugin:agy',
+      modelId: 'gemini-4-neon',
+      active: true,
+      selectDraftAgent: true,
+      modelGroup: { type: 'route', id: 'src:merged:neon' },
+    });
+
+    for (const invalid of [
+      { active: true, modelGroup: { type: 'route', id: 'auto:anthropic' } },
+      { active: true, modelGroup: { type: 'route', id: 'src:merged:opus', deviceId: 'pc-2' } },
+    ]) {
+      expect(() => invokeApplyDraftPref(invalid)).toThrow(/INVALID_PARAMS/);
+    }
   });
 });
 

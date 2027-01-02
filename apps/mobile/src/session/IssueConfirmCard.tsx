@@ -62,7 +62,7 @@ export function IssueConfirmCard({
   const focusedInput = useRef<TextInputInstance | null>(null);
   const revealFocusedInput = useCallback(() => {
     const input = focusedInput.current;
-    if (!input?.isFocused()) return;
+    if (!input?.isFocused?.()) return;
     input.measureInWindow((_x, y, _width, height) => {
       scrollRef.current?.measureInWindow((_sx, top, _sw, available) => {
         if (focusedInput.current !== input || !input.isFocused()) return;

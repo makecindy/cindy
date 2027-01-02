@@ -1,3 +1,6 @@
 {
-  "nativeOwnerPush": ["maker:hook-control:status-changed"]
+  "nativeOwnerPush": [
+    "maker:hook-control:status-changed",
+    { "channel": "maker:hook-control:open-authorization", "stampedOnly": true }
+  ]
 }

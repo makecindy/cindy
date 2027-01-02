@@ -876,16 +876,160 @@ describe('UserBrowserBackend · 读取与动作', () => {
       });
       await vi.waitFor(() => expect(failing.jobs.at(-1)?.[1]).toMatchObject({ op: 'abort' }));
       expect(failing.jobs.some(([, payload]) => payload.op === 'finish')).toBe(false);
+      const allowed = pathMod.join(root, 'allowed');
+      await fsp.mkdir(allowed);
+      const restricted = backend(fake.control, async () => [allowed]);
+      await call(restricted, { action: 'tabs' });
+      const count = fake.jobs.length;
+      const denied = await call(restricted, {
+        action: 'upload', targetId: 't1', paths: [file], __mcpSessionId: 's1',
+      });
+      expect(denied).toMatchObject({
+        ok: false, errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST', data: { error: 'UPLOAD_PATH_NOT_ALLOWED' },
+        message: expect.stringContaining('任务工作目录'),
+      });
+      expect(JSON.stringify(denied)).not.toContain(file);
+      expect(await call(b, {
+        action: 'upload', targetId: 't1', paths: [file], query: { label: 'attachment' }, __mcpSessionId: 's1',
+      })).toMatchObject({ ok: false, data: { error: 'UPLOAD_TARGET_UNSUPPORTED' } });
+      expect(fake.jobs).toHaveLength(count);
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('上传透传 element 选择器（含常规与分块上传）并遵守目标优先级与空白回落', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-upload-target-'));
+    const statSync = fs.statSync;
+    const fakeSizes = new Map<string, number>();
+    const statSpy = vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof statSync>) => {
+      const result = statSync(...args);
+      const size = fakeSizes.get(String(args[0]));
+      if (result && size !== undefined) Object.assign(result, { size });
+      return result;
+    }) as typeof statSync);
+    try {
+      const small = path.join(root, 'id.png');
+      fs.writeFileSync(small, Buffer.from([1, 2, 3]));
+      const big = path.join(root, 'video.mp4');
+      fs.writeFileSync(big, Buffer.from([4, 5, 6]));
+      fakeSizes.set(fs.realpathSync(big), 31_000_000);
+
+      const fake = fakeControl({ version: '0.4.61' });
+      fake.responses.set('upload', (payload) =>
+        payload.op === 'finish'
+          ? { ok: true, files: [{ name: 'video.mp4', size: 31_000_000 }] }
+          : payload.op
+            ? { ok: true }
+            : { ok: true, files: [{ name: 'id.png', size: 3 }] });
+      const b = backend(fake.control, async () => [root]);
+      await call(b, { action: 'tabs' });
+
+      const lastUploadPayload = () => fake.jobs.filter(([kind]) => kind === 'upload').at(-1)?.[1];
+
       expect(
         await call(b, {
           action: 'upload',
           targetId: 't1',
-          paths: ['/etc/hosts'],
+          paths: [small],
+          element: '#id-card',
           __mcpSessionId: 's1',
         }),
-      ).toMatchObject({ ok: false });
+      ).toMatchObject({ ok: true });
+      expect(lastUploadPayload()).toMatchObject({ tabId: 7, selector: '#id-card' });
+      expect(lastUploadPayload()).not.toHaveProperty('ref');
+
+      expect(
+        await call(b, {
+          action: 'upload',
+          targetId: 't1',
+          paths: [small],
+          element: '  #cover-input  ',
+          __mcpSessionId: 's1',
+        }),
+      ).toMatchObject({ ok: true });
+      expect(lastUploadPayload()).toMatchObject({ selector: '#cover-input' });
+
+      const beforeChunked = fake.jobs.length;
+      expect(
+        await call(b, {
+          action: 'upload',
+          targetId: 't1',
+          paths: [big],
+          element: '#video-upload',
+          __mcpSessionId: 's1',
+        }),
+      ).toMatchObject({ ok: true, data: { files: [{ name: 'video.mp4', size: 31_000_000 }] } });
+      const chunkSteps = fake.jobs
+        .slice(beforeChunked)
+        .filter(([kind]) => kind === 'upload')
+        .map(([, payload]) => payload);
+      expect(chunkSteps.map((step) => step.op)).toEqual(['begin', 'chunk', 'finish']);
+      for (const step of chunkSteps) {
+        expect(step).toMatchObject({ tabId: 7, selector: '#video-upload' });
+        expect(step).not.toHaveProperty('ref');
+      }
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        inputRef: 'r9',
+        ref: 'r2',
+        selector: '#sel',
+        element: '#el',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ ref: 'r9' });
+      expect(lastUploadPayload()).not.toHaveProperty('selector');
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        inputRef: '   ',
+        ref: 'r2',
+        selector: '#sel',
+        element: '#el',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ ref: 'r2' });
+      expect(lastUploadPayload()).not.toHaveProperty('selector');
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        selector: '#sel',
+        element: '#el',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ selector: '#sel' });
+      expect(lastUploadPayload()).not.toHaveProperty('ref');
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        selector: '   ',
+        element: '#el',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ selector: '#el' });
+      expect(lastUploadPayload()).not.toHaveProperty('ref');
+
+      await call(b, {
+        action: 'upload',
+        targetId: 't1',
+        paths: [small],
+        element: '   ',
+        __mcpSessionId: 's1',
+      });
+      expect(lastUploadPayload()).toMatchObject({ selector: 'input[type=file]' });
+      expect(lastUploadPayload()).not.toHaveProperty('ref');
     } finally {
-      await fsp.rm(root, { recursive: true, force: true });
+      statSpy.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -1292,6 +1436,73 @@ describe('UserBrowserBackend · 读取与动作', () => {
       vi.spyOn(fake.control.bridge, 'status').mockResolvedValue({ ...disconnected, hadConnectedClient: true });
       const b = new UserBrowserBackend({ getPageControl: () => fake.control, reconnectWaitMs: 1000, logger: { info: vi.fn(), warn: vi.fn() } });
       expect(await call(b, { action: 'status' })).toMatchObject({ ok: true, data: { connected: false } });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('waits past 2s for automatic handshake grace in status/doctor and reports pairing-required instead of disconnected', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = fakeControl();
+      const base = await fake.control.bridge.status();
+      if (!base.ok) throw new Error('fixture status failed');
+      const handshakeStartedAt = Date.now();
+      vi.spyOn(fake.control.bridge, 'status').mockImplementation(async () => ({
+        ...base,
+        clients: base.clients.map((c) => ({
+          ...c,
+          connected: false,
+          trusted: false,
+          authenticationPending: Date.now() - handshakeStartedAt < 5_000,
+        })),
+      }));
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, logger: { info: vi.fn(), warn: vi.fn() } });
+      const statusPending = call(b, { action: 'status' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await statusPending).toMatchObject({
+        ok: true,
+        data: {
+          connected: false,
+          reason: 'pairing-required',
+          message: expect.stringContaining('还没完成配对或授权'),
+        },
+      });
+
+      const shortWait = new UserBrowserBackend({
+        getPageControl: () => fake.control,
+        reconnectWaitMs: 500,
+        logger: { info: vi.fn(), warn: vi.fn() },
+      });
+      vi.setSystemTime(handshakeStartedAt);
+      const shortPending = call(shortWait, { action: 'doctor' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await shortPending).toMatchObject({
+        ok: true,
+        data: {
+          connected: false,
+          message: expect.stringContaining('完成认证超时'),
+        },
+      });
+
+      const connectingAt = Date.now();
+      let handshaking = true;
+      vi.spyOn(fake.control.bridge, 'status').mockImplementation(async () => {
+        if (Date.now() - connectingAt >= 3_000) handshaking = false;
+        return {
+          ...base,
+          clients: base.clients.map((c) => ({
+            ...c,
+            connected: !handshaking,
+            trusted: !handshaking,
+            authenticationPending: handshaking,
+          })),
+        };
+      });
+      const slowReadyPending = call(b, { action: 'status' });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await slowReadyPending).toMatchObject({
+        ok: true,
+        data: { connected: true },
+      });
     } finally { vi.useRealTimers(); }
   });
 

@@ -8,17 +8,22 @@ import { fileURLToPath } from 'node:url';
 
 const mobile = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
-const { patchSources } = require('../plugins/selfhost-ota/patches');
+const { patchSources, replaceChecked } = require('../plugins/selfhost-ota/patches');
 const expo = dirname(require.resolve('expo-updates/package.json'));
 const directory = mkdtempSync(join(tmpdir(), 'cindy-native-ota-test-'));
 try {
+  const patched = patchSources((file) => readFileSync(join(expo, file), 'utf8'));
+  const fetch = join(directory, 'FetchUpdateProcedure.swift');
+  writeFileSync(fetch, replaceChecked(patched.get('ios/EXUpdates/Procedures/FetchUpdateProcedure.swift'),
+    'import ExpoModulesCore', 'import Foundation', 'FetchUpdateProcedure test import'));
   const executable = join(directory, 'journal-tests');
   execFileSync('swiftc', [
     join(mobile, 'plugins/selfhost-ota/ios/CindyOtaJournal.swift'),
-    join(mobile, 'scripts/fixtures/selfhost-ota-journal.swift'), '-o', executable,
+    join(mobile, 'scripts/fixtures/selfhost-ota-journal.swift'),
+    join(mobile, 'scripts/fixtures/selfhost-ota-fetch.swift'), fetch, '-o', executable,
   ], { stdio: 'inherit' });
-  execFileSync(executable, [directory], { stdio: 'inherit' });
-  for (const [file, source] of patchSources((file) => readFileSync(join(expo, file), 'utf8'))) {
+  execFileSync(executable, [directory], { stdio: 'inherit', timeout: 30_000 });
+  for (const [file, source] of patched) {
     if (!file.endsWith('.swift')) continue;
     const temporarySource = join(directory, file.split('/').pop());
     writeFileSync(temporarySource, source);

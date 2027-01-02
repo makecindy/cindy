@@ -1,5 +1,7 @@
 import type { TFunction } from 'i18next';
 import {
+  ACP_ACTION_REQUIRED_REASON,
+  ACP_POLICY_REFUSAL_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
   isAccountUsageLimitReachedText,
   classifyProviderLimitMessage,
@@ -121,6 +123,7 @@ export function resolveMobileErrorExplain(
   t: TFunction,
 ): NoticeExplainContent | null {
   const trimmed = message.trim();
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === ACP_POLICY_REFUSAL_REASON) return null;
   if (!trimmed && !reason && !hasUsageLimitWait) return null;
   if (trimmed.startsWith('provider-rejected-before-dispatch:')) return null;
   if (trimmed.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')

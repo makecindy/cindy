@@ -121,7 +121,7 @@ export function resolvePluginTaskReadRoute(input: {
         providerId: selected.providerId ?? '',
         model: selected.model,
         effort: selected.effort ?? '',
-        fastMode: selected.fastMode,
+        fastMode: selected.agentKind === 'acp' ? false : selected.fastMode,
       },
     };
   }
@@ -133,7 +133,7 @@ export function resolvePluginTaskReadRoute(input: {
       providerId: row.providerId ?? '',
       model: row.model,
       effort: row.effort,
-      fastMode: row.fastMode,
+      fastMode: row.agentKind === 'acp' ? false : row.fastMode,
       ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
     },
   };

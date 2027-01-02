@@ -9,6 +9,7 @@ const fixture = vi.hoisted(() => ({
   spawnStderrResumes: 0,
   owner: 'a:1',
   debug: vi.fn(),
+  warn: vi.fn(),
   loadIce: vi.fn(async (_peerDeviceId?: string) => ({ kind: 'stun' as const })),
   canUseDeviceLink: true,
   persistedMode: 'cloud',
@@ -28,7 +29,7 @@ vi.mock('electron', () => ({
   ipcMain: { on: vi.fn(), handle: (name: string, fn: Function) => fixture.handlers.set(name, fn) },
 }));
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: fixture.debug }),
+  createLogger: () => ({ warn: fixture.warn, error: vi.fn(), info: vi.fn(), debug: fixture.debug }),
 }));
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => fixture.owner,
@@ -136,6 +137,16 @@ vi.mock('../../resource-usage-window/window', () => ({
       getBounds: () => ({ x: 100, y: 100, width: 1000, height: 700 }),
       getContentBounds: () => ({ x: 100, y: 100, width: 1000, height: 680 }),
       getMinimumSize: () => [720, 420],
+      getNormalBounds: () => window.getBounds(),
+      setMinimumSize: vi.fn(),
+      setMaximizable: vi.fn(),
+      setFullScreenable: vi.fn(),
+      setWindowButtonVisibility: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      setIgnoreMouseEvents: vi.fn(),
+      setOpacity: vi.fn(),
+      setPosition: vi.fn(),
+      maximize: vi.fn(),
       setBounds: vi.fn(),
       restore: vi.fn(),
       moveTop: vi.fn(),
@@ -160,7 +171,7 @@ vi.mock('../../resource-usage-window/window', () => ({
 }));
 import { RemoteDesktopViewerWindows } from '../windows';
 import { RemoteViewerConnection } from '../connection';
-import { REMOTE_VIEWER } from '../../../shared/remoteDesktopViewer';
+import { REMOTE_VIEWER, unwrapViewerOutcome } from '../../../shared/remoteDesktopViewer';
 import { PluginLiveScreenViews } from '../pluginViews';
 import { LIVE_SCREEN_RELAY } from '../../../shared/liveScreenView';
 import { remoteInvoke } from '../../device-link/index';
@@ -176,12 +187,22 @@ afterEach(() => {
   fixture.lockOnExit = false;
   fixture.persistedMode = 'cloud';
   fixture.debug.mockClear();
+  fixture.warn.mockClear();
   fixture.loadIce.mockClear();
   vi.restoreAllMocks();
 });
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
-const call = (channel: string, win: any, ...args: unknown[]) =>
+const handle = (channel: string, win: any, ...args: unknown[]) =>
   fixture.handlers.get(channel)!(event(win), ...args);
+const OUTCOME_CHANNELS: string[] = [
+  REMOTE_VIEWER.REQUEST,
+  REMOTE_VIEWER.SAFETY,
+  REMOTE_VIEWER.CLIPBOARD_SYNC,
+];
+const call = (channel: string, win: any, ...args: unknown[]) => {
+  const value = handle(channel, win, ...args);
+  return OUTCOME_CHANNELS.includes(channel) ? value.then(unwrapViewerOutcome) : value;
+};
 it('distinguishes an unconfirmed copy from a transfer failure without exposing local errors', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows(value => value === sender);
@@ -288,13 +309,70 @@ it.each([
   expect(JSON.stringify(fixture.debug.mock.calls)).not.toContain('private-text');
 });
 
+it('reports a request pending at close as ended while a live timeout still fails', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({
+    ok: true,
+    result: { channelRequests: true, signalingContinuity: true },
+  });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'start', displayId: 'screen' });
+  const heartbeat = () =>
+    handle(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: 'lease-a' });
+  vi.useFakeTimers();
+  try {
+    const timedOut = expect(heartbeat()).rejects.toThrow('INVOKE_TIMEOUT');
+    await vi.advanceTimersByTimeAsync(5000);
+    await timedOut;
+    expect(
+      call(REMOTE_VIEWER.CHANNEL_REPLY, win, generation, `${generation}-1`, { kind: 'relay' }),
+    ).toBe(false);
+    const pending = heartbeat();
+    await call(REMOTE_VIEWER.CLOSE, win, generation);
+    const ended = await pending;
+    expect(ended).toEqual({ ended: 'INVOKE_TIMEOUT' });
+    expect(() => unwrapViewerOutcome(ended)).toThrow('[PRECONDITION_FAILED] INVOKE_TIMEOUT');
+    await expect(handle(REMOTE_VIEWER.SAFETY, win, generation)).resolves.toEqual({
+      ended: 'DESKTOP_STOPPED',
+    });
+    expect(
+      call(REMOTE_VIEWER.CHANNEL_REPLY, win, generation, `${generation}-2`, { kind: 'relay' }),
+    ).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('never lets a remote result pass itself off as an ended request', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'start', displayId: 'screen' });
+  const result = { controlling: false, ended: 'INVOKE_TIMEOUT' };
+  vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: true, result });
+  await expect(
+    call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: 'lease-a' }),
+  ).resolves.toEqual(result);
+});
+
 it.each([-3600000, 3600000])(
   'measures request duration independently of a %s ms clock correction',
   async (jump) => {
     const sender: any = { id: 100 };
     manager = new RemoteDesktopViewerWindows((value) => value === sender);
     manager.register();
-    manager.open(sender, { deviceId: 'a', name: 'A' });
+    manager.open(sender, { deviceId: `clock${jump}`, name: 'A' });
     const win = fixture.windows[0];
     call(REMOTE_VIEWER.READY, win);
     call(REMOTE_VIEWER.PRESENTED, win);
@@ -308,16 +386,25 @@ it.each([-3600000, 3600000])(
       throw new Error('INVOKE_TIMEOUT');
     });
     await expect(
-      call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: 'lease-a' }),
+      call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: `lease-clock${jump}` }),
     ).rejects.toThrow('INVOKE_TIMEOUT');
-    expect(fixture.debug).toHaveBeenCalledWith(
+    expect(fixture.warn).toHaveBeenCalledWith(
       'desktop request failed',
       expect.objectContaining({
+        operation: 'heartbeat',
+        path: 'relay',
+        code: 'INVOKE_TIMEOUT',
         startedAt: 10000000,
         at: 10000000 + jump,
         elapsedMs: 250,
+        skipped: 0,
       }),
     );
+    vi.mocked(remoteInvoke).mockRejectedValueOnce(new Error('INVOKE_TIMEOUT'));
+    await expect(
+      call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'heartbeat', lease: `lease-clock${jump}` }),
+    ).rejects.toThrow('INVOKE_TIMEOUT');
+    expect(fixture.warn).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -450,6 +537,41 @@ it.each([
   );
   expect(preventDefault).toHaveBeenCalledOnce();
 });
+it.each([true, false])('bounds first-use Windows prewarming and preserves an opened window (open=%s)', async (open) => {
+  vi.useFakeTimers();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const sender: any = { id: 100 };
+    manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+    manager.register();
+    const prepare = fixture.handlers.get(REMOTE_VIEWER.PREPARE)!;
+    prepare({ sender: { id: 101 } });
+    fixture.canUseDeviceLink = false;
+    prepare({ sender });
+    fixture.canUseDeviceLink = true;
+    expect(fixture.windows).toHaveLength(0);
+    prepare({ sender });
+    prepare({ sender });
+    expect(fixture.windows).toHaveLength(1);
+    const spare = fixture.windows[0];
+    call(REMOTE_VIEWER.READY, spare);
+    call(REMOTE_VIEWER.PRESENTED, spare);
+    expect(spare.isVisible()).toBe(false);
+    expect(spare.focus).not.toHaveBeenCalled();
+    expect(fixture.calls).toHaveLength(0);
+    if (open) manager.open(sender, { deviceId: 'a', name: 'A' });
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(spare.isDestroyed()).toBe(!open);
+    prepare({ sender });
+    expect(fixture.windows).toHaveLength(1);
+    expect(fixture.calls).toHaveLength(0);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    vi.useRealTimers();
+  }
+});
+
 it('prewarms without network or focus, reuses the target window and cleans only its lease', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);
@@ -514,6 +636,115 @@ it('rejects subframes and stale window/account generations even with a valid cha
     call(REMOTE_VIEWER.REQUEST, a, state.generation, { op: 'capabilities' }),
   ).rejects.toThrow('DESKTOP_STOPPED');
   expect(fixture.calls).toHaveLength(0);
+});
+
+it('floats the existing viewer, validates effects and restores its bounds without changing the session', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows(value => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0];
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  const change = (command: unknown) => call(REMOTE_VIEWER.FLOATING, win, generation, command);
+  await expect(call(REMOTE_VIEWER.FLOATING, win, generation - 1, { kind: 'enter', aspect: 1 })).rejects.toThrow('DESKTOP_STOPPED');
+  await expect(change({ kind: 'enter', aspect: NaN })).rejects.toThrow('Invalid floating viewer');
+  await change({ kind: 'enter', aspect: 16 / 9 });
+  expect(win.setMinimumSize).toHaveBeenCalledWith(320, 216);
+  expect(win.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating');
+  expect(win.setBounds).toHaveBeenCalledWith({ x: 1508, y: 809, width: 400, height: 259 });
+  await expect(change({ kind: 'opacity', percent: 0 })).rejects.toThrow();
+  if (process.platform !== 'linux') {
+    await change({ kind: 'opacity', percent: 65 });
+    expect(win.setOpacity).toHaveBeenCalledWith(0.65);
+    await change({ kind: 'ignoreMouse', enabled: true });
+    expect(win.setIgnoreMouseEvents).toHaveBeenCalledWith(true, { forward: true });
+  }
+  await change({ kind: 'leave' });
+  expect(win.setMinimumSize).toHaveBeenLastCalledWith(720, 420);
+  expect(win.setAlwaysOnTop).toHaveBeenLastCalledWith(false);
+  expect(win.setBounds).toHaveBeenLastCalledWith(win.getNormalBounds());
+  if (process.platform !== 'linux') {
+    expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false);
+    expect(win.setOpacity).toHaveBeenLastCalledWith(1);
+  }
+  expect(call(REMOTE_VIEWER.STATE, win)).toMatchObject({ active: true, generation });
+  expect(fixture.calls).toHaveLength(0);
+  await expect(change({ kind: 'ignoreMouse', enabled: true })).rejects.toThrow();
+});
+
+it('snaps a floating viewer at the work area edge and remembers its placement only within a session', async () => {
+  vi.useFakeTimers();
+  try {
+    const sender: any = { id: 100 };
+    manager = new RemoteDesktopViewerWindows((value) => value === sender);
+    manager.register();
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    const win = fixture.windows[0];
+    const { generation } = call(REMOTE_VIEWER.STATE, win);
+    const enter = () => call(REMOTE_VIEWER.FLOATING, win, generation, { kind: 'enter', aspect: 1.6 });
+    await enter();
+    const bounds = { x: 4, y: 828, width: 360, height: 250 };
+    win.getBounds = () => bounds;
+    win.emit('move');
+    await vi.advanceTimersByTimeAsync(170);
+    expect(win.setPosition).toHaveBeenCalledWith(0, 830);
+    bounds.x = 0;
+    bounds.y = 830;
+    await call(REMOTE_VIEWER.FLOATING, win, generation, { kind: 'leave' });
+    await enter();
+    expect(win.setBounds).toHaveBeenLastCalledWith(bounds);
+    win.emit('move');
+    manager.reset();
+    await vi.advanceTimersByTimeAsync(170);
+    expect(win.setPosition).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['fullscreen', 'maximized'])('returns to a %s viewer after leaving the floating window', async (mode) => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0];
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  win.isFullScreen = () => mode === 'fullscreen';
+  win.isMaximized = () => mode === 'maximized';
+  const entering = call(REMOTE_VIEWER.FLOATING, win, generation, { kind: 'enter', aspect: 1.6 });
+  expect(win.setBounds).not.toHaveBeenCalled();
+  if (mode === 'fullscreen') {
+    expect(win.setFullScreen).toHaveBeenCalledWith(false);
+    win.isFullScreen = () => false;
+    win.emit('leave-full-screen');
+  } else {
+    expect(win.unmaximize).toHaveBeenCalledOnce();
+    win.isMaximized = () => false;
+    win.emit('unmaximize');
+  }
+  await entering;
+  call(REMOTE_VIEWER.RESIZE, win, generation, 1024, 768);
+  expect(win.setBounds).toHaveBeenCalledOnce();
+  await call(REMOTE_VIEWER.FLOATING, win, generation, { kind: 'leave' });
+  expect(win.setBounds).toHaveBeenLastCalledWith(win.getNormalBounds());
+  if (mode === 'fullscreen') expect(win.setFullScreen).toHaveBeenLastCalledWith(true);
+  else expect(win.maximize).toHaveBeenCalledOnce();
+});
+
+it('cancels an unfinished floating transition when the viewer retires', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows(value => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'A' });
+  const win = fixture.windows[0];
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  win.isFullScreen = () => true;
+  const entering = call(REMOTE_VIEWER.FLOATING, win, generation, { kind: 'enter', aspect: 1 });
+  expect(win.setFullScreen).toHaveBeenCalledWith(false);
+  manager.reset();
+  win.emit('leave-full-screen');
+  await expect(entering).rejects.toThrow();
+  expect(win.setAlwaysOnTop).not.toHaveBeenCalledWith(true, 'floating');
 });
 
 it('resizes only the bound active viewer and clamps actual size to the display work area', () => {

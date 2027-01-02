@@ -57,3 +57,22 @@ describe('IM companion reply quotes', () => {
     expect(botReplyQuoteDisplay(quote, undefined, names)).toMatchObject({ state: 'snapshot', excerpt: content });
   });
 });
+
+describe('goal mode companion reply quotes', () => {
+  it('leaves the hidden goal verdict out of the snapshot and the live original', () => {
+    const message = { clientId: 'goal', role: 'assistant' as const, content: 'Done.\n{"goal_status":"complete","reason":"ok"}' };
+    const names = { owner: 'Chris', companion: 'Cindy' };
+    const quote = botReplyQuoteFor(message)!;
+    expect(quote.excerpt).toBe('Done.');
+    expect(botReplyQuoteDisplay({ ...quote, excerpt: 'old snapshot' }, message, names)).toMatchObject({ state: 'live', excerpt: 'Done.' });
+  });
+
+  it('keeps the same text when a person wrote it', () => {
+    const content = 'Done.\n{"goal_status":"complete","reason":"ok"}';
+    const message = { clientId: 'typed', role: 'user' as const, content };
+    const names = { owner: 'Chris', companion: 'Cindy' };
+    const quote = botReplyQuoteFor(message)!;
+    expect(quote.excerpt).toBe(content.replace(/\s+/g, ' '));
+    expect(botReplyQuoteDisplay(quote, message, names)).toMatchObject({ state: 'live', excerpt: quote.excerpt });
+  });
+});

@@ -13,7 +13,7 @@ const FAILURE_TTL_MS = 5_000;
 const READ_TIMEOUT_MS = 3_000;
 
 export interface PluginGroupDirectoryPorts {
-  listLocalEngines(): Promise<PluginEngineView[]>;
+  listLocalEngines(providerId: string, model?: string): Promise<PluginEngineView[]>;
   readRemoteEngines(deviceId: string): Promise<PluginEngineView[]>;
   readCaps(deviceId: string): Promise<RemoteAgentCaps>;
   readQuota(member: ProviderGroupMember, engine: PluginEngineView): Promise<PluginGroupQuotaFacts>;
@@ -68,8 +68,8 @@ export function createPluginGroupDirectory(ports: PluginGroupDirectoryPorts) {
     return entry.current() && cache.get(deviceId) === entry && ports.now() - entry.at < entry.ttl ? result : null;
   }
 
-  async function local(providerId: string) {
-    const engines = await ports.listLocalEngines();
+  async function local(providerId: string, model?: string) {
+    const engines = await ports.listLocalEngines(providerId, model);
     const matches = matchingEngines(engines, providerId);
     return matches.length === 1 && matches[0]!.providerId === providerId ? matches[0]! : null;
   }
@@ -111,9 +111,9 @@ export function createPluginGroupDirectory(ports: PluginGroupDirectoryPorts) {
       return candidates.sort((a, b) => a.label.localeCompare(b.label));
     },
 
-    async resolve(providerId: string, config: ProviderGroupConfig, devices: readonly DeviceLinkDeviceView[], skipUsage: boolean): Promise<ResolvedProviderGroupMember[]> {
+    async resolve(providerId: string, config: ProviderGroupConfig, devices: readonly DeviceLinkDeviceView[], skipUsage: boolean, model?: string): Promise<ResolvedProviderGroupMember[]> {
       const current = ports.captureScope();
-      const root = await local(providerId);
+      const root = await local(providerId, model);
       const links = new Map<string, () => boolean>();
       const resolved = await Promise.all(config.members.map(async member => {
         const device = devices.find(row => row.deviceId === member.agentDeviceId);

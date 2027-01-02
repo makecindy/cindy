@@ -1,10 +1,12 @@
-import { ACCEPTED_ATTACHMENT_REPLAY, acceptedAttachmentReplay } from './attachmentReplay.js';
+import { ACCEPTED_ATTACHMENT_REPLAY, acceptedAttachmentReplay, type MaterializedAttachments, type MaterializedRef } from './attachmentReplay.js';
 import { createSourceFileAccessError } from '../device-link/sourceFileError.js';
+import { agentNetMediaBackendReason } from '../device-link/agentNetMediaFailure.js';
 import path from 'node:path';
 import { constants, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
+import { LOCAL_IMAGE_EXTENSIONS } from '../../shared/agentInputQueue.js';
 import { CHAT_FOLDER_MIME } from '../../shared/chatFolderAttachment.js';
 import { extractChatFolder } from '../file-browser/chat-folder-transfer.js';
 import { createLogger } from '../logger.js';
@@ -41,7 +43,7 @@ type TaskLocation = 'local' | 'ssh' | 'unknown';
 export interface AttachmentNormalizerPorts extends AttachmentNormalizerIO {
   getTempDir(): string;
   getTaskLocation?(sessionId: string): Promise<TaskLocation>;
-  rejectAttachment?(cause: unknown): never;
+  rejectAttachment?(cause: unknown, reason: string): never;
   isRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').isRemoteAttachmentRef;
   parseRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').parseRemoteAttachmentRef;
   captureIO?(sessionId: string): AttachmentNormalizerIO;
@@ -51,6 +53,9 @@ export function createAttachmentNormalizer(ports: AttachmentNormalizerPorts) {
 const { isRemoteAttachmentRef, parseRemoteAttachmentRef } = ports;
 const legacyIO: AttachmentNormalizerIO = ports;
 const log = createLogger('maker-ipc/normalize');
+const transferLog = createLogger('device-link-transfer');
+const MEDIA_BACKEND_WARN_INTERVAL_MS = 60_000;
+const mediaBackendWarnedAt = new Map<NonNullable<ReturnType<typeof agentNetMediaBackendReason>> | 'owner_check_failed', number>();
 
 const TEMP_DIRS_BY_SESSION = new Map<string, string>();
 const TEMP_OWNER_ROOT_PREFIX = 'v2-';
@@ -355,7 +360,7 @@ function attachmentFailureReason(cause: unknown): string {
           ? `download_http_${status}` : 'download_failed';
       }
       case 'ENOENT': case 'ENOTDIR': return 'source_unavailable';
-      case 'DEVICE_OFFLINE': return 'peer_unavailable';
+      case 'DEVICE_OFFLINE': case 'NOT_CONNECTED': return 'peer_unavailable';
     }
     if (code && LOCAL_STORAGE_ERROR_CODES.has(code)) return 'local_storage_failed';
     const status = typeof error.status === 'number' ? error.status
@@ -373,8 +378,18 @@ function attachmentFailureReason(cause: unknown): string {
       case 'FILE_PEER_CANCELLED': return 'peer_cancelled';
       case 'MEDIA_CANCELLED': return 'peer_cancelled';
       case 'FILE_PEER_ATTACHMENT_UNAVAILABLE': return 'peer_unavailable';
-      case 'AGENT_NET_MEDIA_SOURCE_UNAVAILABLE': return 'media_backend_unavailable';
-      case 'AGENT_NET_OWNER_CHANGED': return 'media_backend_unavailable';
+      case 'AGENT_NET_MEDIA_SOURCE_UNAVAILABLE':
+      case 'AGENT_NET_OWNER_CHANGED': {
+        const fallback = message === 'AGENT_NET_OWNER_CHANGED' ? 'owner_check_failed' : 'client_unavailable';
+        const reason = agentNetMediaBackendReason(current) ?? fallback;
+        const now = performance.now();
+        const lastWarning = mediaBackendWarnedAt.get(reason);
+        if (lastWarning === undefined || now - lastWarning >= MEDIA_BACKEND_WARN_INTERVAL_MS) {
+          mediaBackendWarnedAt.set(reason, now);
+          transferLog.warn('media_backend_unavailable', reason);
+        }
+        return 'media_backend_unavailable';
+      }
       case 'AGENT_NET_NETWORK_ERROR': return 'download_failed';
       case 'AGENT_NET_REQUEST_TIMEOUT': return 'download_timeout';
       case 'INVALID_MEDIA_HEADER': return 'integrity_mismatch';
@@ -396,7 +411,7 @@ function attachmentFailureReason(cause: unknown): string {
 function rejectAttachmentTransfer(cause?: unknown, event = 'attachment normalization rejected'): never {
   const reason = attachmentFailureReason(cause);
   log.warn(event, { reason });
-  if (ports.rejectAttachment) return ports.rejectAttachment(cause);
+  if (ports.rejectAttachment) return ports.rejectAttachment(cause, reason);
   if ((cause as { code?: string })?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') throw cause;
   const suffix = reason === 'unknown' ? '' : ` (${reason})`;
   throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', `Attachment transfer failed${suffix}`);
@@ -570,14 +585,12 @@ function isOssRefField(v: unknown): v is string {
   return typeof v === 'string' && isRemoteAttachmentRef(v);
 }
 
-const LOCAL_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
-
 function isLocalImagePathField(v: unknown): v is string {
   return (
     typeof v === 'string' &&
     !isRemoteAttachmentRef(v) &&
     path.isAbsolute(v) &&
-    LOCAL_IMAGE_EXTS.has(path.extname(v).toLowerCase())
+    LOCAL_IMAGE_EXTENSIONS.has(path.extname(v).toLowerCase())
   );
 }
 
@@ -622,8 +635,6 @@ function persistedContentNeedsMaterialize(json: string, deferRemoteOss = false):
   }
 }
 
-type MaterializedRef = { url: string; absPath: string };
-
 async function materializePersistedContent(
   json: string,
   materialize: (refStr: string, mimeHint?: string) => Promise<MaterializedRef | null>,
@@ -662,7 +673,11 @@ async function materializePersistedContent(
         const m = await materialize(p);
         if (m) {
           changed = true;
-          out.push({ ...(fl as object), path: m.absPath });
+          out.push({
+            ...(fl as object),
+            path: m.absPath,
+            ...(isManagedImageUrl(m.url) ? { url: m.url } : {}),
+          });
           continue;
         }
       }
@@ -677,10 +692,12 @@ async function materializeQueuedOssAttachmentsInternal(
   sessionId: string,
   item: unknown,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean; keepRemoteRefs?: ReadonlySet<string> },
+  remoteFiles?: Map<string, MaterializedRef>,
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
+  cleanupRemoteAfterRejection?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
   materializedParts?: MaterializedAttachmentPart[];
@@ -740,11 +757,13 @@ async function materializeQueuedOssAttachmentsInternal(
 
   const byRef = new Map<string, MaterializedRef>();
   const ossKeys = new Set<string>();
+  const keptKeys = new Set([...(options?.keepRemoteRefs ?? [])]
+    .flatMap(ref => isRemoteAttachmentRef(ref) ? parseRemoteAttachmentRef(ref)?.ossKey ?? [] : []));
   let cleanedUp = false;
-  const cleanupOss = () => {
+  const cleanupOss = (keep?: ReadonlySet<string>) => {
     if (cleanedUp) return;
     cleanedUp = true;
-    for (const key of ossKeys) void removeRemote(key);
+    for (const key of ossKeys) if (!keep?.has(key)) void removeRemote(key);
   };
   const localParts: MaterializedAttachmentPart[] = [];
   const addLocalPart = (refs: string[], receipt: QueuedAttachmentReceipt, cleanup: MaterializedCleanup): void => {
@@ -874,10 +893,11 @@ async function materializeQueuedOssAttachmentsInternal(
         }
       }
       byRef.set(refStr, entry);
+      remoteFiles?.set(refStr, entry);
       if (ref.ossKey) ossKeys.add(ref.ossKey);
       return entry;
     } catch (e) {
-      if (ref.ossKey && isIntegrityMismatch(e)) void removeRemote(ref.ossKey);
+      if (ref.ossKey && !keptKeys.has(ref.ossKey) && isIntegrityMismatch(e)) void removeRemote(ref.ossKey);
       rejectAttachmentTransfer(e, 'materialize queued oss attachment failed');
     } finally {
       if (tmp) await fs.rm(tmp, { force: true }).catch(() => {});
@@ -930,7 +950,8 @@ async function materializeQueuedOssAttachmentsInternal(
       item: materializedItem,
       ...(ossKeys.size > 0 || localParts.length > 0
         ? {
-            cleanupAfterAcceptance: cleanupOss,
+            cleanupAfterAcceptance: () => cleanupOss(),
+            cleanupRemoteAfterRejection: () => cleanupOss(keptKeys),
             cleanupBeforeAcceptance,
             ...(localParts.length > 0
               ? {
@@ -950,10 +971,11 @@ async function materializeQueuedOssAttachmentsInternal(
 async function materializeQueuedOssAttachmentsDeferred(
   sessionId: string,
   item: unknown,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean; keepRemoteRefs?: ReadonlySet<string> },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
+  cleanupRemoteAfterRejection?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
   materializedParts?: MaterializedAttachmentPart[];
@@ -969,6 +991,7 @@ async function materializeDirectSendOssAttachments(
 ): Promise<{
   message: unknown;
   sendOpts: unknown;
+  replayFiles?: MaterializedAttachments;
   cleanupAfterAcceptance?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
@@ -981,17 +1004,14 @@ async function materializeDirectSendOssAttachments(
     return { message, sendOpts };
   }
 
-  const attachmentIndexes: number[] = [];
   const projectedFiles: Array<Record<string, unknown>> = [];
-  for (let index = 0; index < msg.content.length; index += 1) {
-    const raw = msg.content[index];
+  for (const raw of msg.content) {
     if (
       raw &&
       typeof raw === 'object' &&
       !Array.isArray(raw) &&
       ((raw as { type?: unknown }).type === 'image' || (raw as { type?: unknown }).type === 'file')
     ) {
-      attachmentIndexes.push(index);
       const block = raw as Record<string, unknown>;
       projectedFiles.push({
         ...block,
@@ -1017,6 +1037,7 @@ async function materializeDirectSendOssAttachments(
     return { message, sendOpts };
   }
 
+  const replayFiles = new Map<string, MaterializedRef>();
   const materialized = await materializeQueuedOssAttachmentsInternal(
     sessionId,
     {
@@ -1025,43 +1046,26 @@ async function materializeDirectSendOssAttachments(
     },
     acceptedAttachmentReplay(sendOpts),
     { peerDeviceId },
+    replayFiles,
   );
-  const projected = materialized.item as { files?: unknown; persistedContent?: unknown };
-  const materializedFiles = Array.isArray(projected.files) ? projected.files : projectedFiles;
-  const nextContent = [...msg.content];
-  for (let index = 0; index < attachmentIndexes.length; index += 1) {
-    const original = msg.content[attachmentIndexes[index]];
-    const materialized = materializedFiles[index];
-    if (
-      !original ||
-      typeof original !== 'object' ||
-      !materialized ||
-      typeof materialized !== 'object'
-    ) {
-      continue;
-    }
-    const originalPath = (original as { path?: unknown }).path;
-    const pathValue = (materialized as { path?: unknown }).path;
-    const managedUrl = (materialized as { url?: unknown }).url;
-    if (
-      isOssRefField(originalPath) &&
-      typeof pathValue === 'string' &&
-      pathValue !== originalPath
-    ) {
-      const isImage = (original as { type?: unknown }).type === 'image';
-      nextContent[attachmentIndexes[index]] = {
-        ...(original as object),
-        path: isImage && trustedManagedImageUrl(managedUrl) ? managedUrl : pathValue,
-        ...(isImage ? { pathOrigin: 'desktop-host' as const } : {}),
-        base64: undefined,
-      };
-    }
-  }
+  const projected = materialized.item as { persistedContent?: unknown };
+  const projectBlock = (block: RawBlock) => {
+    if ((block?.type !== 'file' && block?.type !== 'image') || typeof block.path !== 'string') return block;
+    const local = replayFiles.get(block.path);
+    if (!local) return block;
+    const image = block.type === 'image';
+    return {
+      ...block,
+      path: image && trustedManagedImageUrl(local.url) ? local.url : local.absPath,
+      ...(image ? { pathOrigin: 'desktop-host' as const } : {}),
+      base64: undefined,
+    };
+  };
 
   let nextSendOpts = sendOpts;
   if (
     typeof projected.persistedContent === 'string' &&
-    projected.persistedContent !== persistedContent &&
+    (projected.persistedContent !== persistedContent || replayFiles.size > 0) &&
     sendOpts &&
     typeof sendOpts === 'object' &&
     !Array.isArray(sendOpts) &&
@@ -1069,18 +1073,23 @@ async function materializeDirectSendOssAttachments(
     typeof persist === 'object' &&
     !Array.isArray(persist)
   ) {
+    const wire = (persist as { agentFacingWireContent?: UserMessageShape }).agentFacingWireContent;
+    const projectedWire = wire && typeof wire === 'object' && Array.isArray(wire.content)
+      ? { ...wire, content: wire.content.map(projectBlock) } : undefined;
     nextSendOpts = {
       ...(sendOpts as object),
       persistUserMessage: {
         ...(persist as object),
+        ...(projectedWire ? { agentFacingWireContent: projectedWire } : {}),
         content: projected.persistedContent,
       },
     };
   }
 
   return {
-    message: { ...msg, content: nextContent },
+    message: { ...msg, content: msg.content.map(projectBlock) },
     sendOpts: nextSendOpts,
+    ...(replayFiles.size ? { replayFiles } : {}),
     ...(materialized.cleanupAfterAcceptance
       ? { cleanupAfterAcceptance: materialized.cleanupAfterAcceptance }
       : {}),
@@ -1194,5 +1203,6 @@ return {
   materializeQueuedOssAttachmentsDeferred, collectQueuedAttachmentRefs, materializeDirectSendOssAttachments,
   restoreQueuedAttachmentParts,
   cleanupSessionTempAttachments, cleanupOrphanedTempAttachments,
+  attachmentFailureReason,
 };
 }

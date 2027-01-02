@@ -1,6 +1,27 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ media: vi.fn(), owner: vi.fn() }));
+const h = vi.hoisted(() => ({
+  media: vi.fn(),
+  owner: vi.fn(),
+  resolveSafe: vi.fn(),
+  writeBlob: vi.fn(),
+  recordBlob: vi.fn(),
+  createFromBuffer: vi.fn(),
+}));
+vi.mock('electron', () => ({
+  nativeImage: { createFromBuffer: h.createFromBuffer },
+}));
 vi.mock('../../cindy-media/invocationService.js', () => ({ callCindyMedia: h.media }));
+vi.mock('../../cindy-media/blobStore.desktop.js', () => ({
+  resolveSafe: h.resolveSafe,
+  writeBlob: h.writeBlob,
+}));
+vi.mock('../../cindy-media/ledger.js', () => ({
+  recordBlob: h.recordBlob,
+}));
+import { withBlobDeleteExclusive } from '../../cindy-media/blobIngestGate.js';
 import { prepareBotInvitationAvatar, finishBotInvitationAvatar } from '../botInvitationAvatar.js';
 import type { LedgerDb } from '../../cindy-media/ledger.js';
 
@@ -62,5 +83,74 @@ describe('optional invitation portrait', () => {
     });
     await expect(prepareBotInvitationAvatar(h.owner)).rejects.toThrow('owner changed');
     expect(h.media).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for exclusive blob deletion before writing and recording the cropped avatar', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-invitation-avatar-'));
+    const sourcePath = path.join(tmpDir, 'source.png');
+    const sourceBytes = Buffer.from('source-avatar-bytes');
+    const croppedBytes = Buffer.from('cropped-avatar-png');
+    fs.writeFileSync(sourcePath, sourceBytes);
+    const hash = 'b'.repeat(64);
+    const url = `cindy-media://blobs/${hash}.png`;
+    const croppedReady = Promise.withResolvers<void>();
+    const exclusiveHeld = Promise.withResolvers<void>();
+    const releaseExclusive = Promise.withResolvers<void>();
+    const events: string[] = [];
+
+    h.media.mockResolvedValueOnce({
+      ok: true,
+      status: 'complete',
+      xdt_image_urls: [`cindy-media://blobs/${'a'.repeat(64)}.png`],
+    });
+    h.resolveSafe.mockReturnValueOnce({ absPath: sourcePath, mimeType: 'image/png', hash: 'a'.repeat(64) });
+    h.createFromBuffer.mockReturnValueOnce({
+      isEmpty: () => false,
+      getSize: () => ({ width: 4, height: 4 }),
+      crop: () => ({
+        resize: () => ({
+          toPNG: () => {
+            croppedReady.resolve();
+            return croppedBytes;
+          },
+        }),
+      }),
+    });
+    h.writeBlob.mockImplementationOnce(async () => {
+      events.push('writeBlob');
+      return {
+        hash,
+        ext: '.png',
+        mimeType: 'image/png',
+        bytes: croppedBytes.length,
+        url,
+        deduplicated: false,
+      };
+    });
+    h.recordBlob.mockImplementationOnce(async () => {
+      events.push('recordBlob');
+    });
+
+    const deleteTask = withBlobDeleteExclusive(async () => {
+      exclusiveHeld.resolve();
+      await releaseExclusive.promise;
+      events.push('delete-done');
+    });
+    try {
+      await exclusiveHeld.promise;
+      const finishTask = finishBotInvitationAvatar('saved-1', 'portrait', h.owner, {} as LedgerDb);
+      await croppedReady.promise;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.writeBlob).not.toHaveBeenCalled();
+      expect(h.recordBlob).not.toHaveBeenCalled();
+      releaseExclusive.resolve();
+      const [result] = await Promise.all([finishTask, deleteTask]);
+      expect(result).toEqual({ url, hash });
+      expect(events).toEqual(['delete-done', 'writeBlob', 'recordBlob']);
+    } finally {
+      releaseExclusive.resolve();
+      await deleteTask.catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

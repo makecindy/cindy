@@ -107,6 +107,7 @@ type ActiveRemoteCall = {
   watchdog: ReturnType<typeof setTimeout>;
   pumps: Set<ActivePump>;
   reply?: { segments: string[]; next: number; busy: boolean };
+  preview?: true;
   speech?: ActiveSpeechState;
 };
 
@@ -338,7 +339,8 @@ export class RemoteVoiceCallBridge {
 
   private async endActive(call: ActiveRemoteCall): Promise<void> {
     this.clearActive(call);
-    await this.deps.service.end(call.sender, call.callId);
+    if (call.preview) this.deps.service.stopPreview(call.sender, call.callId);
+    else await this.deps.service.end(call.sender, call.callId);
   }
 
   private interruptSpeech(call: ActiveRemoteCall, notify: 'if-playing' | 'always' | 'never'): void {
@@ -528,6 +530,7 @@ export class RemoteVoiceCallBridge {
       ...(botId ? { companionOverride: toRemoteCompanionOverride(override) } : {}),
       effectiveMode: effective.mode,
       voiceOverrideFallback: effective.voiceOverrideFallback,
+      voicePreview: true,
     };
   }
 
@@ -802,7 +805,9 @@ export class RemoteVoiceCallBridge {
     };
     try {
       while (!pump.cancelled && this.active === call) {
-        const chunk = await this.deps.service.readSpeech(call.sender, callId, itemId);
+        const chunk = call.preview
+          ? await this.deps.service.readPreview(call.sender, callId)
+          : await this.deps.service.readSpeech(call.sender, callId, itemId);
         if (pump.cancelled || this.active !== call) break;
         if (chunk.pcm.byteLength > 0) {
           const buf = Buffer.from(chunk.pcm);
@@ -818,7 +823,7 @@ export class RemoteVoiceCallBridge {
         }
       }
     } catch (error) {
-      if (call.reply) throw error;
+      if (call.reply || call.preview) throw error;
       if (!pump.cancelled && this.active === call) {
         flush(true);
       }
@@ -884,6 +889,49 @@ export class RemoteVoiceCallBridge {
         } catch (error) {
           if (this.active === call) await this.endActive(call);
           throw error;
+        }
+      }
+      case 'preview-voice': {
+        if (this.deps.isChangingAccount()) throw new Error('changing_account');
+        const selection = req.selection.mode === 'realtime'
+          ? normalizeRealtimeVoiceSelection(req.selection)
+          : normalizeVoiceConversationSelection(req.selection);
+        if (!selection) throw new Error('invalid_request');
+        if (this.active?.preview && this.active.controllerDeviceId === controllerDeviceId) {
+          await this.endActive(this.active);
+        }
+        if (this.active || this.deps.service.isBusy()) throw new Error('busy');
+        const call: ActiveRemoteCall = {
+          sender, controllerDeviceId, callId: req.callId,
+          mode: selection.mode === 'realtime' ? 'realtime' : 'speech', sentencePlayback: false,
+          sendPush, pumps: new Set(), watchdog: setTimeout(() => undefined, this.idleTimeoutMs),
+          preview: true,
+        };
+        const assertCurrent = () => {
+          if (this.deps.isChangingAccount()) throw new Error('changing_account');
+          if (this.active !== call) throw new Error('call_ended');
+        };
+        this.active = call;
+        this.armWatchdog(call);
+        try {
+          await this.deps.waitForCatalogReady?.();
+          assertCurrent();
+          if (selection.mode !== 'realtime') {
+            this.requireRemoteSpeechFormat(selection);
+          } else if (selection.providerId === 'xd') {
+            await this.deps.prepareRealtimeGuide?.(selection.modelId);
+            assertCurrent();
+          }
+          const started = await this.deps.service.startPreview(sender, {
+            ...selection, previewId: req.callId, text: req.text,
+          });
+          assertCurrent();
+          if (!('sampleRate' in started)) throw new Error('model_unavailable');
+          await this.pumpAudioStream(call, req.callId, req.callId, started.sampleRate);
+          assertCurrent();
+          return { ok: true };
+        } finally {
+          if (this.active === call) await this.endActive(call);
         }
       }
       case 'read-segment': {
@@ -1164,7 +1212,7 @@ export class RemoteVoiceCallBridge {
 
       case 'submit-turn': {
         const call = this.requireActive(controllerDeviceId, req.callId);
-        if (this.deps.isChangingAccount() || call.reply || call.speech?.questionPending) return false;
+        if (this.deps.isChangingAccount() || call.reply || call.preview || call.speech?.questionPending) return false;
         this.armWatchdog(call);
         if (call.mode === 'realtime') {
           this.cancelPumps(call);

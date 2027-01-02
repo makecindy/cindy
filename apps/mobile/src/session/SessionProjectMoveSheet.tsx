@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { isSharedTaskPeer, TASK_MIGRATION_CHANNEL, type TaskMigrationView } from '@cindy/device-link';
-import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { useTranslation } from 'react-i18next';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { appNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
+import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import type { RemoteDirectoryListResult } from '@/device-link/mobileMakerTransport';
 import { useHomePopupState } from './homePopupState';
@@ -74,7 +75,7 @@ function SessionProjectMoveSheet({ session, preferredDeviceId, owner, onClosed }
       return t('session.menu.moveUnsupported');
     if (/WORKTREE_MOVE|WORKTREE.*BOUNDARY|WORKTREE.*MOVE/.test(text))
       return t('session.menu.moveWorktree');
-    return t('session.menu.moveFailed');
+    return t(appNotRunningI18nKey(err) ?? 'session.menu.moveFailed');
   }, [t]);
 
   useEffect(() => {

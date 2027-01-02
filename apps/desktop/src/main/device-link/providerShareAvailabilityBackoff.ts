@@ -104,13 +104,25 @@ export function expectedErrorsForStandbyProbe(kind: StandbySyncFailureKind | und
   return undefined;
 }
 
-function keyMatchesShareId(key: string, shareId: string): boolean {
+function parsePublishKey(key: string): unknown[] | null {
   try {
-    const parsed = JSON.parse(key) as unknown[];
-    return parsed[3] === shareId;
+    const parsed = JSON.parse(key) as unknown;
+    return Array.isArray(parsed) ? parsed : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function keyMatchesShareId(key: string, shareId: string): boolean {
+  return parsePublishKey(key)?.[3] === shareId;
+}
+
+export function standbyOwnerQuotaKey(publishKey: string, shareId: string, providerId: string): string {
+  const parsed = parsePublishKey(publishKey);
+  if (parsed && parsed.length === 4 && parsed[3] === shareId) {
+    return JSON.stringify([parsed[0], parsed[1], parsed[2], providerId]);
+  }
+  return providerId;
 }
 
 export const standbyPublishBackoff = createStandbySyncBackoff();
@@ -122,6 +134,7 @@ export const standbyUsageReportBackoff = createStandbySyncBackoff({ maxEntries: 
 const lastPublishedPolicies = new Map<string, { revision: number; fingerprint: string }>();
 const convergedDisabledShares = new Set<string>();
 const convergedUsageAbsentShares = new Set<string>();
+const failedOwnerQuotaReads = new Set<string>();
 
 export function getStandbyPublishedPolicy(key: string): { revision: number; fingerprint: string } | undefined {
   return lastPublishedPolicies.get(key);
@@ -178,10 +191,25 @@ export function clearStandbyUsageAbsentConvergence(key: string): void {
   convergedUsageAbsentShares.delete(key);
 }
 
+export function recordStandbyOwnerQuotaReadFailure(key: string): boolean {
+  const firstFailure = !failedOwnerQuotaReads.has(key);
+  failedOwnerQuotaReads.delete(key);
+  if (failedOwnerQuotaReads.size >= DEFAULT_MAX_ENTRIES) {
+    failedOwnerQuotaReads.delete(failedOwnerQuotaReads.keys().next().value!);
+  }
+  failedOwnerQuotaReads.add(key);
+  return firstFailure;
+}
+
+export function clearStandbyOwnerQuotaReadFailure(key: string): void {
+  failedOwnerQuotaReads.delete(key);
+}
+
 export function resetStandbyPublishBackoff(options: { kind?: StandbySyncFailureKind; shareId?: string } = {}): void {
   if (!options.kind && !options.shareId) {
     standbyPublishBackoff.clear();
     lastPublishedPolicies.clear();
+    failedOwnerQuotaReads.clear();
     return;
   }
   standbyPublishBackoff.clearMatching((key, kind) =>
@@ -246,4 +274,5 @@ export function resetAllStandbySyncBackoff(): void {
   lastPublishedPolicies.clear();
   convergedDisabledShares.clear();
   convergedUsageAbsentShares.clear();
+  failedOwnerQuotaReads.clear();
 }

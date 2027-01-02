@@ -21,6 +21,7 @@ export default {
   },
   async ready(page) { await page.locator('canvas').first().waitFor(); },
   async check(page, ui) {
+    const uiTag = ['zh-CN', 'zh-Hans-x-lzh'].includes(ui.locale) ? 'zh-Hans' : ['zh-TW', 'zh-Hant-x-lzh'].includes(ui.locale) ? 'zh-Hant' : ui.locale;
     if (ui.case.startsWith('locale')) {
       const editor = ui.case.endsWith('-editor');
       if (!editor) {
@@ -33,7 +34,7 @@ export default {
       await page.locator('textarea').fill('Keep this annotation');
       await page.getByRole('button', { name: await ui.t('regionScreenshot.cindy') }).click();
       const name = (locale, language) => new Intl.DisplayNames([locale], { type: 'language' }).of(language);
-      const oldLabel = await ui.t('regionScreenshot.translation.action', { language: name(ui.locale, ui.locale) });
+      const oldLabel = await ui.t('regionScreenshot.translation.action', { language: name(ui.locale, uiTag) });
       await page.evaluate(() => window.captureLocaleChanged({ token: 'stale', locale: 'ja' }));
       await page.getByRole('menuitem', { name: oldLabel, exact: true }).waitFor();
       await page.evaluate(token => window.captureLocaleChanged({ token, locale: 'ja' }), editor ? 'editor' : 'fixture');
@@ -70,7 +71,6 @@ export default {
       await page.keyboard.press('Escape');
       assert.ok(await trigger.evaluate(el => document.activeElement === el), 'keyboard dismissal returns to Cindy');
       const languageName = (tag) => new Intl.DisplayNames([ui.locale], { type: 'language' }).of(tag);
-      const uiTag = ['zh-CN', 'zh-Hans-x-lzh'].includes(ui.locale) ? 'zh-Hans' : ['zh-TW', 'zh-Hant-x-lzh'].includes(ui.locale) ? 'zh-Hant' : ui.locale;
       const action = async (tag) => page.getByRole('menuitem', { name: await ui.t('regionScreenshot.translation.action', { language: languageName(tag) }), exact: true });
       const openPicker = async () => page.getByRole('menuitem', { name: await ui.t('regionScreenshot.translation.targetLanguage'), exact: true }).click();
       await page.getByRole('button', { name: await ui.t('regionScreenshot.cindy') }).click();

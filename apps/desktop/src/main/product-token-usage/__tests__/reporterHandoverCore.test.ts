@@ -420,3 +420,27 @@ it.each(['window', 'generation', 'account', 'writer'])('guards the real preferen
   expect(primary.send).not.toHaveBeenCalled();
   expect(state.send).not.toHaveBeenCalled();
 });
+
+it('prepares a fresh reporting window after re-enabling while withdrawal is still draining', async () => {
+  const { usage } = await fixture();
+  await usage.reportTokenUsage();
+  const read = () => db.prepare('SELECT generation FROM token_reporting_window').pluck().get();
+  const old = read();
+  expect(old).toBeTruthy();
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  sql = async query => {
+    if (query.startsWith('DELETE FROM token_reporting_first_day')) {
+      entered.resolve();
+      await release.promise;
+    }
+  };
+  const set = state.handlers.get('analytics:settings-set-enabled')!;
+  expect(set({}, false)).toMatchObject({ allowed: false });
+  await entered.promise;
+  try {
+    expect(set({}, true)).toMatchObject({ allowed: true });
+  } finally { release.resolve(); }
+  await new Promise(resolve => setImmediate(resolve));
+  expect(read()).toBeTruthy();
+  expect(read()).not.toBe(old);
+});

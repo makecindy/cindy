@@ -101,6 +101,8 @@ export const {
 } = runtime;
 
 export const broadcastBotImConnectionsChanged = runtime.broadcast;
+export const liveBotImConnection = runtime.live;
+export const listBotImKnownGroups = runtime.listKnownGroups;
 
 const regionalScope = (channel: () => string | null | undefined) => regionalClientGate.enabled() ? channel() ?? null : null;
 export function configureBotImConnectionRuntime({ pluginConnections: plugins, ...next }: BotImConnectionRuntimeDeps): void {
@@ -193,7 +195,7 @@ export function registerBotImConnectionIpc(): void {
     const p = (payload ?? {}) as { id?: unknown; setting?: unknown; enabled?: unknown };
     if (p.id !== PERSONAL_FEISHU_CONNECTION_ID && !isBotImConnectionId(p.id)) throwIpcError('INVALID_PARAMS', 'id is invalid');
     if (typeof p.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled is invalid');
-    if (p.setting !== 'progressCard' && p.setting !== 'reactions') throwIpcError('INVALID_PARAMS', 'setting is invalid');
+    if (p.setting !== 'progressCard' && p.setting !== 'reactions' && p.setting !== 'directTopics') throwIpcError('INVALID_PARAMS', 'setting is invalid');
     return setBotImFeishuReplySetting({ id: p.id, setting: p.setting, enabled: p.enabled });
   });
   ipcMain.handle('botImConnection:set-group-activation', (e, payload) => {

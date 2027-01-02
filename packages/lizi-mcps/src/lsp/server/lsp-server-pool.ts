@@ -68,8 +68,17 @@ export class LspServerPool {
 
     this.assertCanStart(key, language);
     const start = this.spawnAndInitialize(key, normalizedWorkdir, language, launcher)
-      .then((proc) => {
-        if (this.shuttingDown) return proc;
+      .then(async (proc) => {
+        if (this.shuttingDown) {
+          await proc.shutdown();
+          throw new LspMcpError('LSP_NOT_READY', 'LspServerPool is shutting down');
+        }
+        if (!proc.isUsable()) {
+          const reason = proc.describeFailure('language server stopped before becoming ready');
+          this.recordFailure(key, () => reason);
+          await proc.shutdown();
+          throw new LspMcpError('LSP_NOT_READY', reason);
+        }
         this.servers.set(key, { proc, lastUsed: Date.now() });
         this.scheduleIdleCheck();
         return proc;
@@ -129,11 +138,17 @@ export class LspServerPool {
   ): Promise<LspServerProcess> {
     this.deps.logger.info('starting LSP server', { workdir, language });
     const proc = await launcher.launch(workdir, this.installer);
+    if (this.shuttingDown) {
+      await proc.shutdown();
+      throw new LspMcpError('LSP_NOT_READY', 'LspServerPool is shutting down');
+    }
     try {
       await proc.initialize(pathToFileURL(workdir).toString());
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.recordFailure(key, () => proc.describeFailure(message));
+      if (!this.shuttingDown) {
+        this.recordFailure(key, () => proc.describeFailure(message));
+      }
       await proc.shutdown();
       throw err;
     }

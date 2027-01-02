@@ -165,6 +165,17 @@ export function createAutoReviewIntentProjection() {
       return true;
     }
     if (
+      len >= 4 &&
+      segments[len - 4] === "cc-agent" &&
+      segments[len - 3] === "images" &&
+      ATTACHMENT_PATH_SAFE_SEGMENT_RE.test(segments[len - 2]!) &&
+      ATTACHMENT_PATH_SAFE_SEGMENT_RE.test(segments[len - 1]!) &&
+      !segments[len - 1]!.endsWith(".xdt-meta.json") &&
+      !segments[len - 1]!.endsWith(".contents")
+    ) {
+      return true;
+    }
+    if (
       len >= 3 &&
       segments[len - 3] === "hook-attachments" &&
       ATTACHMENT_PATH_SAFE_SEGMENT_RE.test(segments[len - 2]!)

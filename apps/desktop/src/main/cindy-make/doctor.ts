@@ -93,6 +93,18 @@ export function makePythonProbeCandidates(platform: string): [string, string[]][
   ];
 }
 
+export const MIN_MAKE_GIT_VERSION = [2, 36] as const;
+
+export function parseGitVersion(stdout: string): [major: number, minor: number] | undefined {
+  const match = /git version (\d+)\.(\d+)/.exec(stdout);
+  return match ? [Number(match[1]), Number(match[2])] : undefined;
+}
+
+export function isMakeGitVersionSupported(major: number, minor: number): boolean {
+  const [minMajor, minMinor] = MIN_MAKE_GIT_VERSION;
+  return major > minMajor || (major === minMajor && minor >= minMinor);
+}
+
 export function checkMakeToolVersion(
   id: MakeToolId,
   result: DoctorProbeResult,
@@ -100,7 +112,9 @@ export function checkMakeToolVersion(
 ): MakeDoctorCheck {
   switch (id) {
     case 'git':
-      return versionCheck(id, result, /git version (\d+\.\d+\.\d+)/, ([major]) => major >= 2);
+      return versionCheck(id, result, /git version (\d+\.\d+(?:\.\d+)?)/, ([major, minor]) =>
+        isMakeGitVersionSupported(major, minor),
+      );
     case 'gitLfs':
       return versionCheck(id, result, /git-lfs\/(\d+\.\d+\.\d+)/, () => true);
     case 'node':

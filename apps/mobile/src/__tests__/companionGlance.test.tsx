@@ -17,6 +17,8 @@ vi.mock('react-native', () => ({
   Pressable: ({ children, testID, accessibilityLabel, accessibilityState, onPress, disabled }: any) => createElement('button',
     { 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded, onClick: onPress, disabled }, children),
 }));
+vi.mock('react-native-reanimated', async () => (await import('./homeRowFixture')).rowReanimatedModule(({ testID }: any) => createElement('i', { 'data-testid': testID })));
+vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture')).rowGestureModule);
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
 vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
@@ -76,7 +78,7 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); __resetCompanionGlanceSectionPrefsForTests(); vi.useRealTimers(); });
 
-async function expandSections(host: HTMLElement, ...sections: Array<'active' | 'snoozed' | 'archived' | 'outputs'>) {
+async function expandSections(host: HTMLElement, ...sections: Array<'active' | 'channels' | 'snoozed' | 'archived' | 'outputs'>) {
   for (const section of sections) {
     const button = host.querySelector(`[data-testid="companion.glance.section.${section}.toggle"]`) as HTMLButtonElement | null;
     if (button?.getAttribute('aria-expanded') === 'false') {
@@ -277,6 +279,73 @@ it('mixes PRs and files by time and expands all outputs together', async () => {
   expect(rows()).toEqual(['PR title 4', 'file-3.pdf', 'PR title 2', 'file-1.pdf']);
   await act(async () => more().click());
   expect(rows()).toHaveLength(3);
+});
+
+it('shows idle Feishu channel sessions in a default-collapsed channels group even past 30 scheduler runs and keeps pinned ones in active', async () => {
+  const host = document.createElement('div');
+  await act(async () => root.unmount()); root = createRoot(host);
+  const schedulerRuns = Array.from({ length: 35 }, (_, index) => ({
+    id: `sched-${index}`,
+    title: `Scheduled run ${index}`,
+    source: 'scheduler',
+    status: 'active',
+    workingDir: '/Users/alice/Library/Application Support/Cindy/owners/o1/bots/cindy-default/workspace',
+    updatedAt: new Date(Date.UTC(2026, 11, 27, 8, 50 - Math.floor(index / 2), 59 - (index % 60))).toISOString(),
+  }));
+  h.queried = [
+    ...schedulerRuns,
+    {
+      id: 'feishu-idle',
+      title: 'Feishu · Enterprise QA',
+      source: 'bot',
+      status: 'active',
+      updatedAt: '2026-12-26T10:00:00Z',
+      companion: { id: 'cindy-default', role: 'channel', channel: 'feishu' },
+    },
+    {
+      id: 'feishu-pinned',
+      title: 'Feishu · Pinned QA',
+      source: 'bot',
+      status: 'active',
+      pinnedAt: '2026-12-26T09:00:00Z',
+      updatedAt: '2026-12-26T09:30:00Z',
+      companion: { id: 'cindy-default', role: 'channel', channel: 'feishu' },
+    },
+    {
+      id: 'snoozed-task',
+      title: 'Snoozed QA',
+      status: 'active',
+      snoozedUntil: '2099-12-27T00:00:00Z',
+      updatedAt: '2026-12-26T09:20:00Z',
+      taskTeammate: { id: 'cindy-default' },
+    },
+    {
+      id: 'archived-task',
+      title: 'Archived QA',
+      status: 'archived',
+      updatedAt: '2026-12-26T09:10:00Z',
+      taskTeammate: { id: 'cindy-default' },
+    },
+  ];
+  await act(async () => root.render(<CompanionGlanceSheet visible onClose={() => {}} name="Cindy" avatar={undefined} botId="cindy-default"
+    deviceId="pc" deviceName="PC" sessionId="chat" online cloudHome={false} onOpenTask={() => {}}
+    onOpenCindy={() => {}} onSwitchHome={() => {}} />));
+  const sectionOrder = [...host.querySelectorAll('[data-testid^="companion.glance.section."]:not([data-testid$=".toggle"])')]
+    .map(el => el.getAttribute('data-testid'));
+  expect(sectionOrder).toEqual([
+    'companion.glance.section.active',
+    'companion.glance.section.snoozed',
+    'companion.glance.section.archived',
+    'companion.glance.section.channels',
+  ]);
+  const channelsSection = host.querySelector('[data-testid="companion.glance.section.channels"]')!;
+  expect(channelsSection).toBeTruthy();
+  expect(channelsSection.textContent).not.toContain('Feishu · Enterprise QA');
+  await expandSections(host, 'active', 'channels');
+  expect(host.querySelector('[data-testid="companion.glance.section.channels"]')?.textContent).toContain('Feishu · Enterprise QA');
+  expect(host.querySelector('[data-testid="companion.glance.section.channels"]')?.textContent).not.toContain('Feishu · Pinned QA');
+  expect(host.querySelector('[data-testid="companion.glance.section.active"]')?.textContent).toContain('Feishu · Pinned QA');
+  expect(host.querySelector('[data-testid="companion.glance.section.active"]')?.textContent).not.toContain('Feishu · Enterprise QA');
 });
 
 it('refreshes tasks in an open sheet and stops querying after closing it', async () => {

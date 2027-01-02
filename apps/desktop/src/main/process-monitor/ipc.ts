@@ -1,3 +1,4 @@
+import type { ListLocalAgentProcesses } from './localWindowsAgent.js';
 import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import { BrowserWindow, app, ipcMain, webContents, type WebContents } from 'electron';
 
@@ -50,10 +51,12 @@ interface IpcLogger {
 }
 
 export interface ProcessMonitorIpcOptions {
+  listLocalAgentProcesses?: ListLocalAgentProcesses;
   sampler?: ProcessMonitorSampler;
   scanOsProcessesSync?: () => OsProcessSnapshot;
   scanOsProcesses?: () => Promise<OsProcessSnapshot>;
   resolveSessionLabel?: (sessionId: string) => Promise<string | null> | string | null;
+  isSessionBusy?: (sessionId: string) => boolean;
   allowsSampling?: (sender: WebContents) => boolean;
   classify?: (cmdLineLower: string) => MonitoredAgentKind | null;
   isAcpHarnessCommandLine?: (cmdLineLower: string) => boolean;
@@ -85,6 +88,7 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
   const sampleScan = opts.scanOsProcesses ?? scanOsProcesses;
   const ownershipScanSync = opts.scanOsProcessesSync ?? scanOsProcessesSync;
   const platform = opts.platform ?? process.platform;
+  const listLocalAgentProcesses = platform === 'win32' ? opts.listLocalAgentProcesses : undefined;
   const killTree: NonNullable<ProcessMonitorIpcOptions['killProcessTree']> =
     opts.killProcessTree ??
     ((pid, childrenByParent, original) =>
@@ -132,9 +136,11 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
       scanOsProcesses: sampleScanWithSource,
       describeRendererProcess: describeRendererProcessByPid,
       classify,
+      listLocalAgentProcesses,
       isAcpHarnessCommandLine: isAcpHarnessCmd,
       resolveAgentProcessRegistration: resolveAgentRegistration,
       resolveSessionLabel: opts.resolveSessionLabel,
+      isSessionBusy: opts.isSessionBusy,
       selfPid,
       log,
       deferOsScan: platform === 'win32',
@@ -233,6 +239,7 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
   const useAsyncWindowsTerminate = platform === 'win32' && !opts.scanOsProcessesSync && !opts.killProcessTree;
   const terminate = useAsyncWindowsTerminate
     ? createAsyncWindowsAgentProcessTermination({
+        listLocalAgentProcesses,
         selfPid,
         classify,
         isAcpHarnessCmd,
@@ -245,6 +252,7 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
         log,
       })
     : createAgentProcessTermination({
+        listLocalAgentProcesses,
         selfPid, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScanSync, killTree, signalProcess, platform, log,
       });
   ipcMain.handle(PROCESS_MONITOR_TERMINATE_CHANNEL, (event, rawRequest: unknown) => {

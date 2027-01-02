@@ -468,8 +468,8 @@ for (const timing of ['reconciliation', 'receipt recheck'] as const) {
     };
     const core = createStartupResumeCore({
       ...hostStartupResumePorts({
-        dispatcher, profileDir: f.root, isHeld: () => false, holdGeneration: () => 0,
-        isDeclared: () => true, canStart: () => true, companionShadow: () => null,
+        dispatcher, profileDir: f.root, version: '9.9.9', isHeld: () => false, holdGeneration: () => 0,
+        isDeclared: () => true, isReady: () => true, hasDeviceLink: () => true, companionShadow: () => null,
         waitForCompanionShadow: async () => null, publish: () => {}, log: quiet,
       }),
       setTimer(callback, delayMs) { timers.set(callback, delayMs); return callback; },
@@ -562,8 +562,8 @@ test('production startup recovery leaves a Desktop review card and its live leas
   const rows = () => f.client.query("SELECT * FROM messages WHERE session_id='source' ORDER BY id");
   const before = await rows();
   const core = createStartupResumeCore(hostStartupResumePorts({
-    dispatcher: f.dispatcher, profileDir: f.root, isHeld: () => false, holdGeneration: () => 0,
-    isDeclared: () => true, canStart: () => true, companionShadow: () => null,
+    dispatcher: f.dispatcher, profileDir: f.root, version: '9.9.9', isHeld: () => false, holdGeneration: () => 0,
+    isDeclared: () => true, isReady: () => true, hasDeviceLink: () => true, companionShadow: () => null,
     waitForCompanionShadow: async () => null, publish() {}, log: quiet,
   }));
   t.after(() => core.cancel());

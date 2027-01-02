@@ -52,7 +52,7 @@ export type OrcaMemberCreationResult =
     }
   | OrcaMemberCreationFailure;
 
-type CreationStage = 'preflight' | 'local-write' | 'remote-write';
+type CreationStage = 'preflight' | 'local-write' | 'local-enable' | 'remote-write';
 
 class OrcaCreationCancelled extends Error {}
 
@@ -78,6 +78,8 @@ function failedCreation(
     error: { code, cause, ...(ipcCode && ipcCode !== code ? { ipcCode } : {}) },
   });
   switch (ipcCode) {
+    case 'ORCA_ENABLE_ROLLED_BACK':
+      return failure(stage === 'local-enable' ? 'not-created' : 'uncertain', 'OTHER');
     case 'DUPLICATE_LABEL':
     case 'WORKER_CREATION_IN_PROGRESS':
     case 'WORKER_LIMIT_HARD_EXCEEDED':
@@ -348,7 +350,7 @@ export function createOrcaEnableRequest() {
       }
 
       assertCreationMayProceed(shouldProceed);
-      stage = 'local-write';
+      stage = companion || beforeSingleRequest ? 'local-write' : 'local-enable';
       const receipt = await window.electronAPI.maker.enableOrca(targetLeadId, options);
       if (beforeSingleRequest) return { status: 'single-complete', leadSessionId: targetLeadId };
       return creationReceipt(receipt, targetLeadId, label);

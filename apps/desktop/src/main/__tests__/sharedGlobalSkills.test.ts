@@ -1461,3 +1461,54 @@ describe('createProjectSkillLinksPrepHandoff', () => {
     ]);
   });
 });
+
+describe('unavailable home Skill directories', () => {
+  it.each(['regular-file', 'unwritable'] as const)('keeps a home-directory task startable when .agents is %s', async (blocked) => {
+    const home = await makeTmpDir();
+    const paths = sharedGlobalSkillsPaths(home);
+    const agents = path.join(home, '.agents');
+    vi.spyOn(os, 'homedir').mockReturnValue(home);
+    if (blocked === 'regular-file') await fs.writeFile(agents, 'user content');
+    else await fs.mkdir(agents);
+    const mkdir = fs.mkdir;
+    const denied = blocked === 'unwritable'
+      ? vi.spyOn(fs, 'mkdir').mockImplementation(async (...args: Parameters<typeof mkdir>) => {
+        if (String(args[0]) === paths.sharedSkillsDir) {
+          throw Object.assign(new Error(`permission denied, mkdir '${paths.sharedSkillsDir}'`), { code: 'EACCES' });
+        }
+        return mkdir(...args);
+      })
+      : null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = await prepareSharedProjectSkillLinks({ workingDir: home });
+      expect(result).toMatchObject({ changed: false, actions: [], persistentWarnings: [] });
+      expect(result.warnings).toEqual([expect.stringMatching(/^could not create ~\/\.agents\/skills \([A-Z]+\)$/)]);
+      expect(result.warningsToReport).toEqual(result.warnings);
+    }
+    if (blocked === 'regular-file') {
+      expect(await fs.readFile(agents, 'utf8')).toBe('user content');
+      await fs.rm(agents);
+    }
+    denied?.mockRestore();
+
+    const recovered = await prepareSharedProjectSkillLinks({ workingDir: home });
+    expect(recovered.warnings).toEqual([]);
+    expect((await fs.stat(paths.sharedSkillsDir)).isDirectory()).toBe(true);
+  });
+
+  it('keeps shared Skill preparation when the Claude Skill directory cannot be created', async () => {
+    const home = await makeTmpDir();
+    const paths = sharedGlobalSkillsPaths(home);
+    const claude = path.join(home, '.claude');
+    const source = await writeSkill(paths.codexSkillsDir, 'from-codex');
+    await fs.writeFile(claude, 'user content');
+
+    const result = await prepareSharedGlobalSkillLinks({ homeDir: home, isCrossAgentSyncEnabled: () => true });
+
+    expect(result.warnings).toEqual([expect.stringMatching(/^could not create ~\/\.claude\/skills \([A-Z]+\)$/)]);
+    expect(result.persistentWarnings).toEqual([]);
+    expect(await sameRealPath(path.join(paths.sharedSkillsDir, 'from-codex'), source)).toBe(true);
+    expect(await fs.readFile(claude, 'utf8')).toBe('user content');
+  });
+});

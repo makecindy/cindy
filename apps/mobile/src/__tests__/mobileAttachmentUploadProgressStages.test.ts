@@ -1,5 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildPeerAttachmentRef, uploadPeerAttachment } from '@cindy/device-link';
+import { uploadNativeMedia } from '@cindy/agent-net/portable';
+import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER, MEDIA_PLAINTEXT_CHUNK_BYTES as BLOCK } from '@cindy/agent-net-protocol';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import type { apiFetchRaw } from '@/api/client';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
@@ -8,6 +11,7 @@ import { installPeerStreamTransport, installPeerUpload } from '@/device-link/pee
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { i18n } from '@/i18n';
 import { pendingUploadStage } from '@/session/attachments';
+import type { MobileAttachmentFileHandle } from '@/session/mobileAttachmentSha256';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import {
   createMobileLocalAttachmentUploadController,
@@ -66,6 +70,7 @@ function composer(upload: MobileLocalAttachmentUploadDeps['upload'], onUploaded:
     controller,
     trail,
     shown: () => describeItem(pending[0]),
+    current: () => pending[0],
     localId: () => pending[0]!.localId,
     add: (deviceId?: string) => controller.enqueue(
       [{ kind: 'file', uri: 'file:///synthetic/clip.mp4', name: 'clip.mp4', mimeType: 'video/mp4', size, deviceId }],
@@ -91,6 +96,126 @@ const presign = (extra: Record<string, string> = {}) => (async () => ({
 })) as unknown as typeof apiFetchRaw;
 
 describe('pending upload progress across routes', () => {
+  it.each(['handle', 'base64'])('tracks slow file checks separately from upload bytes via %s', async reader => {
+    vi.useFakeTimers();
+    const size = reader === 'handle' ? 128 * MB : MB;
+    const half = gate();
+    const resume = gate();
+    const transferring = gate();
+    const finish = gate();
+    const read = async (offset: number, length: number) => {
+      if (offset === size / 2) {
+        half.resolve();
+        await resume.promise;
+      }
+      return new Uint8Array(length);
+    };
+    cleanups.push(installPeerUpload(async (_device, _uri, metadata, _signal, progress) => {
+      progress!(size / 4, size);
+      transferring.resolve();
+      await finish.promise;
+      return buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' });
+    }));
+    const view = pipeline(reader === 'handle' ? {
+      readFileChunk: undefined,
+      openFile: (): MobileAttachmentFileHandle => ({
+        offset: 0,
+        readBytes(length) { return read(this.offset!, length); },
+        close() {},
+      }),
+    } : {
+      readFileChunk: async (_, offset, length) => Buffer.from(await read(offset, length)).toString('base64'),
+    }, size);
+    view.add('synthetic-host');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await half.promise;
+    expect(view.shown()).toBe('preparing');
+    expect(view.current()?.hashPercent).toBe(50);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(view.current()?.stalled).toBe(true);
+    resume.resolve();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await transferring.promise;
+    expect(view.current()?.stalled).toBeFalsy();
+    expect(view.current()?.hashPercent).toBeUndefined();
+    expect(view.shown()).toBe('25%');
+    finish.resolve();
+    expect(await view.controller.waitForIdle()).toEqual({ failedCount: 0 });
+  });
+
+  it.each([true, false])('shows only acknowledged plaintext while encrypted batches are pending (valid receipt: %s)', async valid => {
+    const size = BLOCK + 17;
+    const encryptedSize = HEADER + size + 32;
+    const stages: string[] = [];
+    const view = pipeline({}, size);
+    cleanups.push(installMobileAgentNetMedia({
+      available: () => true,
+      requiresEncryption: () => true,
+      upload: async options => {
+        const result = await uploadNativeMedia({
+          async request<T>() { return undefined as T; },
+          async createMedia() { return { id: '1'.repeat(36), chunkBytes: HEADER + BLOCK + 16 }; },
+          async putMediaChunk(_id, offset, body) {
+            stages.push(view.shown());
+            const received = offset + body.length;
+            return { received: !valid && offset ? received - 1 : received, complete: received === encryptedSize };
+          },
+          async withMediaResponse() { throw new Error('unused'); },
+        }, {
+          async command<T>(input: Record<string, unknown>) {
+            if (input.op === 'mediaCreateUpload') return { id: 1, header: Buffer.alloc(HEADER).toString('base64url'),
+              size, encryptedSize, headerSha256: 'a'.repeat(64) } as T;
+            if (input.op === 'mediaEncrypt') {
+              return Buffer.alloc(Buffer.from(String(input.data), 'base64url').length + 16).toString('base64url') as T;
+            }
+            if (input.op === 'mediaFinish') return { sha256: 'b'.repeat(64) } as T;
+            return undefined as T;
+          },
+          async destroy() {},
+        }, 'peer', 'key', size, options.read, options);
+        return { key: 'agent-net-v3/synthetic', sha256: result.sha256 };
+      },
+    }));
+    view.add('synthetic-host');
+    expect(await view.controller.waitForIdle()).toEqual({ failedCount: valid ? 0 : 1 });
+    expect(stages).toEqual(['0%', '99%']);
+    expect(view.trail).toEqual(['preparing', '0%', '99%', ...(valid ? ['processing', 'gone'] : ['failed'])]);
+  });
+
+  it.each(['peer', 'oss', 'encrypted'] as const)('times the composer file stages through delivery via %s', async route => {
+    vi.useFakeTimers();
+    const sink = vi.fn();
+    setMobileDebugSink(sink);
+    cleanups.push(() => setMobileDebugSink(undefined));
+    const size = 512;
+    const advance = (ms: number) => vi.advanceTimersByTime(ms);
+    if (route === 'peer') cleanups.push(installPeerUpload(async (_device, _uri, metadata) => {
+      advance(37);
+      return buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' });
+    }));
+    if (route === 'encrypted') cleanups.push(installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async () => { advance(37); return { key: 'agent-net-v3/synthetic', sha256: 'a'.repeat(64) }; },
+    }));
+    const view = pipeline({
+      snapshotFile: async uri => { advance(11); return { uri, size }; },
+      readFileChunk: async () => { advance(23); return Buffer.alloc(size).toString('base64'); },
+      apiFetch: presign(),
+      uploadFile: async () => { advance(37); return { status: 200 }; },
+    }, size);
+    view.add('synthetic-host');
+    expect(await view.controller.waitForIdle()).toEqual({ failedCount: 0 });
+    const trace = expect.any(Number);
+    expect(sink).toHaveBeenCalledWith('debug', 'files', ['attachment snapshot', { trace, ms: 11 }]);
+    const id = sink.mock.calls.find(([, , args]) => args[0] === 'attachment snapshot')![2][1].trace;
+    if (route !== 'encrypted') expect(sink).toHaveBeenCalledWith('debug', 'files', ['attachment digest', { trace: id, ms: 23 }]);
+    expect(sink).toHaveBeenCalledWith('debug', 'files', ['attachment transfer', { trace: id, route }]);
+    expect(sink).toHaveBeenCalledWith('debug', 'files', ['attachment ready', expect.objectContaining({
+      trace: id, route, transferToReadyMs: 37, totalMs: route === 'encrypted' ? 48 : 71,
+    })]);
+    expect(JSON.stringify(sink.mock.calls)).not.toMatch(/clip\.mp4|file:\/\/|synthetic-host/);
+  });
+
   it('withdraws the direct percentage when the encrypted cloud route takes over', async () => {
     let lateDirect!: Report;
     const cloudStarted = gate();
@@ -314,6 +439,66 @@ describe('pending upload progress after the transfer', () => {
     const next = () => new Promise<void>((resolve) => { waiting.push(resolve); });
     return { ...view, calls, next };
   }
+
+  it('times inactivity per file, including progress below one percent and final processing', async () => {
+    vi.useFakeTimers();
+    const copying = gate();
+    const copied = gate();
+    const view = manual(async () => { copying.resolve(); await copied.promise; });
+    const started = view.next();
+    view.add();
+    await started;
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(view.current()?.stalled).toBeFalsy();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(view.current()?.stalled).toBe(true);
+    const call = view.calls[0]!;
+    call.report(10, SIZE);
+    expect(view.current()?.stalled).toBeFalsy();
+    await vi.advanceTimersByTimeAsync(20_000);
+    call.report(11, SIZE);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(view.current()?.stalled).toBeFalsy();
+    call.report(11, SIZE);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(view.current()?.stalled).toBe(true);
+    call.finish();
+    await copying.promise;
+    expect(view.shown()).toBe('processing');
+    expect(view.current()?.stalled).toBeFalsy();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(view.current()?.stalled).toBe(true);
+    copied.resolve();
+    expect(await view.controller.waitForIdle()).toEqual({ failedCount: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('forgets a stalled file on cancel, failure and retry', async () => {
+    vi.useFakeTimers();
+    const view = manual();
+    const started = view.next();
+    view.add();
+    await started;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(view.current()?.stalled).toBe(true);
+    view.controller.remove(view.localId());
+    const again = view.next();
+    view.add();
+    await again;
+    expect(view.current()?.stalled).toBeFalsy();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(view.current()?.stalled).toBe(true);
+    view.calls[1]!.fail();
+    expect(await view.controller.waitForIdle()).toEqual({ failedCount: 1 });
+    expect(view.current()?.stalled).toBeFalsy();
+    const retry = view.next();
+    view.controller.retry(view.localId(), { token: 'synthetic' });
+    await retry;
+    expect(view.current()?.stalled).toBeFalsy();
+    view.controller.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it('shows processing while the local copy runs and ignores callbacks from the finished transfer', async () => {
     const copying = gate();

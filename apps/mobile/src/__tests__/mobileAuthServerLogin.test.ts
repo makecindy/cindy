@@ -858,10 +858,15 @@ describe('fresh personal login enterprise suggestion boundaries', () => {
     const body = source.slice(start, source.indexOf('const refresh = useCallback', start));
     const discovery = body.indexOf('await discoverPersonalLoginOrganization');
     const guard = body.indexOf('assertLoginFlowCurrent(expectedLoginFlowEpoch)', discovery);
-    const prompt = body.indexOf('pendingPersonalLoginRef.current = { outcome, realm: personalRealm }');
+    const prompt = body.indexOf('pendingPersonalLoginRef.current = {', guard);
+    const promptEnd = body.indexOf('};', prompt);
     expect(discovery).toBeGreaterThan(-1);
     expect(guard).toBeGreaterThan(discovery);
     expect(prompt).toBeGreaterThan(guard);
+    expect(promptEnd).toBeGreaterThan(prompt);
+    const promptBlock = body.slice(prompt, promptEnd);
+    expect(promptBlock).toContain('outcome,');
+    expect(promptBlock).toContain('realm: personalRealm,');
     expect(body.slice(discovery, prompt)).not.toContain('pendingAuthRealmRef.current =');
     expect(body).toContain('personalLoginAvailable: true');
     expect(body).toContain('pendingPersonalLoginRef.current = null');

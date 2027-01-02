@@ -16,6 +16,7 @@ import {
   type SparseProfilesSnapshot,
   type SuggestNameSnapshot,
 } from '../useWorktreeQueries';
+import { trustRepository } from '@/lib/__tests__/repositoryTrustFixture';
 
 const REPO_A = {
   gitInstalled: true,
@@ -157,6 +158,33 @@ describe('useDetectCwd', () => {
       await vi.advanceTimersByTimeAsync(30_000);
     });
     expect(worktreeDetectCwd).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the result read after trust when an earlier read finishes last', async () => {
+    const untrusted = { gitInstalled: true, isGitRepo: false, isInsideWorktree: false };
+    const early = Promise.withResolvers<typeof untrusted>();
+    const worktreeDetectCwd = vi.fn().mockReturnValueOnce(early.promise).mockResolvedValueOnce(REPO_A)
+      .mockReturnValue(new Promise(() => {}));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { worktreeDetectCwd } });
+
+    const first = renderHook(() => useDetectCwd('/trusted-later'));
+    await act(() => trustRepository('/trusted-later'));
+    expect(first.result.current.data).toEqual(REPO_A);
+    await act(async () => early.resolve(untrusted));
+    expect(first.result.current.data).toEqual(REPO_A);
+    first.unmount();
+
+    const reopened = renderHook(() => useDetectCwd('/trusted-later'));
+    expect(reopened.result.current.data).toEqual(REPO_A);
+  });
+
+  it('does not read a folder on another computer again after a local trust decision', async () => {
+    const invoke = vi.fn().mockResolvedValue(REPO_A);
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { deviceLink: { invoke } } });
+    renderHook(() => useDetectCwd('/remote-repo', 'device-a'));
+    await waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+    await act(() => trustRepository());
+    expect(invoke).toHaveBeenCalledOnce();
   });
 
   it('defers scheduled retry while the window is hidden and resumes when visible again', async () => {

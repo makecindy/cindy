@@ -28,6 +28,33 @@ describe('shared scheduler event projection', () => {
     });
   });
 
+  it('keeps manual fire timing and refreshes the schedule list when a start is reverted', () => {
+    expect(projectScheduleEvent({
+      type: 'fired', scheduleId: 's1', runId: 'r1', lastFiredAt: 20,
+    })).toMatchObject({
+      event: { type: 'fired', scheduleId: 's1', runId: 'r1', lastFiredAt: 20 },
+      refresh: { scheduleList: true },
+    });
+    expect(normalizeSchedulerEvent({
+      type: 'fired', scheduleId: 's1', runId: 'r1', lastFiredAt: Number.NaN,
+    })).toEqual({ type: 'fired', scheduleId: 's1', runId: 'r1' });
+    expect(projectScheduleEvent({
+      type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20, lastFiredAt: 10 },
+    })).toMatchObject({
+      event: { type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20, lastFiredAt: 10 } },
+      refresh: { scheduleList: true },
+    });
+    expect(projectScheduleEvent({
+      type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20 },
+    })).toMatchObject({
+      event: { type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20 } },
+      refresh: { scheduleList: true },
+    });
+    expect(normalizeSchedulerEvent({
+      type: 'deferred', scheduleId: 's1', runId: 'r1', revertedFire: { firedAt: 20, lastFiredAt: Number.NaN },
+    })).toEqual({ type: 'deferred', scheduleId: 's1', runId: 'r1' });
+  });
+
   it('routes changed and ready events to schedule-list refreshes', () => {
     expect(projectScheduleEvent({ type: 'ready' }).refresh).toEqual({
       runRefresh: { mode: 'none' },

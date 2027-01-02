@@ -1,6 +1,6 @@
 export { AgentNetSocket, type AgentNetSocketOptions } from './socket.js';
 export { AgentNetWorkerSocket, type AgentNetAppSocket } from './workerSocket.js';
-export type { PeerRule } from './socketPorts.js';
+export type { PeerDialReport, PeerRule } from './socketPorts.js';
 export { startRelayGateway } from './gateway.js';
 export { createCoreTransport, decideAutoPreferRelay } from './transport.js';
 export { createPortMapSession, type PortMapDeps, type PortMappingResult, type PortMapSession } from './portMap.js';
@@ -27,6 +27,7 @@ export { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, build
 export {
   AgentNetSessionLinks, agentNetRequestLane, agentNetSessionLane, isSessionUnlinkedPushChannel, type AgentNetSessionLinksOptions,
 } from './session/sessionLinks.js';
+export { RETURN_TRAFFIC_LOG_SCOPE } from './session/returnTraffic.js';
 export { isDeviceLinkDrainedForHandoff, outboundOnSession, routeSessionPeers, type RouteSessionPeersOptions } from './session/sessionRouting.js';
 export {
   PEER_LINK_CONNECTION_METHODS, PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS, PEER_LINK_MERGED_METHODS, PEER_LINK_ROUTED_METHODS, SESSION_INVOKE_REPLAY,

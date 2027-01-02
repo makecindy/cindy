@@ -37,6 +37,7 @@ export function useNetworkProtocolNotice(
   const [rejoining, setRejoining] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const refused = v2.enabled && v2.identityRefused === true;
+  const untrustedEnrollment = refused && v2.identityRefusedReason === 'enrollment-untrusted';
   const unreadable = Boolean(v2.localCredentialsUnreadable)
     || (refused && v2.identityRefusedReason === 'identity-unreadable');
 
@@ -67,7 +68,7 @@ export function useNetworkProtocolNotice(
       } else if (agentNet === 'requires-approval') {
         showRejoinGuidance();
       } else {
-        toast.error(t('settings.devices.rejoin.doneWithoutAgentNet'));
+        toast.error(t(untrustedEnrollment ? 'settings.devices.rejoin.failed' : 'settings.devices.rejoin.doneWithoutAgentNet'));
       }
     } catch (error) {
       const code = extractIpcError(error)?.code;
@@ -99,13 +100,14 @@ export function useNetworkProtocolNotice(
     }
     if (refused) {
       const needsApproval = v2.identityRefusedReason === 'reenrollment-approval';
+      const messageKey = needsApproval
+        ? v2.onlyEncrypted ? `${k}.rejoinGuide.reason` : `${k}.refusedNeedsApproval`
+        : `${k}.refused`;
       return {
         kind: 'refused',
-        text: t(
-          needsApproval
-            ? v2.onlyEncrypted ? `${k}.rejoinGuide.reason` : `${k}.refusedNeedsApproval`
-            : `${k}.refused`,
-        ),
+        text: untrustedEnrollment
+          ? t('statusDevices.self.issue.enrollment-untrusted.line')
+          : t(messageKey),
         detail: needsApproval ? guidance?.message ?? t(`${k}.refusedRejoinRequiresRemoval`) : null,
         action: typeof window.electronAPI?.deviceLink?.rejoin === 'function'
           ? {

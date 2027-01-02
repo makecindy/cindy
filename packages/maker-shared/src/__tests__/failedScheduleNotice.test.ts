@@ -1,3 +1,4 @@
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '../modelAccessError';
 import { describe, expect, it } from 'vitest';
 import {
   activeScheduleFailures,
@@ -369,6 +370,38 @@ describe('historical schedule failure notice', () => {
   ])('classifies model overload messages strictly: %s -> %s', (message, expected) => {
     expect(isScheduleModelOverloaded(message)).toBe(expected);
   });
+  it.each([CODEX_MODEL_ACCESS_DENIED_MESSAGE, CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)',
+    'scheduled task auto-resume failed: ' + CODEX_MODEL_ACCESS_DENIED_MESSAGE,
+  ])('keeps Codex model access denial distinct in schedule failures (%s)', errorMsg => {
+    const failed = { ...run, failureKind: 'execution' as const, errorMsg };
+    expect(classifyScheduleFailureReason(failed)).toEqual({
+      category: 'model-access-denied', errorCode: 'MODEL_SELECTION_UNAVAILABLE',
+    });
+    expect(scheduleFailureMessageKey(failed)).toBe('modelAccessDenied');
+    expect(scheduleFailureMessageKey({ ...run, errorMsg })).toBe('modelAccessDenied');
+    expect(scheduleFailureMessageKey({ ...failed, failureKind: 'precheck' })).toBe('precheck');
+    expect(classifyScheduleFailureReason({ ...failed, preRunBlocked: true }).category).toBe('precheck');
+    const latestFailedRun = { ...failed, finishedAt: 200 };
+    expect(shouldShowFailedScheduleNotice({ ...visible, latestFailedRun })).toBe(true);
+    expect(shouldShowFailedScheduleNotice({
+      ...visible, latestFailedRun, activeTurnStartedAt: 220, lastTurnEndedAt: 230,
+    })).toBe(false);
+  });
+
+  it('localizes Codex model access denial in mobile automation run details', () => {
+    const summary = summarizeRun({
+      id: 'r1', scheduleId: 's1', status: 'failed', firedAt: 10, errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE,
+    }, 20, { translate: key => key });
+    expect(summary.detail).toBe('session.tail.modelAccessDenied');
+  });
+
+  it('does not infer model access denial from status or model selection code alone', () => {
+    for (const errorMsg of ['Forbidden (HTTP 403)', '[MODEL_SELECTION_UNAVAILABLE] Model not found']) {
+      expect(classifyScheduleFailureReason({ errorMsg }).category).not.toBe('model-access-denied');
+      expect(scheduleFailureMessageKey({ ...run, errorMsg })).toBe('text');
+    }
+  });
+
   it('explains an unconfirmed execution catalog without reclassifying prechecks', () => {
     const errorMsg = '[MODEL_CATALOG_UNCONFIRMED] Model list could not be confirmed';
     expect(scheduleFailureMessageKey({ ...run, errorMsg })).toBe('modelCatalogUnconfirmed');
@@ -546,6 +579,18 @@ describe('historical schedule failure notice', () => {
     ],
   ])('classifies failure cause upfront: %s', (_label, input, expected) => {
     expect(classifyScheduleFailureReason(input, 1_000_000)).toEqual(expected);
+  });
+
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps subscription guidance for a Pi pool miss wrapped by auto-resume, IPC, and %s', code => {
+    const miss = "Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.";
+    const errorMsg = `scheduled task auto-resume failed: [IPC_ERROR] ${code}: ${miss}`;
+    const t = (key: string) => key;
+    expect(classifyScheduleFailureReason({ errorMsg })).toEqual({ category: 'subscription-auth' });
+    expect(localizeScheduleSubscriptionError({ errorMsg }, t)).toBe('chat.subscriptionAccountError.poolUnavailable');
+    for (const other of [miss.replace('chatgpt/', 'xai/'), 'Upstream said: ' + miss, miss + ' More details']) {
+      expect(classifyScheduleFailureReason({ errorMsg: other })).toEqual({ category: 'execution' });
+      expect(localizeScheduleSubscriptionError({ errorMsg: other }, t)).toBeNull();
+    }
   });
 
   it('localizes subscription errors on execution runs but ignores precheck output', () => {

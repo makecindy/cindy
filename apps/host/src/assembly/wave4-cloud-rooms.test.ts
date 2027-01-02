@@ -50,9 +50,13 @@ async function createD1Fixture(context: TestContext, mode: 'cloud' | 'local' = '
   t.after(() => assert.deepEqual(mismatches, []));
 
   const d1 = {
+    mainRead: '1',
     selfRole: 'owner' as 'owner' | 'member',
     roomArchived: false,
     roomDissolvedAt: null as string | null,
+    pendingRoomId: randomUUID(),
+    joinRequestId: randomUUID(),
+    applicantActorId: randomUUID(),
     peerCloseEpoch: 0,
     provideCloseEpoch: true,
     remoteResponder: null as ((peer: string, url: string) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string } }>) | null,
@@ -189,7 +193,7 @@ async function createD1Fixture(context: TestContext, mode: 'cloud' | 'local' = '
             groupOwnerTransferLeave: 1, groupMemberAvatar: 1, groupAvatar: 1, messageReaders: 1, groupNotificationSettings: 1,
             groupMemberInvites: 1, groupMemberMentionAll: 1, groupMentionAudiences: 1, personalMentionHistory: 1,
             groupPublicAddress: 1, groupThreadIndex: 1, groupBotReplyInThread: 1, groupTopicMode: 1, groupMessageDelete: 1,
-            groupSlowmode: 1, groupTopicLock: 1, personalMask: 1, groupAssistant: 1, groupAssistantDevice: 1,
+            groupSlowmode: 1, groupTopicLock: 1, personalMask: 1, groupAssistant: 1, groupAssistantDevice: 1, groupJoinControl: 1,
           },
         };
       }
@@ -207,9 +211,9 @@ async function createD1Fixture(context: TestContext, mode: 'cloud' | 'local' = '
             chat_mode: 'topic', public_address: null, response_mode: 'mentioned', speaking_mode: 'auto', created_at: topicRoot.createdAt,
           },
           members: makeMembers(),
-          messages: [{ ...topicRoot, deleted: false, locked: false }],
+          messages: [{ ...topicRoot, seq: isDirect ? topicRoot.seq : '5', deleted: false, locked: false }],
           cursor: '5',
-          reads: [{ thread_key: 'main', read_seq: '1' }],
+          reads: [{ thread_key: 'main', read_seq: d1.mainRead }],
         };
       }
       if (route === `/conversations/${groupId}/mask`) {
@@ -230,6 +234,37 @@ async function createD1Fixture(context: TestContext, mode: 'cloud' | 'local' = '
       if (route === `/conversations/${groupId}/invite-links`) { options.beforeDispatch?.(); return { token: 'B'.repeat(43), expiresAt: '2026-12-31T00:00:00.000Z', reusable: true }; }
       if (route === `/conversations/${groupId}/invite-links/revoke`) { options.beforeDispatch?.(); return { revoked: true }; }
       if (route === '/invite-links/accept' || route === '/public-addresses/join') { options.beforeDispatch?.(); return { groupId }; }
+      if (route === '/invite-links/request' || route === '/public-addresses/request') {
+        options.beforeDispatch?.();
+        return { groupId: d1.pendingRoomId, status: 'pending', requestId: d1.joinRequestId, expiresAt: '2026-12-31T00:00:00.000Z' };
+      }
+      if (route.startsWith(`/conversations/${groupId}/join-requests?`) && method === 'GET') {
+        return {
+          requests: [{
+            id: d1.joinRequestId,
+            groupId,
+            status: 'pending',
+            actorId: d1.applicantActorId,
+            displayName: 'Pending Applicant',
+            avatarUrl: null,
+            external: true,
+            sourceKind: 'invite_link',
+            note: 'hello',
+            createdAt: '2026-12-20T00:00:00.000Z',
+            expiresAt: '2026-12-31T00:00:00.000Z',
+          }],
+          hasMore: false,
+          nextBefore: null,
+        };
+      }
+      if (route === `/conversations/${groupId}/join-requests/${d1.joinRequestId}/decide` && method === 'POST') {
+        options.beforeDispatch?.();
+        return { decidedBy: self, finalStatus: 'approved', room: { id: groupId } };
+      }
+      if (route === `/conversations/${d1.pendingRoomId}/join-requests/mine` && method === 'DELETE') {
+        options.beforeDispatch?.();
+        return { finalStatus: 'withdrawn' };
+      }
       if (route === `/conversations/${groupId}/executions`) return [{ id: executionId, bot_id: assistantId, requester_id: self, status: 'queued', source_message_id: topicRoot.id, run_epoch: 1 }];
       if (route === `/conversations/${groupId}/list-state`) { options.beforeDispatch?.(); return { conversationId: groupId, hidden: true, revision: 1 }; }
       if (route.startsWith('/conversation-list-state')) return [];
@@ -434,6 +469,12 @@ test('non-manager permissions, device rejection, WS demotion, account switch, an
   f.d1.selfRole = 'member';
   const win = await f.openProxyWindow('main');
 
+  const read = { groupId: f.groupId, action: { type: 'read', messageId: f.rootId, readSeq: '5' } };
+  assert.deepEqual(await win.proxyCall('maker:chat-server:manage', [read]), { ok: true });
+  assert.deepEqual(f.writes, [{ operationId: `read-main:${f.groupId}:5`, readSeq: '5' }]);
+  f.d1.mainRead = '5';
+  assert.deepEqual(await win.proxyCall('maker:chat-server:manage', [read]), { ok: true });
+  assert.equal(f.writes.length, 1);
   assert.deepEqual((await win.call('maker:chat-server:manage', [{ groupId: f.groupId, action: { type: 'notifications', mode: 'mentions' } }])).body.result, { ok: true });
   assert.equal((await win.call('maker:chat-server:manage', [{ groupId: f.groupId, action: { type: 'update', name: 'Hijack', topic: '', description: '', expectedRevision: 2 } }])).status, 403);
   assert.equal((await win.post('maker:chat-server:status', { args: [] }, 'unregistered-doc')).status, 403);
@@ -461,4 +502,48 @@ test('non-manager permissions, device rejection, WS demotion, account switch, an
     assert.ok(slow && slow.first.some(ms => ms > 0), 'expected positive slow-fs business delay');
     t.diagnostic(`slow-fs rooms seed=${slow.seed} ops=${slow.first.length} max=${Math.max(...slow.first)}ms`);
   }
+});
+
+test('join-control Host IPC workflows succeed end-to-end with strict result contracts and non-member withdrawal', async t => {
+  const f = await createD1Fixture(t, 'cloud');
+  const win = await f.openProxyWindow('main');
+
+  const requested = await win.proxyCall<{ ok: true; groupId: string; status?: string; requestId?: string; expiresAt?: string | null }>(
+    'maker:chat-server:acceptInvite',
+    [{ link: f.shareLink, clientId: randomUUID(), mode: 'request', note: 'hello team' }],
+  );
+  assert.deepEqual(requested, {
+    ok: true,
+    groupId: f.d1.pendingRoomId,
+    status: 'pending',
+    requestId: f.d1.joinRequestId,
+    expiresAt: '2026-12-31T00:00:00.000Z',
+  });
+
+  const withdrawn = await win.proxyCall<{ ok: true }>(
+    'maker:chat-server:manage',
+    [{ groupId: f.d1.pendingRoomId, action: { type: 'withdrawJoinRequest' } }],
+  );
+  assert.deepEqual(withdrawn, { ok: true });
+
+  const listed = await win.proxyCall<{ ok: true; joinRequests?: { requests: Array<{ id: string; displayName: string }> } }>(
+    'maker:chat-server:manage',
+    [{ groupId: f.groupId, action: { type: 'listJoinRequests', status: 'pending', limit: 20 } }],
+  );
+  assert.equal(listed.ok, true);
+  assert.equal(listed.joinRequests?.requests.length, 1);
+  assert.equal(listed.joinRequests?.requests[0]?.id, f.d1.joinRequestId);
+  assert.equal(listed.joinRequests?.requests[0]?.displayName, 'Pending Applicant');
+
+  const decided = await win.proxyCall<{ ok: true; decidedBy?: string | null; finalStatus?: string }>(
+    'maker:chat-server:manage',
+    [{ groupId: f.groupId, action: { type: 'decideJoinRequest', requestId: f.d1.joinRequestId, decision: 'approve' } }],
+  );
+  assert.equal(decided.ok, true);
+  assert.equal(decided.finalStatus, 'approved');
+  assert.equal('room' in decided, false);
+
+  f.d1.selfRole = 'member';
+  assert.equal((await win.call('maker:chat-server:manage', [{ groupId: f.groupId, action: { type: 'listJoinRequests', status: 'pending' } }])).status, 403);
+  assert.equal((await win.call('maker:chat-server:manage', [{ groupId: f.groupId, action: { type: 'decideJoinRequest', requestId: f.d1.joinRequestId, decision: 'reject' } }])).status, 403);
 });

@@ -1,3 +1,4 @@
+import { piSubagentInputResponse } from './subagent-response.js';
 import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -11,8 +12,8 @@ import {
 } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { splitJsonlLines } from '../shared/jsonl-lines.js';
 
 import type {
   SubagentControlAction,
@@ -142,6 +143,15 @@ export interface PiSubagentUsageSegmentStatus {
   requestedAt?: number;
 }
 
+interface PiSubagentRequest {
+  id: string;
+  method: string;
+  title?: string;
+  message?: string;
+  placeholder?: string;
+  expiresAt?: number;
+}
+
 export interface PiSubagentTaskStatus {
   childId: string;
   sessionId: string;
@@ -165,13 +175,8 @@ export interface PiSubagentTaskStatus {
   outputTruncated?: boolean;
   resultReady?: boolean;
   error?: string;
-  pendingApproval?: {
-    id: string;
-    method: string;
-    title?: string;
-    message?: string;
-    placeholder?: string;
-  };
+  pendingApproval?: PiSubagentRequest;
+  pendingInternalRequests?: PiSubagentRequest[];
   startedAt?: number;
   endedAt?: number;
 }
@@ -1496,22 +1501,12 @@ export async function readPiSubagentTranscriptPage(
     if (start > opened.size) throw new Error('PI Subagent transcript cursor exceeds file size');
     let offset = start;
     const input = createReadStream(opened.file, { encoding: 'utf8', start });
-    const lines = createInterface({ input, crlfDelay: Infinity });
-    try {
-      for await (const line of lines) {
-        const lineOffset = offset;
-        offset += Buffer.byteLength(line, 'utf8') + 1;
-        const entry = transcriptEntry(generation, lineOffset, line);
-        if (entry) entries.push(entry);
-        if (entries.length >= limit) {
-          lines.close();
-          input.destroy();
-          break;
-        }
-      }
-    } finally {
-      lines.close();
-      input.destroy();
+    for await (const { line, endingBytes } of splitJsonlLines(input)) {
+      const lineOffset = offset;
+      offset += Buffer.byteLength(line, 'utf8') + endingBytes;
+      const entry = transcriptEntry(generation, lineOffset, line);
+      if (entry) entries.push(entry);
+      if (entries.length >= limit) break;
     }
     cursorIndex = index;
     cursorOffset = offset;
@@ -1609,7 +1604,7 @@ async function writeRunControl(
     childId?: string;
     approvalId?: string;
     confirmed?: boolean;
-    value?: string;
+    value?: string | null;
   } = {},
 ): Promise<{ requestId: string; receiptFile: string }> {
   const requestId = randomUUID();
@@ -1627,7 +1622,7 @@ async function writeRunControl(
     ...(options.childId ? { childId: options.childId } : {}),
     ...(options.approvalId ? { approvalId: options.approvalId } : {}),
     ...(typeof options.confirmed === 'boolean' ? { confirmed: options.confirmed } : {}),
-    ...(typeof options.value === 'string' ? { value: options.value } : {}),
+    ...(options.value === null ? { cancelled: true } : typeof options.value === 'string' ? { value: options.value } : {}),
     acknowledge: true,
     requestedAt,
   });
@@ -1746,10 +1741,7 @@ export async function controlPiSubagentRuns(
     action === 'approval'
     && (
       !options.approvalId
-      || (
-        typeof options.confirmed !== 'boolean'
-        && (typeof options.value !== 'string' || options.value.length === 0 || options.value.length > 64)
-      )
+      || (typeof options.confirmed !== 'boolean' && typeof options.value !== 'string')
     )
   ) {
     throw new Error('approval requires approvalId and a confirmed or value response');
@@ -1758,19 +1750,23 @@ export async function controlPiSubagentRuns(
     (run) => {
       if (!matchesRunReference(run, id) || isPiSubagentTerminal(run.state)) return false;
       if (options.runtimeOwnerId !== undefined && run.runtimeOwnerId !== options.runtimeOwnerId) return false;
-      if (!options.childId) return true;
+      if (!options.childId || action === 'approval') return true;
       const task = run.tasks.find((candidate) => candidate.childId === options.childId);
       if (!task) return false;
-      if (action === 'approval') {
-        return task.pendingApproval?.id === options.approvalId;
-      }
       if (action === 'steer' && task.resultReady === true) return false;
       return task.status === 'queued' || task.status === 'running';
     },
   );
   const written = await Promise.all(runs.map(async (run) => {
+    const pending = action === 'approval' ? run.tasks
+      .filter(task => !options.childId || task.childId === options.childId)
+      .flatMap(task => [task.pendingApproval, ...(Array.isArray(task.pendingInternalRequests) ? task.pendingInternalRequests : [])])
+      .find(request => request?.id === options.approvalId) : undefined;
+    if (action === 'approval' && !pending) return null;
+    const response = pending && typeof options.value === 'string'
+      ? { ...options, value: piSubagentInputResponse(pending.title, options.value) } : options;
     if (options.beforeMailboxWrite && !options.beforeMailboxWrite()) return null;
-    return { run, request: await writeRunControl(root, run.runId, action, options) };
+    return { run, request: await writeRunControl(root, run.runId, action, response) };
   }));
   options.onMailboxWritesSettled?.();
   const outcomes = await Promise.all(written.map(async (entry) => {

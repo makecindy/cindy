@@ -1,6 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { apiFetchRaw } from '@/api/client';
+import { endRemoteAccess } from '@cindy/maker-shared/remote-access-scope';
+import { endSharedTaskAccess } from '@/device-link/remoteAccessTargets';
+import { __testing as authOwnerTesting, rememberMobileAccessToken, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { apiFetchRaw, registerAccountUnavailableHandler } from '@/api/client';
 import { clearMobileAgentNetMediaRoutes, resetMobileAgentNetMediaRoutes } from '@/device-link/agentNetMediaRouteStore';
 import { installPeerStreamTransport, installPeerUpload } from '@/device-link/peerFileRegistry';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
@@ -156,6 +158,21 @@ describe('mobileAttachmentUpload', () => {
       body: { size: 10, ext: 'png', contentType: 'image/png', sharedTaskId: 'task' },
     }));
   });
+  it.each([
+    ['another computer is revoked', undefined, () => endRemoteAccess('other-device'), 2],
+    ['the shared task is left', 'shared-1', () => endSharedTaskAccess('shared-1'), 1],
+    ['another shared task is left', 'shared-1', () => endSharedTaskAccess('shared-2'), 2],
+  ] as const)('decides whether to retry a presign when %s', async (_name, sharedTaskId, change, attempts) => {
+    const apiFetch = vi.fn(async () => {
+      if (apiFetch.mock.calls.length === 1) setTimeout(change, 0);
+      throw new Error('NETWORK_UNAVAILABLE');
+    });
+    await expect(presignMobileAttachmentUpload({ name: 'file.png', size: 10, mimeType: 'image/png' }, {
+      token: 'synthetic', sharedTaskId, deps: { apiFetch: apiFetch as never },
+    })).rejects.toThrow('NETWORK_UNAVAILABLE');
+    expect(apiFetch).toHaveBeenCalledTimes(attempts);
+  });
+
   it('requests a device-link media presign-put with desktop-compatible file metadata', async () => {
     const apiFetch = vi.fn(async () => ({
       putUrl: 'https://oss.example/upload',
@@ -826,6 +843,34 @@ describe('mobileAttachmentUpload', () => {
       token: 'token-1',
       body: { key: 'cindy/device-link/user-1/photo.png' },
     });
+  });
+
+  it('does not sign out the new account when discarding with the old token reports it unavailable', async () => {
+    const signOut = vi.fn();
+    const dispose = registerAccountUnavailableHandler(signOut);
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ error: { code: 'ACCOUNT_UNAVAILABLE' } }), { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const path = buildAttachmentOssRef({ ossKey: 'cindy/device-link/user-1/photo.png' });
+    const discard = async (token: string) => {
+      fetchMock.mockClear();
+      discardMobileUploadedAttachment({ path }, { getToken: async () => token });
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    try {
+      setMobileAuthOwner('account-a');
+      rememberMobileAccessToken('token-a');
+      setMobileAuthOwner('account-b');
+      rememberMobileAccessToken('token-b');
+      await discard('token-a');
+      expect(signOut).not.toHaveBeenCalled();
+      await discard('token-b');
+      expect(signOut).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+      authOwnerTesting.reset();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('does not call the media DELETE endpoint for non-OSS attachments or when delete fails', async () => {

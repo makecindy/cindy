@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { messageSenderDisplay, type MessageSender } from '@cindy/maker-shared/message-sender';
 
+import { useWorkerReports } from '@/hooks/useChatLayoutPreference';
 import { AgentMessage } from './AgentMessage';
 import { useAgentSenderContext } from './agentMessageSender';
 import { ChatSessionFileProvider } from './ChatSessionFileContext';
@@ -23,11 +24,15 @@ export function UserAgentMessage({
   actions?: ReactNode;
   footer?: ReactNode;
 }) {
+  const reports = useWorkerReports();
+  const oneLine = reports === 'oneLine' && (sender.kind === 'worker' || sender.kind === 'workers');
   const display = useMemo(() => messageSenderDisplay(sender, text), [sender, text]);
   const { open, fileContext } = useAgentSenderContext(sender, hostSessionId);
   const reportFileContext = useMemo(() => ({ ...fileContext, disableFileSidebar: true }), [fileContext]);
   return (
     <AgentMessage
+      key={oneLine ? 'oneLine' : 'preview'}
+      oneLine={oneLine}
       sender={sender}
       display={display}
       open={open}

@@ -40,6 +40,7 @@ export function bindDesktopImRuntime(): void {
     personalTransport: channel => channel === 'discord' ? discordIm : channel === 'feishu' ? feishuIm
       : channel === 'telegram' ? telegramIm : undefined,
     maker: () => getMaker(),
+    isExecutionPaused: id => sessionControl.isSessionExecutionPaused(id),
     createSession: options => sessionControl.bootstrapImSession(options),
     listProviders: allowSideEffects => getDesktopProviderService().listProviders({ allowSideEffects }),
     async prepareModelVisibility() {
@@ -63,7 +64,7 @@ export function bindDesktopImRuntime(): void {
     resolveLenientSessionRoute: (...args) => resolveLenientSessionRoute(...args),
     resolveNewTaskDefaultModelRoute: (...args) => resolveNewTaskDefaultModelRoute(...args),
     listPluginEngineViews: () => listPluginEngineViews(),
-    listPluginEngineViewsForAdmission: providerId => listPluginEngineViewsForAdmission(providerId),
+    listPluginEngineViewsForAdmission: (providerId, model) => listPluginEngineViewsForAdmission(providerId, model),
     readRemoteProviderViews: deviceId => readDeviceProviderViews(remoteBackgroundInvoke, deviceId),
     readRemoteProviderRoute: route => readImRemoteProviderRoute(route),
     async readRemotePluginEngines(deviceId, showRemoteError) {
