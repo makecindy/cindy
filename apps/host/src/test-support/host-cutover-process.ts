@@ -212,10 +212,10 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       import { captureCutoverStartup as realCapture, openProductionCutover as realOpen, listenForCutoverClient } from ${JSON.stringify(cutoverUrl)};
       import { admitHostProfile } from ${JSON.stringify(new URL('../agent/handover-admission.ts', import.meta.url).href)};
       import { CLIENT_REGISTRY_DIRECTORY } from ${JSON.stringify(new URL('../../../desktop/src/main/host-cutover-launch.ts', import.meta.url).href)};
-      import { bootNamed } from ${JSON.stringify(new URL('./boot-identity.ts', import.meta.url).href)};
+      import { bootNamed, windowsPortsNamed } from ${JSON.stringify(new URL('./boot-identity.ts', import.meta.url).href)};
       import { join } from 'node:path';
       ${PROXY_HELPER ? `import { userProcessTable } from ${JSON.stringify(cutoverUrl)};` : ''}
-      import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
+      import { acquireDesktopStartupBarrier, logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
       import { createLogger } from ${JSON.stringify(new URL('../../../desktop/src/main/logger.ts', import.meta.url).href)};
       const taskLog = message => { if (process.env.CINDY_HOST_TEST_TASK_LOG) createLogger('maker/s:' + process.env.CINDY_HOST_TEST_TASK_LOG).info(message); };
       const realProcesses = ${PROXY_HELPER ? 'userProcessTable' : 'null'};
@@ -233,11 +233,14 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
         return rows;
       };
       export async function captureCutoverStartup(profile, requested, windows) {
-        const snapshot = await realCapture(profile, requested, windows);
+        const boot = process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test';
+        const gate = process.platform === 'win32' ? { enabled: true, ports: windowsPortsNamed(boot, acquireDesktopStartupBarrier) } : windows;
+        logHostProcessEvent({ type: 'cutover_starting' });
+        const snapshot = await realCapture(profile, requested, gate);
         if (snapshot && !('linux' in snapshot) && !('windows' in snapshot)) {
           const booted = process.env.CINDY_HOST_TEST_BOOTED_AT_NS;
           return { ...snapshot, before: realProcesses ? ownProcesses(snapshot.before) : new Map(),
-            boot: { ...snapshot.boot, boot: bootNamed(process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test') },
+            boot: { ...snapshot.boot, boot: bootNamed(boot) },
             quietSinceBoot: !booted || BigInt(snapshot.revision) < BigInt(booted) };
         }
         return snapshot;
@@ -362,17 +365,39 @@ export async function createCredentialStore(options: { userDataDir?: string } = 
 
 export const createPreparedLinuxCredentialStore = (options: { userDataDir?: string } = {}) => createCredentialStore(options);
 
-export async function hostAuthFetch(input: string | URL | Request, _init?: RequestInit, beforeDispatch?: () => void): Promise<Response> {
+const firstOwner = process.env.CINDY_HOST_OWNER || 'host-process-owner';
+
+function signedInOwner(credential: unknown): string {
+  return /^(?:Bearer )?fixture-(?:access-token|refresh)-of-(.+)$/.exec(String(credential))?.[1] ?? firstOwner;
+}
+
+function credentialsOf(ownerId: string) {
+  const suffix = ownerId === firstOwner ? '' : `-of-${ownerId}`;
+  return { accessToken: `fixture-access-token${suffix}`, refreshToken: `fixture-refresh${suffix}` };
+}
+
+export async function hostAuthFetch(input: string | URL | Request, init?: RequestInit, beforeDispatch?: () => void): Promise<Response> {
   const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
-  const ownerId = process.env.CINDY_HOST_OWNER || 'host-process-owner';
+  const sent = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {};
+  const signingIn = url.pathname === '/api/auth/email/verify-code';
+  const ownerId = signingIn ? String(sent.email ?? sent.identifier).split('@')[0]
+    : signedInOwner(url.pathname === '/api/me' ? new Headers(init?.headers).get('authorization') : sent.refreshToken);
   const membership = { id: ownerId, kind: 'personal', role: 'owner', displayName: 'Host Fixture', email: null, orgId: null, orgName: null };
   if (url.origin === 'https://fixture.invalid' && url.pathname === '/api/auth/refresh') {
     beforeDispatch?.();
-    return Response.json({ accessToken: 'fixture-access-token', refreshToken: 'fixture-refresh', membership });
+    return Response.json({ ...credentialsOf(ownerId), membership });
   }
   if (url.origin === 'https://fixture.invalid' && url.pathname === '/api/me') {
     beforeDispatch?.();
     return Response.json({ membership, passportId: 'fixture-passport', identities: [membership] });
+  }
+  if (url.origin === 'https://fixture.invalid' && url.pathname === '/api/auth/providers') {
+    return Response.json({ region: process.env.CINDY_HOST_REGION === 'global' ? 'global' : 'cn', attribution: 'email', email: true, phone: false, social: [] });
+  }
+  if (url.origin === 'https://fixture.invalid' && url.pathname === '/api/auth/email/request-code') return Response.json({ status: 'sent' });
+  if (url.origin === 'https://fixture.invalid' && signingIn) {
+    beforeDispatch?.();
+    return Response.json({ status: 'ok', ...credentialsOf(ownerId), membership: { ...membership, passportId: `fixture-passport-of-${ownerId}` } });
   }
   logHostProcessEvent({ type: 'blocked_auth_request', origin: url.origin });
   throw new Error(`Unexpected authentication request in Host process fixture: ${url.origin}`);

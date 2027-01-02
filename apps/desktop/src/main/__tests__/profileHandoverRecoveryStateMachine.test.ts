@@ -133,7 +133,7 @@ async function createCutoverFixture(platform: 'win32' | 'darwin' | 'linux') {
         }>;
       }>('../../../../host/src/agent/windows-production-cutover');
       return openWindowsCutover(source, await captureWindowsStartup(source, probes),
-        () => ({ assertCurrent, signal: alive.signal, close() { alive.abort(); } }));
+        () => ({ assertCurrent, settleLock() {}, signal: alive.signal, close() { alive.abort(); } }));
     }
     if (platform === 'darwin') {
       const { openRebootWitness } = await vi.importActual<{ openRebootWitness(path: string): { close(): void } }>(

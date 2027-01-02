@@ -193,7 +193,7 @@ it('managedRoute(REBOOT) binds expectedReleaseFor(input) and blocks incompatible
       }>;
     }>('../../../../host/src/agent/windows-production-cutover');
     return openWindowsCutover(source, await captureWindowsStartup(source, probes),
-      () => ({ assertCurrent, signal: alive.signal, close() { alive.abort(); } }));
+      () => ({ assertCurrent, settleLock() {}, signal: alive.signal, close() { alive.abort(); } }));
   }
 
   const context = (overrides?: Partial<{ version: string; commit: string }>) => ({

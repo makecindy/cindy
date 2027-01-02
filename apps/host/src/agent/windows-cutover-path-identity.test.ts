@@ -312,7 +312,7 @@ test('G5 multi-process headless real path replacement, symlink, hardlink and man
   fs.symlinkSync(profileDir, symlinkProfile, process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(captureWindowsStartup(symlinkProfile, ports), { code: 'HANDOVER_UNVERIFIED' });
   await assert.rejects(
-    openWindowsCutover(symlinkProfile, snap, () => ({ signal: new AbortController().signal, assertCurrent() {}, close() {} })),
+    openWindowsCutover(symlinkProfile, snap, () => ({ signal: new AbortController().signal, assertCurrent() {}, settleLock() {}, close() {} })),
     { code: 'HANDOVER_UNVERIFIED' },
   );
 

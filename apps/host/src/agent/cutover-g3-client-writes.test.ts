@@ -534,9 +534,10 @@ test('G3 full multi-process same-directory handover: dual-window singleton, Chro
     { mode: 'dark', familyId: 'cindy' },
   );
 
+  const { registered, revision } = (await captureCutoverStartup(profile, true)) as typeof initial;
   const host2 = await openProductionCutover(
     profile,
-    { ...boot2, revision: String(fs.lstatSync(profile, { bigint: true }).ctimeNs) },
+    { ...boot2, registered, revision },
     noopBarrier,
     emptyInv,
   );

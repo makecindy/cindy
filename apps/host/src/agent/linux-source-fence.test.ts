@@ -4,7 +4,6 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -19,19 +18,11 @@ import { enterLegacyWriter, WRITER_ADMISSION_LEDGER_FILE, WRITER_ADMISSION_MARKE
 import { admitHostProfile } from './handover-admission.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import { authenticateCutoverClient, retireDesktopTransports } from '../../../desktop/src/main/host-cutover-launch.js';
+import { settleLocalProfileMigrationLock } from '../../../desktop/src/main/localProfileDataMigration.js';
 import { linuxCutoverPaths, linuxDesktopTarget, publishLinuxRetirement } from '../../../desktop/src/main/linuxCutoverBinding.js';
+import { registerDesktop } from '../test-support/register-desktop.js';
 import { openLinuxCutover } from './linux-production-cutover.js';
 import { captureCutoverStartup, listenForCutoverClient, startHostProfileCutover } from './production-cutover.js';
-
-async function registerDesktop(profile: string) {
-  const hook = registerHooks({ resolve(specifier, context, next) {
-    return next(specifier === 'original-fs' ? 'node:fs' : specifier, context);
-  } });
-  try {
-    const { beginDesktopDevInstance } = await import('../../../desktop/src/main/devStartupStatus.js');
-    return await beginDesktopDevInstance({ userDataDir: profile, dbFilePrefix: 'cindy', rootDir: profile, passive: false, isolated: false });
-  } finally { hook.deregister(); }
-}
 
 function fixture(t: TestContext, publish = true) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'cutover-source-')));
@@ -180,8 +171,18 @@ test('Linux retries interrupted import and publication, denies released registra
         const token = 'dedicated-target-fixture';
         writeFileSync(join(paths.target, 'host-api-token'), token, { mode: 0o600 });
         const endpoint = { instanceId: randomUUID(), baseUrl: 'http://127.0.0.1:18080', pid: process.pid };
-        const close = await listenForCutoverClient(occupancy.admission!, endpoint, token, async () => undefined);
+        const lock = join(paths.target, 'cindy-local-v1.local-profile-migration.json.mutation-lock.sqlite');
+        const leftover = lock + '-journal';
+        assert.equal(existsSync(lock), false);
+        chmodSync(paths.target, 0o500);
+        try { await assert.rejects(listenForCutoverClient(occupancy.admission!, endpoint, token, async () => live.clientBarrier), { code: 'HANDOVER_UNVERIFIED' }); }
+        finally { chmodSync(paths.target, 0o700); }
+        live.cutover.assertCurrent();
+        writeFileSync(leftover, Buffer.alloc(512));
+        const close = await listenForCutoverClient(occupancy.admission!, endpoint, token, async () => live.clientBarrier);
         try {
+          assert.deepEqual([existsSync(leftover), lstatSync(lock).size], [false, 0]);
+          assert.equal(settleLocalProfileMigrationLock(paths.target, 'cindy'), 'acquired');
           await assert.rejects(authenticateCutoverClient(paths.source, endpoint));
           const grant = await authenticateCutoverClient(linuxDesktopTarget(paths, paths.source)!, endpoint);
           assert.equal(grant.directory, join(paths.target, 'host-client-singleton'));
