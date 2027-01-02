@@ -628,12 +628,16 @@ function cindyApiErrorReason(status: number, body: string): NonSecretErrorSignal
   return 'upstream-http-error';
 }
 
+const NATIVE_PROVIDER_REJECTED_RE =
+  /\bNative provider request failed\s+\[phase=(?:adapter-event|stream-read); HTTP (400); category=request_rejected;[^\]\r\n]{0,200}\]/i;
+
 export function extractNonSecretErrorSignals(input: string): NonSecretErrorSignals {
   const cindyApiStatus = /^cindy API error \(([45]\d{2})\):\s*/.exec(input);
   const statusMatch =
     cindyApiStatus
     ?? /^\s*API Error:\s*(400)(?=$|[\s:{])/i.exec(input)
     ?? /^OpenAI API error \((401)\):/.exec(input)
+    ?? NATIVE_PROVIDER_REJECTED_RE.exec(input)
     ?? /(?:^|[\s,{;(])["']?(?:status(?:[-_ ]?code)?|http(?:[-_ ]?status)?|code)["']?\s*(?:[:=]\s*)?["']?(401|402|403|404|429|529)["']?(?=$|[\s,;:}\])])/i.exec(
       input,
     ) ?? /\brequest\s+rejected\s*\(\s*(401|402|403|404|429|529)\s*\)/i.exec(input);

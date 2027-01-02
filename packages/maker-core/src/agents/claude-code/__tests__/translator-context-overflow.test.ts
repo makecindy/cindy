@@ -175,6 +175,30 @@ describe('Claude Code translator context-overflow terminal result', () => {
     expect(tracker.snapshot().contextTokens).toBe(50_000);
   });
 
+  it('preserves a native bridge HTTP 400 rejection status without inventing overflow', async () => {
+    const tracker = new UsageTracker();
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(tracker);
+    ctx.turn.apiCalls = 1;
+
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: true,
+        result: 'stream disconnected before completion: Native provider request failed [phase=adapter-event; HTTP 400; category=request_rejected; request=00000000-0000-4000-8000-000000000000]',
+        stop_reason: 'end_turn',
+        total_cost_usd: 0,
+      },
+      queue,
+      ctx,
+    );
+
+    const events = await drain(queue);
+    const error = events.find((e) => e.type === 'error');
+    expect(error!.data).toMatchObject({ isTerminal: true, errorStatus: 400 });
+    expect((error!.data as { reason?: string }).reason).toBeUndefined();
+  });
+
   it('does NOT mark an interrupted turn even when the drained result text matches', async () => {
     const tracker = new UsageTracker();
     tracker.setContextWindow(272_000);
