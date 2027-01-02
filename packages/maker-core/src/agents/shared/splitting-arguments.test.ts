@@ -243,7 +243,7 @@ describe('选项结束之后的参数', () => {
       'flock /dev/null -c \'cat <<EOF\n# heading\nEOF\nsort "$FILE"\'',
       'watch "cat <<\'EOF\'\nit\'s\nEOF\nls"',
     ]) {
-      expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
     }
     for (const command of [
       "watch 'cat <<EOF\nhello\nEOF\nsort $FILE'",

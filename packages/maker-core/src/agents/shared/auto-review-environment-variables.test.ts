@@ -193,15 +193,12 @@ describe('包装命令自身的参数里有待展开内容时送审', () => {
       (content: string) => `flock /tmp/l -c '${content}'`,
       (content: string) => `sg staff -c '${content}'`,
       (content: string) => `script -q -c '${content}' /dev/null`,
+      (content: string) => `script -q -c'${content}' /dev/null`,
       (content: string) => `script -q --command='${content}' /dev/null`,
     ]) {
       expect(classifyShellCommand(run('npm publish'), roots, opts), run('npm publish')).toBe('prompt');
       expect(classifyShellCommand(run('env FOO=$BAR ls'), roots, opts), run('env FOO=$BAR ls')).toBe('prompt');
       expect(classifyShellCommand(run('sudo id'), roots, opts), run('sudo id')).toBe('prompt-each-time');
-    }
-    for (const content of ['npm publish', 'env FOO=$BAR ls', 'sudo id']) {
-      const command = `script -q -c'${content}' /dev/null`;
-      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
     }
   });
 
