@@ -12,6 +12,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SearchInput } from '@/components/ui/search-input';
 import { toast } from '@/components/ui/toast';
 import { resolveContextualDialogueTarget } from '@/features/cc-agent/lib/newTaskEntry';
+import { makeProjectNewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
+import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
 import { ShareAvatar } from '@/features/provider-share/ShareAvatar';
 import {
   clearComposerVoiceDictation,
@@ -167,15 +169,31 @@ function PersonDetail({ person, snapshot }: { person: Listed; snapshot: PeerInbo
     const added = plainTextToTiptapDoc(t('peerInbox.people.sendDraft', { name }));
     if (existing && draftHasContent(existing)) {
       const existingContent = tiptapDocHasContent(existing.text) ? existing.text?.content ?? [] : [];
+      if (existingContent.length === 0) clearComposerVoiceDictation(target.draftKey);
       saveDraft(target.draftKey, {
         ...existing,
         text: existingContent.length > 0
-          ? { ...added, content: [...existingContent, ...(added.content ?? [])] }
+          ? { ...added, content: [...(added.content ?? []), ...existingContent] }
           : added,
         focusAtEnd: true,
       });
+      const workspaceDraft = getWorkspaceDraft();
+      const preserveLocalSsh =
+        target.deviceId === null &&
+        (workspaceDraft.deviceLinkDeviceId ?? null) === null &&
+        typeof workspaceDraft.remoteHostId === 'string' &&
+        workspaceDraft.remoteHostId.trim().length > 0 &&
+        typeof workspaceDraft.workingDir === 'string' &&
+        workspaceDraft.workingDir.trim().length > 0;
       navigate('/cc-agent/new', {
-        state: resolveContextualDialogueTarget({ preserveWorkspaceIfSameDevice: true }).routeState,
+        state: preserveLocalSsh
+          ? makeProjectNewMakerRouteState({
+              deviceId: null,
+              remoteHostId: workspaceDraft.remoteHostId,
+              workingDir: workspaceDraft.workingDir,
+              rememberDeviceWorkspace: false,
+            })
+          : resolveContextualDialogueTarget({ preserveWorkspaceIfSameDevice: true }).routeState,
       });
       return;
     }

@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { DEFAULT_PEER_INBOX_PREFERENCES, type PeerInboxActionResult, type PeerInboxSnapshot } from '@/../shared/peerInbox';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { __resetForTest as resetWorkspaceDraft, patchDraft as updateWorkspaceDraft } from '@/state/newMakerDraft';
 import { PeerInboxPeople } from '../PeerInboxPeople';
 
 const h = vi.hoisted(() => ({ action: vi.fn(), cards: [] as Array<(result: PeerInboxActionResult<{ token: string }>) => void> }));
@@ -173,8 +174,10 @@ it('preserves existing unsent new-task text, attachments, and workspace when sta
 
     const next = getDraft(NEW_MAKER_DRAFT_KEY);
     expect(next?.attachments).toEqual([existingAttachment]);
-    expect(JSON.stringify(next?.text)).toContain('未发送的草稿');
-    expect(JSON.stringify(next?.text)).toContain('peerInbox.people.sendDraft');
+    const serialized = JSON.stringify(next?.text);
+    expect(serialized).toContain('未发送的草稿');
+    expect(serialized).toContain('peerInbox.people.sendDraft');
+    expect(serialized.indexOf('peerInbox.people.sendDraft')).toBeLessThan(serialized.indexOf('未发送的草稿'));
     expect(latestLocation).toMatchObject({
       pathname: '/cc-agent/new',
       state: {
@@ -185,5 +188,51 @@ it('preserves existing unsent new-task text, attachments, and workspace when sta
     });
   } finally {
     clearDraft(NEW_MAKER_DRAFT_KEY);
+  }
+});
+
+it('preserves local SSH workspace when keeping an unsent draft for startMessage', () => {
+  saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('已有草稿'), attachments: [] });
+  updateWorkspaceDraft({ deviceLinkDeviceId: null, remoteHostId: 'ssh-prod', workingDir: '/srv/app' });
+
+  let latestLocation: { pathname: string; state: unknown } | null = null;
+  function LocationSpy() {
+    const location = useLocation();
+    latestLocation = { pathname: location.pathname, state: location.state };
+    return null;
+  }
+
+  const withFriend: PeerInboxSnapshot = {
+    ...snapshot,
+    contacts: [{
+      id: '00000000-0000-4000-8000-000000000002',
+      name: 'Alice',
+      relation: 'accepted',
+      receiving: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }],
+  };
+
+  try {
+    render(
+      <MemoryRouter>
+        <PeerInboxPeople snapshot={withFriend} onBack={() => undefined} />
+        <LocationSpy />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'peerInbox.people.send' }));
+    expect(latestLocation).toMatchObject({
+      pathname: '/cc-agent/new',
+      state: {
+        workspaceTargetRequest: {
+          deviceId: null,
+          remoteHostId: 'ssh-prod',
+          workingDir: '/srv/app',
+        },
+      },
+    });
+  } finally {
+    clearDraft(NEW_MAKER_DRAFT_KEY);
+    resetWorkspaceDraft();
   }
 });
