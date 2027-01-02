@@ -233,9 +233,14 @@ function wrapHandle(
       lease.setLiveModelSupport({}, null);
       return;
     }
+    const verifiedEmpty = verifiedEmptyCatalogModel();
+    const models = offeredModels?.size
+      ? (verifiedEmpty && !offeredModels.has(verifiedEmpty) ? [...offeredModels, verifiedEmpty] : [...offeredModels])
+      : (verifiedEmpty ? [verifiedEmpty] : []);
     lease.setLiveModelSupport(
       { sessionId: options.sessionId, nativeSessionId: handle.id || undefined },
       supportsLiveModel,
+      models,
     );
   };
   const syncHandleModelSupport = (capabilities: AgentSessionHandle['negotiatedCapabilities']) => {

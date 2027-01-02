@@ -121,6 +121,7 @@ import {
   deletePluginEngineBindings,
   effectivePluginEnginePool,
   hasPluginEngineAccountBinding,
+  listPluginEngineVerifiedModels,
   readPluginEngineBinding,
   readPluginEnginePool,
   updatePluginEngineBindingVerifiedModel,
@@ -193,6 +194,7 @@ interface LiveSessionModelSupport {
   sessionId?: string;
   nativeSessionId?: string;
   supportsModel(model: string): boolean;
+  supportedModels?: readonly string[];
 }
 
 export interface PluginEngineSessionLookup {
@@ -366,6 +368,7 @@ export interface LocalPluginEngineAccountSource {
   running: number;
   supportedModelIds?: ReadonlySet<string>;
   declaredModelIds?: ReadonlySet<string>;
+  continuingModelIds?: ReadonlySet<string>;
   inheritsEngineModels?: true;
   needsModelRefresh?: true;
   coolingScopes?: Record<string, number>;
@@ -410,6 +413,11 @@ export function listPluginEnginePoolSources(
       : [];
     const inherited = !models && declaredModelIds && catalogSessionModels.length > 0
       ? new Set([...declaredModelIds, ...catalogSessionModels.map(entry => entry.id)]) : declaredModelIds;
+    const continuingModelIds = !models && !catalogSupported && declaredModelIds
+      && catalogReport && !account.paused && !loggingIn && snapshot && !snapshot.failed
+      && signedInFor(snapshot, account) && !needsVerification(snapshot) && snapshot.catalogKey
+      ? accountContinuingModelIds(state, ref.engineKey, account.id, snapshot, declaredModelIds)
+      : undefined;
     const hasCachedSessionModels = Boolean(
       state.modelCatalogs.get(key)?.pending
       || hasCachedPluginAccountModels(key)
@@ -437,12 +445,41 @@ export function listPluginEnginePoolSources(
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
       ...(!models && inherited ? { declaredModelIds: inherited } : {}),
+      ...(continuingModelIds ? { continuingModelIds } : {}),
       ...(report && report.models === undefined ? { inheritsEngineModels: true as const } : {}),
       ...(needsModelRefresh ? { needsModelRefresh: true as const } : {}),
       ...(coolingScopes ? { coolingScopes } : {}),
       ...(usage ? { usage } : {}),
     };
   });
+}
+
+function accountContinuingModelIds(
+  state: RuntimeState,
+  engineKey: string,
+  accountId: string,
+  snapshot: StatusSnapshot,
+  declaredModelIds: ReadonlySet<string>,
+): Set<string> | undefined {
+  const key = accountKey(engineKey, accountId);
+  const currentCatalog = state.modelCatalogs.get(key);
+  const models = new Set<string>();
+  const add = (modelId: string) => {
+    if (!declaredModelIds.has(modelId)) models.add(modelId);
+  };
+  for (const entry of state.liveModelSupport.values()) {
+    if (entry.engineKey !== engineKey || entry.accountId !== accountId) continue;
+    if (!sameModelCatalog(currentCatalog, entry.modelCatalog, snapshot)) continue;
+    for (const modelId of entry.supportedModels ?? []) {
+      add(modelId);
+    }
+  }
+  if (snapshot.catalogKey) {
+    for (const modelId of listPluginEngineVerifiedModels(engineKey, accountId, snapshot.catalogKey)) {
+      add(modelId);
+    }
+  }
+  return models.size > 0 ? models : undefined;
 }
 
 function isStatusFresh(snapshot: StatusSnapshot | undefined, now: number): boolean {
@@ -1870,7 +1907,11 @@ export interface PluginEngineAccountLease {
   bind(keys: string[], via?: string, assertWritable?: () => void, provisional?: boolean, verifiedModel?: string): Promise<void>;
   syncVerifiedModel(keys: string[], verifiedModel?: string): Promise<void>;
   recordResumeModelFailure(nativeSessionId: string, model: string): void;
-  setLiveModelSupport(session: PluginEngineSessionLookup, supportsModel: ((model: string) => boolean) | null): void;
+  setLiveModelSupport(
+    session: PluginEngineSessionLookup,
+    supportsModel: ((model: string) => boolean) | null,
+    supportedModels?: readonly string[],
+  ): void;
   reserveForTask(taskId: string): void;
   prepareQuotaDispatch(): void;
   running(active: boolean, model?: string): void;
@@ -2384,20 +2425,24 @@ export async function acquirePluginEngineAccount(
       const verified = verifiedBindingFor(verifiedModel);
       await updatePluginEngineBindingVerifiedModel(engineKey, ids, selected, verified, assertCurrent);
       if (verified) clearFailedResumeModels(state, key, verified.catalogKey, ids, verified.model);
+      changed(engineKey, 'load');
     },
     recordResumeModelFailure,
-    setLiveModelSupport(session, supportsModel) {
+    setLiveModelSupport(session, supportsModel, supportedModels) {
       if (!supportsModel || released) {
-        state.liveModelSupport.delete(token);
+        if (state.liveModelSupport.delete(token)) changed(engineKey, 'load');
         return;
       }
       if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
       const sessionId = session.sessionId || undefined;
       const nativeSessionId = session.nativeSessionId || undefined;
       if (!sessionId && !nativeSessionId) {
-        state.liveModelSupport.delete(token);
+        if (state.liveModelSupport.delete(token)) changed(engineKey, 'load');
         return;
       }
+      const before = state.liveModelSupport.get(token);
+      const nextModels = [...new Set(supportedModels ?? [])].sort();
+      const prevModels = before?.supportedModels ?? [];
       state.liveModelSupport.set(token, {
         engineKey,
         accountId: selected,
@@ -2405,7 +2450,11 @@ export async function acquirePluginEngineAccount(
         sessionId,
         nativeSessionId,
         supportsModel,
+        supportedModels: nextModels,
       });
+      if (!before || prevModels.length !== nextModels.length || prevModels.some((id, index) => id !== nextModels[index])) {
+        changed(engineKey, 'load');
+      }
     },
     reserveForTask(taskId) {
       assertCurrent();
@@ -2441,8 +2490,9 @@ export async function acquirePluginEngineAccount(
     },
     release() {
       released = true;
-      state.liveModelSupport.delete(token);
-      if (!handedOff && active.delete(token)) changed(engineKey, 'load');
+      const hadLiveSupport = state.liveModelSupport.delete(token);
+      const removedActive = !handedOff && active.delete(token);
+      if (removedActive || hadLiveSupport) changed(engineKey, 'load');
     },
   };
 }

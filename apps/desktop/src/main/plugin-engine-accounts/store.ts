@@ -164,6 +164,24 @@ export function readPluginEngineBinding(engineKey: string, key: string): PluginE
   return store.read().bindings[bindingKey(engineKey, key)];
 }
 
+export function listPluginEngineVerifiedModels(
+  engineKey: string,
+  accountId: string,
+  catalogKey: string,
+): string[] {
+  store.invalidateIfChanged();
+  const prefix = `${engineKey}|`;
+  const models = new Set<string>();
+  for (const [id, binding] of Object.entries(store.read().bindings)) {
+    if (!id.startsWith(prefix)) continue;
+    if (binding.accountId !== accountId || binding.provisional) continue;
+    if (binding.verifiedModel && binding.verifiedCatalogKey === catalogKey) {
+      models.add(binding.verifiedModel);
+    }
+  }
+  return [...models];
+}
+
 export async function writePluginEngineBindings(
   engineKey: string,
   keys: readonly string[],

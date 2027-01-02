@@ -30,6 +30,7 @@ import type { ModelGroupResolveLimits } from './resolver.js';
 import type { ModelGroupSourceStatusQuery } from './sourceStatus.js';
 import type { ModelGroupStartRoute } from './sessionStart.js';
 import { createModelGroupRetryFilter, type ModelGroupStartFailure } from './startRetry.js';
+import { withContinuingPluginCandidate } from './sourceRoutes.js';
 
 export interface BoundScheduleTargetSnapshot {
   source?: string | null;
@@ -169,12 +170,27 @@ export async function resolveBoundScheduleModelGroup(
     && request.target.lastTurnEndedAt > 0;
 
   if (!request.retry && hasActiveScheduledBaseline && hasRunNativeThread && currentDbAgentKind && request.target.providerId && request.target.model) {
+    const currentLocation = request.target.agentDeviceId || undefined;
+    const nativeSessionId = currentDbAgentKind === 'acp' && !currentLocation && !sshHostId
+      ? (request.target.sdkSessionId || undefined)
+      : undefined;
+    const currentAccountId = !currentLocation
+      ? ports.readTaskAccount?.(request.sessionId, request.target.providerId, nativeSessionId)
+      : undefined;
     const augmented = !location && !sshHostId && ports.augmentFailoverRoute
       ? ports.augmentFailoverRoute(targetRoute.route, config)
       : { route: targetRoute.route, failoverCovers: undefined };
+    const baseRoute = currentDbAgentKind === 'acp' && !currentLocation && !sshHostId && nativeSessionId && currentAccountId
+      ? withContinuingPluginCandidate(augmented.route, config, {
+          agentKind: currentDbAgentKind,
+          providerId: request.target.providerId,
+          model: request.target.model,
+          accountId: currentAccountId,
+        })
+      : augmented.route;
     const constrainedRoute: ModelGroupRoute = {
-      ...augmented.route,
-      candidates: augmented.route.candidates.map((candidate) => {
+      ...baseRoute,
+      candidates: baseRoute.candidates.map((candidate) => {
         if (excludeCandidate(candidate)) return { ...candidate, off: true };
         if (location && (candidate.agentDeviceId ?? null) !== location.agentDeviceId) {
           return { ...candidate, off: true };
@@ -188,13 +204,6 @@ export async function resolveBoundScheduleModelGroup(
         return candidate;
       }),
     };
-    const currentLocation = request.target.agentDeviceId || undefined;
-    const nativeSessionId = currentDbAgentKind === 'acp' && !currentLocation && !sshHostId
-      ? (request.target.sdkSessionId || undefined)
-      : undefined;
-    const currentAccountId = !currentLocation
-      ? ports.readTaskAccount?.(request.sessionId, request.target.providerId, nativeSessionId)
-      : undefined;
     const currentBaseKey = modelGroupCandidateKey({
       agentKind: currentDbAgentKind,
       providerId: request.target.providerId,

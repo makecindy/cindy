@@ -83,6 +83,7 @@ export interface SourceCatalogAccount {
   usable?: boolean;
   supportedModelIds?: ReadonlySet<string>;
   declaredModelIds?: ReadonlySet<string>;
+  continuingModelIds?: ReadonlySet<string>;
   apiConnectionId?: string;
 }
 
@@ -131,7 +132,11 @@ function localPluginEngineAccountsOfferModel(
   if (accounts === null) return true;
   if (accounts.length === 0) return false;
   if (modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return true;
-  return accounts.some(account => (account.supportedModelIds ?? account.declaredModelIds)?.has(modelId) ?? true);
+  return accounts.some((account) => {
+    if (account.supportedModelIds) return account.supportedModelIds.has(modelId);
+    if (!account.declaredModelIds) return true;
+    return account.declaredModelIds.has(modelId) || Boolean(account.continuingModelIds?.has(modelId));
+  });
 }
 
 function pluginEngineModelKeys(
@@ -838,4 +843,35 @@ export function augmentRouteWithSameAccountRemoteFailovers(
     route: { ...route, candidates: [...route.candidates, ...added] },
     failoverCovers,
   };
+}
+
+export function withContinuingPluginCandidate(
+  route: ModelGroupRoute,
+  config: Pick<ModelGroupsConfig, 'sourceRoutes'>,
+  current: {
+    agentKind: ModelGroupAgentKind;
+    providerId: string;
+    model: string;
+    agentDeviceId?: string;
+    accountId?: string;
+  },
+): ModelGroupRoute {
+  if (current.agentKind !== 'acp' || current.agentDeviceId || !current.accountId || !route.parent?.id) return route;
+  const currentKey = modelGroupCandidateKey(current);
+  if (route.candidates.some((candidate) => modelGroupCandidateKey(candidate) === currentKey)) return route;
+  const parent = config.sourceRoutes?.find((sourceRoute) => sourceRoute.id === route.parent?.id);
+  if (!parent || pluginEngineSourceModelKey(current.model) !== route.parent.model) return route;
+  const source = parent.sources.find((item) =>
+    !item.agentDeviceId && item.providerId === current.providerId && item.accountId === current.accountId);
+  if (!source) return route;
+  const preserved: ModelGroupCandidate = {
+    agentKind: 'acp',
+    providerId: current.providerId,
+    model: current.model,
+    accountId: current.accountId,
+    ...(source.off ? { off: true } : {}),
+    ...(source.weight ? { weight: source.weight } : {}),
+    ...(source.tier ? { tier: source.tier } : {}),
+  };
+  return { ...route, candidates: [...route.candidates, preserved] };
 }
