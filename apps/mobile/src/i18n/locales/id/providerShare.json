@@ -69,6 +69,7 @@
       "footer": "Tautan hanya berlaku sekali dan kedaluwarsa 24 jam setelah dibuat. Setelah mengirimnya, Anda dapat meninggalkan halaman ini—mereka bisa langsung bergabung saat membukanya.",
       "gateInvocation": "“Izinkan pemakaian jarak jauh” belum aktif untuk penyedia ini, jadi berbagi yang ada dijeda dan tautan baru tidak bisa dibuat.",
       "gateMissing": "Penyedia ini tidak ditemukan di komputer itu. Mungkin sudah dihapus.",
+      "gateUnsupported": "Penyedia plugin ini belum mendukung berbagi.",
       "failed": "Tautan berbagi tidak bisa dibuat. Coba lagi sebentar lagi.",
       "needsUpdate": "Untuk membuat tautan dari ponsel, Cindy di komputer penyedia atau layanan berbagi perlu diperbarui.",
       "expiresInHours": "Kedaluwarsa dalam {{hours}} jam",

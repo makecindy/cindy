@@ -26,8 +26,10 @@ const mocks = vi.hoisted(() => ({
   clipboard: vi.fn(async () => undefined),
   params: {} as Record<string, string>,
   catalog: { providers: [] as unknown[], ready: false, error: null as string | null },
+  pluginCatalog: { engines: [] as unknown[], ready: true, loading: false, error: null as string | null, refresh: vi.fn() },
   realCatalog: false,
-  maker: { listProviders: vi.fn() },
+  realPluginCatalog: false,
+  maker: { listProviders: vi.fn(), listPluginEngines: vi.fn() },
   link: { connectionEpoch: 1, status: 'online', recoveringDeviceIds: new Set<string>() },
   appState: { current: 'active', listeners: new Set<(state: string) => void>() },
   focused: true,
@@ -127,6 +129,13 @@ vi.mock('@/device-link/useDeviceProviders', async (importOriginal) => {
       mocks.realCatalog ? actual.useDeviceProviders(...args) : mocks.catalog,
   };
 });
+vi.mock('@/provider-share/useDevicePluginEngines', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/provider-share/useDevicePluginEngines')>();
+  return {
+    useDevicePluginEngines: (...args: Parameters<typeof actual.useDevicePluginEngines>) =>
+      mocks.realPluginCatalog ? actual.useDevicePluginEngines(...args) : mocks.pluginCatalog,
+  };
+});
 vi.mock('@/device-link/devices', () => ({
   toDeviceListItems: (devices: Array<{ deviceId: string; name: string; online: boolean; remoteControlEnabled: boolean }>) =>
     devices.map((device) => ({ device, canOpen: device.online && device.remoteControlEnabled })),
@@ -189,11 +198,27 @@ function setAppState(state: 'active' | 'background') {
   act(() => { for (const listener of [...mocks.appState.listeners]) listener(state); });
 }
 
+const antigravityProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+const antigravityEngine = {
+  key: '_root__cindy-antigravity-acp:agy',
+  providerId: antigravityProviderId,
+  name: 'Antigravity',
+  availability: { state: 'available' as const },
+  remoteUse: { supported: true, enabled: true, shareSupported: true },
+  models: [],
+  permissionModes: [{ id: 'ask', displayName: 'Default permissions' }],
+  defaultPermissionMode: 'ask',
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   setMobileAuthOwner('test-account');
   mocks.params = { deviceId: 'studio', deviceName: 'Mac Studio', providerId: 'anthropic', label: 'Anthropic' };
   mocks.catalog = { providers: [anthropic], ready: true, error: null };
+  mocks.pluginCatalog = { engines: [], ready: true, loading: false, error: null, refresh: vi.fn() };
+  mocks.realCatalog = false;
+  mocks.realPluginCatalog = false;
+  mocks.maker.listPluginEngines.mockResolvedValue([]);
   mocks.appState.current = 'active';
   mocks.focused = true;
 });
@@ -897,7 +922,7 @@ it('lists the shares it could read per computer and says why the other computers
 
   const row = await screen.findByTestId('providerShares.share.share-anthropic');
   expect(row.textContent).toBe('Anthropic | providerShare.manage.list.pendingCount');
-  expect(screen.queryByTestId('providerShares.share.share-acp-plugin:demo:engine')).toBeNull();
+  expect(screen.getByTestId('providerShares.share.share-acp-plugin:demo:engine')).toBeDefined();
   expect(screen.queryByTestId('providerShares.share.share-link-only')).toBeNull();
   expect(screen.getByTestId('providerShares.shareOther.studio')).toBeDefined();
   expect(screen.queryByTestId('providerShares.computer.macbook')).toBeNull();
@@ -910,4 +935,130 @@ it('lists the shares it could read per computer and says why the other computers
     pathname: '/provider-shares/detail',
     params: { deviceId: 'studio', deviceName: 'Mac Studio', providerId: 'anthropic', label: 'Anthropic' },
   });
+});
+
+it('lists shareable plugin engines alongside built-in providers and opens plugin share detail', async () => {
+  mocks.params = { deviceId: 'studio', deviceName: 'Mac Studio' };
+  mocks.catalog = { providers: [anthropic], ready: true, error: null };
+  mocks.pluginCatalog = {
+    engines: [
+      antigravityEngine,
+      { ...antigravityEngine, providerId: 'acp-plugin:demo:off', name: 'Off Engine', remoteUse: { supported: true, enabled: false, shareSupported: true } },
+      { ...antigravityEngine, providerId: 'acp-plugin:demo:noshare', name: 'No Share', remoteUse: { supported: true, enabled: true, shareSupported: false } },
+      { ...antigravityEngine, providerId: 'acp-plugin:demo:suspended', name: 'Suspended', availability: { state: 'unavailable' as const } },
+    ],
+    ready: true,
+    loading: false,
+    error: null,
+    refresh: vi.fn(),
+  };
+  render(<ProviderSharePickScreen />);
+
+  expect(await screen.findByTestId('providerSharePick.provider.anthropic')).toBeDefined();
+  const pluginRow = screen.getByTestId(`providerSharePick.provider.${antigravityProviderId}`);
+  expect(pluginRow.textContent).toBe('Antigravity');
+  expect(screen.queryByTestId('providerSharePick.provider.acp-plugin:demo:off')).toBeNull();
+  expect(screen.queryByTestId('providerSharePick.provider.acp-plugin:demo:noshare')).toBeNull();
+  expect(screen.queryByTestId('providerSharePick.provider.acp-plugin:demo:suspended')).toBeNull();
+
+  fireEvent.click(pluginRow);
+  expect(mocks.push).toHaveBeenCalledWith({
+    pathname: '/provider-shares/detail',
+    params: {
+      deviceId: 'studio',
+      deviceName: 'Mac Studio',
+      providerId: antigravityProviderId,
+      label: 'Antigravity',
+    },
+  });
+});
+
+it('reloads plugin engines when the computer returns online while picking one to share', async () => {
+  mocks.realCatalog = true;
+  mocks.realPluginCatalog = true;
+  mocks.params = { deviceId: 'studio', deviceName: 'Mac Studio' };
+  mocks.maker.listProviders.mockResolvedValue({ providers: [] });
+  mocks.maker.listPluginEngines.mockResolvedValue([antigravityEngine]);
+  const page = render(<ProviderSharePickScreen />);
+  await screen.findByTestId(`providerSharePick.provider.${antigravityProviderId}`);
+
+  mocks.link.status = 'offline';
+  act(() => { markDeviceProvidersStale('studio'); });
+  page.rerender(<ProviderSharePickScreen />);
+  expect(screen.queryByTestId(`providerSharePick.provider.${antigravityProviderId}`)).toBeNull();
+
+  mocks.link.status = 'online';
+  page.rerender(<ProviderSharePickScreen />);
+  expect(await screen.findByTestId(`providerSharePick.provider.${antigravityProviderId}`)).toBeDefined();
+  expect(mocks.maker.listPluginEngines).toHaveBeenCalledTimes(2);
+});
+
+it('skips provider-group view for plugin engine share detail, loads host quota, and creates links', async () => {
+  mocks.params = {
+    deviceId: 'studio',
+    deviceName: 'Mac Studio',
+    providerId: antigravityProviderId,
+    label: 'Antigravity',
+  };
+  mocks.catalog = { providers: [], ready: false, error: null };
+  mocks.pluginCatalog = { engines: [antigravityEngine], ready: true, loading: false, error: null, refresh: vi.fn() };
+  const computer = host({
+    owned: () => ({
+      ready: true,
+      shares: [{ ...ownedShare(antigravityProviderId, [member], []), providerLabel: 'Antigravity' }],
+    }),
+    'quota-account': weekQuota,
+    'create-link': () => ({ link: LINK, linkId: LINK_ID, expiresAt: new Date(Date.now() + 86_400_000).toISOString() }),
+  });
+  render(<ProviderShareDetailScreen />);
+
+  expect(await screen.findByTestId('providerShareDetail.host')).toBeDefined();
+  await waitFor(() => expect(computer.count('quota-account')).toBe(1));
+  expect(computer.count('view')).toBe(0);
+  expect(await screen.findByTestId('providerShareDetail.member.m-1')).toBeDefined();
+
+  fireEvent.click(screen.getByTestId('providerShareDetail.createLink'));
+  expect((await screen.findByTestId('providerShareDetail.linkText')).textContent).toBe(LINK);
+  expect(computer.received.some((entry) => entry.command.action === 'create-link' && entry.command.providerId === antigravityProviderId)).toBe(true);
+});
+
+it('blocks link creation and legacy approval when a plugin engine does not support sharing or is unavailable', async () => {
+  mocks.params = {
+    deviceId: 'studio',
+    deviceName: 'Mac Studio',
+    providerId: antigravityProviderId,
+    label: 'Antigravity',
+  };
+  mocks.pluginCatalog = {
+    engines: [{ ...antigravityEngine, remoteUse: { supported: true, enabled: true, shareSupported: false } }],
+    ready: true,
+    loading: false,
+    error: null,
+    refresh: vi.fn(),
+  };
+  host({
+    owned: () => ({
+      ready: true,
+      shares: [{ ...ownedShare(antigravityProviderId, [], [pending('req-plugin')]), providerLabel: 'Antigravity' }],
+    }),
+    'quota-account': weekQuota,
+  });
+  const page = render(<ProviderShareDetailScreen />);
+
+  expect((await screen.findByTestId('providerShareDetail.linkGate')).textContent).toBe('providerShare.manage.link.gateUnsupported');
+  expect(screen.queryByTestId('providerShareDetail.createLink')).toBeNull();
+  expect((await screen.findByTestId('providerShareDetail.approvalBlocked')).textContent).toBe('providerShare.manage.link.gateUnsupported');
+  expect((screen.getByTestId('providerShareDetail.approve.req-plugin') as HTMLButtonElement).disabled).toBe(true);
+
+  mocks.pluginCatalog = {
+    engines: [{ ...antigravityEngine, availability: { state: 'unavailable' as const } }],
+    ready: true,
+    loading: false,
+    error: null,
+    refresh: vi.fn(),
+  };
+  page.rerender(<ProviderShareDetailScreen />);
+  expect(screen.getByTestId('providerShareDetail.linkGate').textContent).toBe('providerShare.manage.computers.status.unavailable.disconnected');
+  expect(screen.getByTestId('providerShareDetail.approvalBlocked').textContent).toBe('providerShare.manage.computers.status.unavailable.disconnected');
+  expect((screen.getByTestId('providerShareDetail.approve.req-plugin') as HTMLButtonElement).disabled).toBe(true);
 });

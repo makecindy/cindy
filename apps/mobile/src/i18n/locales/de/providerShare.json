@@ -69,6 +69,7 @@
       "footer": "Der Link funktioniert einmal und ist 24 Stunden gültig. Nach dem Senden kannst du diese Seite verlassen – die Person tritt beim Öffnen direkt bei.",
       "gateInvocation": "„Remote-Nutzung erlauben“ ist für diesen Anbieter deaktiviert. Daher sind bestehende Freigaben pausiert und du kannst keine neuen Links erstellen.",
       "gateMissing": "Dieser Anbieter wurde auf diesem Computer nicht gefunden. Möglicherweise wurde er entfernt.",
+      "gateUnsupported": "Dieser Plugin-Anbieter unterstützt keine Freigabe.",
       "failed": "Der Freigabelink konnte nicht erstellt werden. Versuche es gleich erneut.",
       "needsUpdate": "Um Links von deinem Smartphone aus zu erstellen, muss Cindy auf dem Computer des Anbieters oder der Freigabedienst aktualisiert werden.",
       "expiresInHours": "Läuft in {{hours}} Std. ab",

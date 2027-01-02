@@ -72,6 +72,7 @@
       "footer": "Le lien ne fonctionne qu’une fois et expire 24 heures après sa création. Une fois envoyé, vous pouvez quitter cette page : la personne pourra l’ouvrir pour rejoindre directement.",
       "gateInvocation": "« Autoriser l'utilisation à distance » est désactivé pour ce fournisseur : les partages existants sont donc en pause et vous ne pouvez pas créer de nouveaux liens.",
       "gateMissing": "Ce fournisseur est introuvable sur cet ordinateur. Il a peut-être été supprimé.",
+      "gateUnsupported": "Ce fournisseur de plugin ne prend pas en charge le partage.",
       "failed": "Impossible de créer le lien de partage. Réessayez dans un instant.",
       "needsUpdate": "Pour créer des liens depuis votre téléphone, il faut mettre à jour Cindy sur l'ordinateur du fournisseur ou le service de partage.",
       "expiresInHours": "Expire dans {{hours}} h",

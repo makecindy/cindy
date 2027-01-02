@@ -69,6 +69,7 @@
       "footer": "連結僅可用一次，生後二十四時內有效。傳予彼後即可離此頁，彼啟之即入。",
       "gateInvocation": "此供方尚未啟「允許遠端呼叫」，既有分享暫不可用，亦不能生新連結。",
       "gateMissing": "彼機上尋不得此供方，或已移除。",
+      "gateUnsupported": "此法器供方暫不支援分享。",
       "failed": "分享連結未能生，請稍後再試。",
       "needsUpdate": "須先更新供方所在之機的 Cindy 或分享服務，方可於手機生連結。",
       "expiresInHours": "{{hours}} 時後失效",
