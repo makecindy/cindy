@@ -2387,7 +2387,7 @@ it('keeps the control directory compact and reports gaps and invalid continuatio
     expect((buddySettings.items as Array<{ key: string }>)[0]?.key).toBe('teammates.profile');
     expect(await read({ key: 'teammates.profile' })).toMatchObject({ control: {
       availability: 'unavailable_in_context', operations: [], notes: expect.stringMatching(
-        /桌面端：.*伙伴设置.*性格与做事习惯.*iOS \/ Android：.*资料与性格.*鸿蒙端.*没有直接编辑 AGENTS\.md.*勿提供应用级「个性化」链接/,
+        /桌面端：.*右上角「设置」→「性格与说话习惯」。iOS \/ Android：.*「伙伴设置」→「资料与性格」.*鸿蒙端.*没有直接编辑 AGENTS\.md.*勿提供应用级「个性化」链接/,
       ),
     } });
     expect(await read({ key: 'native.set_current_session_title' })).toMatchObject({ control: { operations: [expect.objectContaining({ name: 'set_current_session_title' })] } });
