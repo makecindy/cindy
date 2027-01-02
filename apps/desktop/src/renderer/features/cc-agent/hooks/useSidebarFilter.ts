@@ -1,7 +1,7 @@
 import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { sidebarModeKey } from '@/hooks/sidebarModeKey';
-import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
+import { readSidebarOwnerStorage, sidebarOwnerStorageKey, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
 import { useStableCallback } from '@/hooks/useStableCallback';
 
 import { type PluginSessionFilter, type PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
@@ -93,6 +93,7 @@ import {
   persistManualPinnedOrder,
   nextProjectsAfterToggle,
   includeProjectInFilter,
+  projectFilterIncludes,
   removeProjectsFromFilter,
   gcProjectsAgainstActive,
   normalizeManualProjectOrder,
@@ -227,6 +228,79 @@ function useStoredFilter<T>(key: string | null, load: () => T) {
   return [value, setValue] as const;
 }
 
+function useProjectSelection(mode: TaskListMode, owner: DataOwnerPushStamp, scope: ProjectKeyComparisonScope) {
+  const ownerId = owner.dataOwnerId;
+  const [projects, setProjects] = useState(() => loadProjects(ownerId, mode));
+  const key = ownerId ? sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, mode), ownerId) : null;
+  const intentKey = sidebarModeKey(PROJECTS_KEY + '.intent', mode);
+  const storageGeneration = useRef(0);
+  const unsaved = useRef<{ owner: DataOwnerPushStamp; current: FilterProjects; version: number; record: string | null } | null>(null);
+  const readSelection = useCallback(() => {
+    const record = readSidebarOwnerStorage(intentKey, ownerId);
+    const pending = unsaved.current;
+    if (pending?.owner === owner && (record === null || record === pending.record)) return pending;
+    if (pending) storageGeneration.current++;
+    unsaved.current = null;
+    const current = loadProjects(ownerId, mode);
+    const version = Number.parseInt(record ?? '', 10);
+    if (!Number.isSafeInteger(version)) return { current, version: 0 };
+    return { current, version: record === version + ':' + JSON.stringify(current) ? version : version + 1 };
+  }, [intentKey, mode, owner, ownerId]);
+
+  useStorageReload(key, () => {
+    const { current: next } = readSelection();
+    if (next === projects || (next !== 'all' && projects !== 'all' && sameStringArray(next, projects))) return;
+    setProjects(next);
+  });
+
+  const update = useCallback((
+    change: (prev: FilterProjects) => FilterProjects,
+    intent: 'manual' | 'automatic' | { version: number; generation: number } = 'automatic',
+  ) => {
+    let entered = false;
+    const apply = () => {
+      entered = true;
+      if (!isDataOwnerPushStampCurrent(owner)) return;
+      const { current, version } = readSelection();
+      if (typeof intent === 'object' && (intent.version !== version || intent.generation !== storageGeneration.current)) return;
+      const next = change(current);
+      if (next !== current || intent === 'manual') {
+        const nextVersion = intent === 'manual' ? version + 1 : version;
+        const record = nextVersion + ':' + JSON.stringify(next);
+        const intentSaved = writeSidebarOwnerStorage(intentKey, ownerId, record);
+        if (!intentSaved) log.warn('projectFilter', 'writeIntent', 'STORAGE_UNAVAILABLE');
+        const saved = (next === current && !unsaved.current) || persistProjects(next, ownerId, mode);
+        unsaved.current = saved && intentSaved ? null : {
+          owner, current: next, version: nextVersion,
+          record: intentSaved ? record : readSidebarOwnerStorage(intentKey, ownerId),
+        };
+        if (typeof intent === 'object' && saved && key) {
+          window.dispatchEvent(new StorageEvent('storage', { key }));
+        }
+      }
+      setProjects(prev => prev === next || (prev !== 'all' && next !== 'all' && sameStringArray(prev, next)) ? prev : next);
+    };
+    if (!key || !navigator.locks?.request) return apply();
+    return navigator.locks.request(key, apply).catch(() => {
+      if (entered) {
+        log.warn('projectFilter', 'update', 'UPDATE_FAILED');
+        return;
+      }
+      log.warn('projectFilter', 'lock', 'LOCK_UNAVAILABLE');
+      apply();
+    });
+  }, [intentKey, key, mode, owner, ownerId, readSelection]);
+
+  const select = (change: (prev: FilterProjects) => FilterProjects) => { void update(change, 'manual'); };
+  const capture = (projectKey: string) => {
+    const { current, version } = readSelection();
+    const captured = { version, generation: storageGeneration.current };
+    if (current === 'all' || !projectFilterIncludes(new Set(current), projectKey, scope)) return;
+    return () => update(prev => includeProjectInFilter(prev === 'all' ? [] : prev, projectKey, scope), captured);
+  };
+  return { projects, update, select, capture };
+}
+
 function useModeFilterState<T>(
   mode: TaskListMode, load: (mode: TaskListMode) => T, key: (mode: TaskListMode) => string | null,
 ) {
@@ -283,6 +357,7 @@ export function useSidebarFilter(
   pluginSourceControls?: ReturnType<typeof useSidebarPluginSources>,
   projectKeyScope: ProjectKeyComparisonScope = window.electronAPI.platform,
 ): UseSidebarFilterReturn & {
+  captureProjectFilter: (projectKey: string) => (() => Promise<void>) | undefined;
   inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideIm' | 'hideTaskCreated' | 'hideGroupChat'>;
 } {
   const { mode } = useTaskListMode();
@@ -325,10 +400,10 @@ export function useSidebarFilter(
   );
   const [loadedPinned] = useState(() => loadManualPinnedOrder(initialSnapshot));
   const [status, setStatusState] = useStoredFilter(STATUS_KEY, loadStatus);
-  const [projects, setProjectsState, inboxProjects] = useModeFilterState(
-    mode, scope => loadProjects(ownerId, scope),
-    scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(PROJECTS_KEY, scope), ownerId) : null,
-  );
+  const taskSelection = useProjectSelection('tasks', ownerStamp, projectKeyScope);
+  const inboxSelection = useProjectSelection('inbox', ownerStamp, projectKeyScope);
+  const { projects, update: updateProjects, select } = mode === 'inbox' ? inboxSelection : taskSelection;
+  const inboxProjects = inboxSelection.projects;
   const [storedCreators, setCreators, inboxStoredCreators] = useModeFilterState(
     mode, scope => loadCreators(ownerId, scope),
     scope => ownerId ? sidebarOwnerStorageKey(sidebarModeKey(CREATORS_KEY, scope), ownerId) : null,
@@ -520,13 +595,12 @@ export function useSidebarFilter(
   );
 
   useLayoutEffect(() => {
-    setProjectsState((prev) => {
+    if (hiddenProjectKeys.size === 0) return;
+    void updateProjects((prev) => {
       const next = removeProjectsFromFilter(prev, hiddenProjectKeys, projectKeyScope);
-      if (next === prev) return prev;
-      persistProjects(next, ownerId, mode);
       return next;
     });
-  }, [hiddenProjectKeys, ownerId, mode, projects, projectKeyScope, setProjectsState]);
+  }, [hiddenProjectKeys, mode, projectKeyScope, updateProjects]);
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.sidebarSettings.onPinnedOrderChanged(
@@ -561,40 +635,30 @@ export function useSidebarFilter(
   });
 
   const toggleProject = useStableCallback((workingDir: string) => {
-      setProjectsState((prev) => {
-        const next = nextProjectsAfterToggle(prev, workingDir, projectKeyScope);
-        if (next === prev) return prev;
-        persistProjects(next, ownerId, mode);
-        return next;
-      });
-    });
+    select((prev) => nextProjectsAfterToggle(prev, workingDir, projectKeyScope));
+  });
 
   const ensureProjectIncluded = useStableCallback((workingDir: string) => {
-      setProjectsState((prev) => {
-        const next = includeProjectInFilter(prev, workingDir, projectKeyScope);
-        if (next === prev) return prev;
-        persistProjects(next, ownerId, mode);
-        return next;
-      });
-    });
-
-  const setProjectsAll = useStableCallback(() => {
-    setProjectsState((prev) => {
-      if (prev === 'all') return prev;
-      persistProjects('all', ownerId, mode);
-      return 'all';
-    });
+    void updateProjects(prev => includeProjectInFilter(prev, workingDir, projectKeyScope));
   });
+
+  const captureProjectFilter = useStableCallback((projectKey: string) => {
+    const restoreTasks = taskSelection.capture(projectKey);
+    const restoreInbox = inboxSelection.capture(projectKey);
+    if (!restoreTasks && !restoreInbox) return;
+    return async () => {
+      await Promise.all([restoreTasks?.(), restoreInbox?.()]);
+    };
+  });
+
+  const setProjectsAll = useStableCallback(() => select(() => 'all'));
 
   const gc = useStableCallback((activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: RemoteProjectCatalogs, remoteOnly = false) => {
       const localPlatform = projectKeyScope;
-      setProjectsState((prev) => {
+      void updateProjects((prev) => {
         if (prev === 'all') return prev;
         const active = keepUnavailableOrHiddenRemoteKeys(activeWorkingDirs, prev, localPlatform, loadedRemoteCatalogs, remoteOnly);
-        const next = gcProjectsAgainstActive(prev, active, localPlatform);
-        if (next === prev) return prev;
-        persistProjects(next, ownerId, mode);
-        return next;
+        return gcProjectsAgainstActive(prev, active, localPlatform);
       });
       setManualProjectOrderState((prev) => {
         if (prev.length === 0) return prev;
@@ -675,11 +739,7 @@ export function useSidebarFilter(
 
   const resetContentFilters = useStableCallback(() => {
     setPluginSources?.('all');
-    setProjectsState((prev) => {
-      if (prev === 'all') return prev;
-      persistProjects('all', ownerId, mode);
-      return 'all';
-    });
+    setProjectsAll();
     setCreators((previous) => {
       if (previous === 'all' || previous === 'none') return previous;
       persistCreators('all', ownerId, mode);
@@ -824,6 +884,7 @@ export function useSidebarFilter(
     setStatus,
     toggleProject,
     ensureProjectIncluded,
+    captureProjectFilter,
     setProjectsAll,
     gc,
     setVendor,

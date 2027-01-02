@@ -68,6 +68,7 @@ import { WORKLOUDER_CREATOR_LIT_TASK_KEY_COUNT } from '../../../shared/workLoude
 import { setSessionOrdinalBadges } from './sidebar/sessionOrdinalBadges';
 import { useOwnTopNavScrollableRows, useSidebarCollapsedState } from '../feature-context';
 import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/SidebarTopNav';
+import { ProjectFilterUndoContext } from './sidebar/HideProjectMenuItem';
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { shouldIgnoreSidebarBlankContextMenu } from './sidebar/sidebarBlankContextMenu';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
@@ -925,6 +926,7 @@ export function CCAgentSidebarUpper() {
 
   return (
     <Tooltip.Provider skipDelayDuration={1500}>
+      <ProjectFilterUndoContext.Provider value={sidebarFilter.captureProjectFilter}>
       <PluginSessionCatalog devices={remotePluginDevices}>
       <SessionAttentionUrgencyProvider urgentSessionIds={unreadFailedScheduleSessionIds}>
         <div ref={sidebarRootRef} className="relative flex flex-1 flex-col overflow-hidden">
@@ -1006,6 +1008,7 @@ export function CCAgentSidebarUpper() {
         </div>
       </SessionAttentionUrgencyProvider>
       </PluginSessionCatalog>
+      </ProjectFilterUndoContext.Provider>
     </Tooltip.Provider>
   );
 }
