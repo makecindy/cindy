@@ -220,6 +220,10 @@ async function writeSkillFileAtomic(filePath: string, content: string): Promise<
       target = await fs.realpath(filePath);
     }
     const targetStat = await fs.stat(target);
+    if (targetStat.nlink > 1) {
+      await fs.writeFile(target, content, 'utf8');
+      return;
+    }
     existingMode = targetStat.mode & 0o777;
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;

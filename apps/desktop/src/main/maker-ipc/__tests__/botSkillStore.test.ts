@@ -649,4 +649,29 @@ describe('atomic SKILL.md writes', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('preserves hard-linked shared inode during legacy migration and save', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-skill-hardlink-'));
+    try {
+      const skillDir = path.join(botSkillsDir(dir, 'bot_a'), 'shared');
+      await fs.mkdir(skillDir, { recursive: true });
+      const skillPath = path.join(skillDir, 'SKILL.md');
+      const sharedPath = path.join(skillDir, 'shared-source.md');
+      await fs.writeFile(sharedPath, '# Legacy\nhello from shared\n', 'utf8');
+      await fs.link(sharedPath, skillPath);
+      const beforeIno = (await fs.stat(skillPath, { bigint: true })).ino;
+
+      await readBotSkill(dir, 'bot_a', 'shared');
+      expect((await fs.stat(skillPath, { bigint: true })).ino).toBe(beforeIno);
+      expect((await fs.stat(sharedPath, { bigint: true })).ino).toBe(beforeIno);
+      expect(await fs.readFile(sharedPath, 'utf8')).toBe(await fs.readFile(skillPath, 'utf8'));
+
+      await saveBotSkillSource(dir, 'bot_a', 'shared', '---\nname: shared\ndescription: updated\n---\nsynced\n');
+      expect((await fs.stat(skillPath, { bigint: true })).ino).toBe(beforeIno);
+      expect((await fs.stat(sharedPath, { bigint: true })).ino).toBe(beforeIno);
+      expect(await fs.readFile(sharedPath, 'utf8')).toContain('synced');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
