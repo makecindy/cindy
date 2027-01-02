@@ -756,7 +756,7 @@ export class RemotePluginCallManager {
     return {
       ok: false,
       errorCode: 'RECEIPT_EVICTED',
-      message: uiText('remotePluginCall.receiptEvicted', '该调用已执行完成，但结果已超出缓存被清理，不会重复执行。请在插件所在电脑确认结果，或使用新的调用重新查询。'),
+      message: uiText('remotePluginCall.receiptEvicted', '该调用已执行完成，但结果已超出缓存被清理，不会重复执行。该结果不代表调用失败：请先在插件所在电脑确认操作是否已生效，再决定是否重新发起，避免重复写入。'),
     };
   }
 

@@ -31500,7 +31500,7 @@
     "payloadTooLarge": "The remote plugin response exceeded the cross-device transfer limit (2 MiB). Narrow the query or run it locally on the plugin’s computer.",
     "busyGlobal": "The target computer has reached its concurrent remote plugin call limit. Try again shortly.",
     "busyPerCaller": "Too many concurrent remote plugin calls from this device to the target computer. Wait for earlier calls to finish.",
-    "receiptEvicted": "This call already finished, but its result was evicted from the cache and will not be run again. Check the result on the plugin’s computer or make a new call.",
+    "receiptEvicted": "This call already finished, but its result was evicted from the cache and will not be run again. This does not mean the call failed: check on the plugin’s computer whether the action took effect before retrying, to avoid duplicate writes.",
     "cancelled": "The remote plugin call was cancelled.",
     "cancelledBeforeSend": "The remote plugin call was cancelled before sending.",
     "cancelledAfterSend": "The call was cancelled after being authorized or sent, so its outcome cannot be confirmed. Check the actual state before retrying any write.",
