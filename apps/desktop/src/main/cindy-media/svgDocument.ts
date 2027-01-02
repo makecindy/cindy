@@ -3,7 +3,7 @@ import { sniffMediaMime } from './sniffMediaMime.js';
 export const SVG_MIME = 'image/svg+xml';
 
 const PROBE_BYTES = 4096;
-const DECLARED_PROBE_BYTES = 64 * 1024;
+export const DECLARED_SVG_PROBE_BYTES = 64 * 1024;
 const NO_SCRIPTS_OR_NETWORK = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 const SKIPPED = [['<?', '?>'], ['<!--', '-->'], ['<!', '>']] as const;
 const PLAIN_ROOT = /^<svg[\s/>]/;
@@ -16,6 +16,11 @@ function doctypeEnd(text: string): number {
     const ch = text[i]!;
     if (quote) {
       if (ch === quote) quote = '';
+    } else if (ch === '<' && (text.startsWith('<!--', i) || text.startsWith('<?', i))) {
+      const close = text.startsWith('<!--', i) ? '-->' : '?>';
+      const end = text.indexOf(close, i + 2);
+      if (end < 0) return -1;
+      i = end + close.length - 1;
     } else if (ch === '"' || ch === "'") quote = ch;
     else if (ch === '[') subsetDepth += 1;
     else if (ch === ']') subsetDepth = Math.max(0, subsetDepth - 1);
@@ -25,7 +30,7 @@ function doctypeEnd(text: string): number {
 }
 
 function startsWithSvgRoot(bytes: Uint8Array, declared = false): boolean {
-  let text = new TextDecoder().decode(bytes.subarray(0, declared ? DECLARED_PROBE_BYTES : PROBE_BYTES)).trimStart();
+  let text = new TextDecoder().decode(bytes.subarray(0, declared ? DECLARED_SVG_PROBE_BYTES : PROBE_BYTES)).trimStart();
   for (let skipped = SKIPPED.find(([open]) => text.startsWith(open)); skipped;) {
     const balancedDoctype = declared && /^<!doctype/i.test(text);
     const end = balancedDoctype ? doctypeEnd(text) : text.indexOf(skipped[1], skipped[0].length);

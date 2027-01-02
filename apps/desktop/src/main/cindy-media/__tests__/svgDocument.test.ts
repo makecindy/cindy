@@ -29,6 +29,7 @@ describe('SVG documents', () => {
   it.each([
     ['a prefixed root', '<svg:svg xmlns:svg="http://www.w3.org/2000/svg"/>'],
     ['a doctype with entities', `<!DOCTYPE svg [<!ENTITY ns "http://www.w3.org/2000/svg">]>${RED_SQUARE}`],
+    ['a doctype subset with commented markup', `<!DOCTYPE svg [<!-- it's a "quote" ] > --><!ENTITY ns "http://www.w3.org/2000/svg">]>${RED_SQUARE}`],
     ['a long leading comment', `<!--${' '.repeat(5000)}-->${RED_SQUARE}`],
   ])('accepts %s when the provider declares an SVG', (_label, text) => {
     expect(isSvg(bytes(text), 'image/svg+xml')).toBe(true);

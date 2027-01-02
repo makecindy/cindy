@@ -63,7 +63,7 @@ import {
 import { happyWanTokenPlanRoute, validateCustomVideoBody, videoRelayResultHosts } from './customVideoProtocol.js';
 import type * as videoTaskContent from './videoTaskContent.js';
 import { sniffMediaMime, additionalMp3BytesNeeded } from './sniffMediaMime.js';
-import { isSvg, SVG_MIME } from './svgDocument.js';
+import { DECLARED_SVG_PROBE_BYTES, isSvg, SVG_MIME } from './svgDocument.js';
 import { mimeOf } from '../device-link/mediaMime.js';
 import type { LocalMediaPathAuthInput } from './localPathAccessCore.js';
 import { generateSharedImage } from './sharedImageClient.js';
@@ -1362,7 +1362,7 @@ async function mediaBytes(
     try {
       const file = await fs.open(downloaded.filePath, 'r');
       try {
-        let probe = Buffer.alloc(4096);
+        let probe = Buffer.alloc(extractor.kind === 'image' ? DECLARED_SVG_PROBE_BYTES : 4096);
         const first = await file.read(probe, 0, probe.length, 0);
         probe = probe.subarray(0, first.bytesRead);
         const needed = additionalMp3BytesNeeded(probe);
