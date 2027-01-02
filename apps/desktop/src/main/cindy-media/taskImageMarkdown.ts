@@ -170,6 +170,7 @@ export function isPathWithin(root: string, target: string): boolean {
 export interface TaskImageMaterializeDeps {
   importImage(source: string): Promise<string>;
   onFailure?(source: string, error: unknown): void;
+  skipUrl?(url: string): boolean;
 }
 
 export async function materializeTaskImageMarkdown(text: string, deps: TaskImageMaterializeDeps) {
@@ -177,7 +178,7 @@ export async function materializeTaskImageMarkdown(text: string, deps: TaskImage
   const failures: string[] = [];
   for (const ref of taskImageReferences(text)) {
     const source = localTaskImagePath(ref.url);
-    if (!source || replacements.has(ref.url) || failures.includes(ref.url)) continue;
+    if (!source || deps.skipUrl?.(ref.url) || replacements.has(ref.url) || failures.includes(ref.url)) continue;
     try {
       replacements.set(ref.url, await deps.importImage(source));
     } catch (error) {

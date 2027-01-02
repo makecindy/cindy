@@ -195,9 +195,16 @@ export function createTaskImageDelivery({
           compensate: remove,
         });
       },
-      materialize: (text: string, onFailure?: (source: string, error: unknown) => void) =>
+      materialize: (
+        text: string,
+        onFailure?: (source: string, error: unknown) => void,
+        materializeOptions?: { skipUrls?: ReadonlySet<string> },
+      ) =>
         materializeTaskImageMarkdown(text, {
           onFailure,
+          ...(materializeOptions?.skipUrls
+            ? { skipUrl: (url) => materializeOptions.skipUrls!.has(url) }
+            : {}),
           importImage: async (source) => {
             const image = await readTaskImage(source, roots);
             assertStillValid();
@@ -232,15 +239,19 @@ export function createTaskImageDelivery({
     };
   }
 
-  async function materializeTaskImageText(sessionId: string, text: string): Promise<string> {
-    return (await materializeTaskImageTextResult(sessionId, text)).text;
+  async function materializeTaskImageText(
+    sessionId: string,
+    text: string,
+    options?: { skipUrls?: ReadonlySet<string> },
+  ): Promise<string> {
+    return (await materializeTaskImageTextResult(sessionId, text, undefined, options)).text;
   }
 
   async function materializeTaskImageTextResult(
     sessionId: string,
     text: string,
     log?: { warn(msg: string): void },
-    options: { requireWorkingDir?: boolean } = {},
+    options: { requireWorkingDir?: boolean; skipUrls?: ReadonlySet<string> } = {},
   ) {
     const client = getCurrentDbClientSnapshot()?.client;
     const unchanged = { text, replacements: new Map<string, string>(), failures: [] as string[] };
@@ -258,7 +269,7 @@ export function createTaskImageDelivery({
     sessionId: string,
     unchanged: Awaited<ReturnType<typeof materializeTaskImageMarkdown>>,
     log?: { warn(msg: string): void },
-    options: { requireWorkingDir?: boolean } = {},
+    options: { requireWorkingDir?: boolean; skipUrls?: ReadonlySet<string> } = {},
   ) {
     let scope: Awaited<ReturnType<typeof captureTaskImages>> = null;
     try {
@@ -267,9 +278,13 @@ export function createTaskImageDelivery({
         log?.warn('task image import skipped: task is unavailable on this host');
         return unchanged;
       }
-      const result = await scope.materialize(unchanged.text, (source, error) => {
-        log?.warn(`task image import failed (${path.win32.basename(source)}): ${errorMessage(error)}`);
-      });
+      const result = await scope.materialize(
+        unchanged.text,
+        (source, error) => {
+          log?.warn(`task image import failed (${path.win32.basename(source)}): ${errorMessage(error)}`);
+        },
+        options.skipUrls ? { skipUrls: options.skipUrls } : undefined,
+      );
       scope.assertStillValid();
       const [current] = await scope.db
         .select({
