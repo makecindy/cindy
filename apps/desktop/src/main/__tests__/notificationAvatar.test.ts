@@ -1,6 +1,8 @@
+import path from 'node:path';
 import { assert, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import sharp from 'sharp';
+import { NOTIFY_AVATAR_JPEG_MAX_LENGTH } from '@cindy/device-link';
 import { notificationPayload } from '@cindy/agent-net-protocol';
 import { notificationCandidates } from '@cindy/agent-net/portable';
 import { LIVE_BLACK_CAT_AVATAR } from '../../shared/botAvatarValue';
@@ -11,7 +13,35 @@ vi.mock('node:fs/promises', () => ({ readFile: readAvatarFile }));
 vi.mock('../cindy-media/blobStore.desktop', () => ({ resolveSafe: vi.fn(() => ({ absPath: '/managed/avatar.png' })) }));
 import { encodeNotificationAvatar, notificationAvatar } from '../notificationAvatar';
 
+const DESKTOP_ROOT = path.resolve(import.meta.dirname, '../../..');
+
+function pickerExport(index: number): Promise<Buffer> {
+  if (index === 0) return sharp(path.join(DESKTOP_ROOT, 'src/renderer/assets/bot-presets/cindy.png')).resize(256, 256).png().toBuffer();
+  const cell = index - 1;
+  return sharp(path.join(DESKTOP_ROOT, 'resources/teammate-portrait-gallery.png'))
+    .extract({ left: (cell % 5) * 314, top: Math.floor(cell / 5) * 314, width: 314, height: 314 })
+    .resize(256, 256).png().toBuffer();
+}
+
 describe('notification avatars', () => {
+  it('sends the Cindy portrait saved as an image as the preset every phone already bundles', async () => {
+    readAvatarFile.mockResolvedValueOnce(await pickerExport(0));
+    expect(await notificationAvatar(`cindy-media://blobs/${'e'.repeat(64)}.png`)).toEqual({ kind: 'preset', value: 'cindy' });
+  });
+
+  it('keeps a clearer Device Link image for every other built-in portrait', async () => {
+    for (let index = 1; index < 26; index++) {
+      readAvatarFile.mockResolvedValueOnce(await pickerExport(index));
+      const avatar = await notificationAvatar(`cindy-media://blobs/${'d'.repeat(64)}.png`);
+      assert(avatar?.relayValue);
+      expect(avatar.kind).toBe('jpeg');
+      expect(avatar.value.length).toBeLessThanOrEqual(960);
+      expect(avatar.relayValue.length).toBeLessThanOrEqual(NOTIFY_AVATAR_JPEG_MAX_LENGTH);
+      const { width } = await sharp(Buffer.from(avatar.relayValue, 'base64')).metadata();
+      expect(width).toBeGreaterThanOrEqual(56);
+    }
+  });
+
   it('sends only the known live cat as a bundled JPEG within the notification budget', async () => {
     readAvatarFile.mockClear();
     const avatar = await notificationAvatar(LIVE_BLACK_CAT_AVATAR);

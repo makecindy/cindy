@@ -244,7 +244,7 @@ import {
   knownMobileDeviceIds,
   setControllerPlatform,
 } from './controllerPlatform';
-import { notifyOutsideAgentNet } from './notifyFallback';
+import { notifyOutsideAgentNet, withRelayAvatar } from './notifyFallback';
 import {
   applyControllerDisplayNameDirectorySnapshot,
   applyControllerDisplayNamePresence,
@@ -4534,7 +4534,7 @@ export function sendMobileSessionNotify(payload: {
   }) };
   const sent = isDelegatedToLiveDaemon()
     ? sendNotifyViaRemoteDaemon(notifyPayload)
-    : client ? sendNotifyToPhones(client, notifyPayload) : false;
+    : client ? sendNotifyToPhones(client, notifyPayload, payload.teammateAvatar?.relayValue) : false;
   if (sent) {
     mobileNotifyDeduper.recordSent(payload.sessionId, payload.kind, now, payload.eventId);
     const portrait = notifyPayload.sender ? notifyPayload.sender.avatar?.kind ?? 'id-only' : 'no-sender';
@@ -4543,15 +4543,15 @@ export function sendMobileSessionNotify(payload: {
   return sent;
 }
 
-function sendNotifyToPhones(target: PeerLinks, payload: NotifyPayload): boolean {
-  const sent = target.sendNotify(payload);
+function sendNotifyToPhones(target: PeerLinks, payload: NotifyPayload, relayAvatar?: string): boolean {
+  const sent = target.sendNotify(primaryUsesEncryptedTransport ? payload : withRelayAvatar(payload, relayAvatar));
   const covered = primaryUsesEncryptedTransport ? agentNetNotifyCoverage() : null;
   const legacy = covered && target === client ? compatibilityConnection?.() ?? null : null;
   if (!covered || !legacy) return sent;
   let extra = false;
   const phones = [...new Set([...knownMobileDeviceIds(), ...agentNetListedPhones()])];
   for (const copy of notifyOutsideAgentNet(payload, sent, covered, phones, target.getSelfDeviceId())) {
-    extra = legacy.sendNotify(copy) || extra;
+    extra = legacy.sendNotify(withRelayAvatar(copy, relayAvatar)) || extra;
   }
   if (extra) log.debug(`mobile notify also sent on the Device Link relay for phones Agent-Net does not reach`);
   return sent || extra;
@@ -4584,7 +4584,7 @@ export function sendMobileBotGroupNotify(payload: {
   });
   const sent = isDelegatedToLiveDaemon()
     ? sendNotifyViaRemoteDaemon(notifyPayload)
-    : client ? sendNotifyToPhones(client, notifyPayload) : false;
+    : client ? sendNotifyToPhones(client, notifyPayload, payload.teammateAvatar?.relayValue) : false;
   if (sent) mobileNotifyDeduper.recordSent(key, 'needs-reply', now, payload.eventId);
   return sent;
 }

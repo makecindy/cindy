@@ -1,5 +1,14 @@
 import type { NotifyPayload } from '@cindy/device-link';
 
+const APNS_PAYLOAD_MAX_BYTES = 4096;
+const APNS_ENVELOPE_RESERVE_BYTES = 512;
+
+export function withRelayAvatar(payload: NotifyPayload, relayValue: string | undefined): NotifyPayload {
+  if (!relayValue || !payload.sender) return payload;
+  const clear: NotifyPayload = { ...payload, sender: { ...payload.sender, avatar: { kind: 'jpeg', value: relayValue } } };
+  return Buffer.byteLength(JSON.stringify(clear)) <= APNS_PAYLOAD_MAX_BYTES - APNS_ENVELOPE_RESERVE_BYTES ? clear : payload;
+}
+
 export function notifyOutsideAgentNet(input: NotifyPayload, sentOnAgentNet: boolean, covered: ReadonlySet<string>,
   phones: readonly string[], selfDeviceId: string | null): NotifyPayload[] {
   let payload = input;
