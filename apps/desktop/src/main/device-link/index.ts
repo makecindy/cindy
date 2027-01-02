@@ -796,6 +796,7 @@ export { retireDeviceLinkForSharedTasks, captureDesktopSharedTaskCommand } from 
 
 let arbiter: DeviceLinkOwnershipArbiter | null = null;
 let authRealmReconnectGeneration = 0;
+let retriggerReopenTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribeStableSession: (() => void) | null = null;
 let unsubscribeAuthState: (() => void) | null = null;
 let unsubscribeAccessTokenRefresh: (() => void) | null = null;
@@ -825,6 +826,10 @@ function getOwnershipLock(): OwnershipLock | null {
   return ownershipFileLock.lock;
 }
 function hasOutboundControlIntent(deviceId: string): boolean {
+  if (isDelegatedToLiveDaemon()) {
+    if (!isScopedPeer(deviceId) && revokedByRemote.has(deviceId)) return false;
+    return snapshotSubscriptions(deviceId).length > 0;
+  }
   if (!client) return false;
   if (client.isOutboundExplicitlyClosed(deviceId) || (!isScopedPeer(deviceId) && revokedByRemote.has(deviceId))) return false;
   if (snapshotSubscriptions(deviceId).length > 0) return true;
@@ -1605,6 +1610,27 @@ export async function syncDesktopEdgeConfigToDaemon(allowRenewal = false): Promi
   if (config || !agentNetAllowsLegacy()) syncEdgeConfigToRemoteDaemon(config);
 }
 
+function clearDaemonDisconnectedState(waitersReason?: string): void {
+  daemonOutboundLinks.clear();
+  openLinkInFlight.clear();
+  transportTimeoutReopen.dispose();
+  subscriptionReplayScheduler.teardown();
+  controllerDisplayNameRefreshGeneration += 1;
+  remoteControlConsent.reset();
+  stopFilePeers();
+  invalidatePluginOauth();
+  presenceOnlineByDevice.clear();
+  presenceAvailableByDevice.clear();
+  presenceRemoteDesktopByDevice.clear();
+  presenceNameByDevice.clear();
+  resetControllerDisplayNameFreshness(controllerDisplayNameFreshness);
+  resetControllerPresenceFreshness(controllerPresenceFreshness);
+  remotePluginCallService.onTransportDisconnected();
+  if (waitersReason) {
+    settleDaemonEdgeOnlineWaiters(false, waitersReason);
+  }
+}
+
 export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
   if (!mayConnect()) return;
   if (delegatedToDaemon === delegated) {
@@ -1627,9 +1653,13 @@ export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
     });
   } else {
     attachDaemonInboundBridge(null);
-    daemonOutboundLinks.clear();
-    settleDaemonEdgeOnlineWaiters(false, 'Device Link delegation ended');
+    clearDaemonDisconnectedState('Device Link delegation ended');
     daemonEdgeState = null;
+    refreshRemoteStatus();
+    broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, {
+      status: getDeviceLinkStatus(),
+      directDataDeviceIds: getDirectDataDeviceIds(),
+    });
     if (client && arbiter && authManager.getAuthState().isAuthenticated) {
       syncWithAuthState(true);
     }
@@ -1642,16 +1672,10 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null):
   if (!delegatedToDaemon) return;
   if (edge === null) {
     attachDaemonInboundBridge(null);
-    daemonOutboundLinks.clear();
-    remotePluginCallService.onTransportDisconnected();
-    settleDaemonEdgeOnlineWaiters(false, 'Remote daemon upstream detached');
+    clearDaemonDisconnectedState('Remote daemon upstream detached');
   } else if (wasConnected && !edge.connected) {
     noteDaemonEdgeOffline();
-    daemonOutboundLinks.clear();
-    presenceOnlineByDevice.clear();
-    presenceAvailableByDevice.clear();
-    presenceRemoteDesktopByDevice.clear();
-    remotePluginCallService.onTransportDisconnected();
+    clearDaemonDisconnectedState();
   }
   if (edge?.connected && !wasConnected) expireProviderMetadataFreshness(undefined, getDirectDataDeviceIds());
   refreshRemoteStatus();
@@ -2338,7 +2362,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       clearControllerPlatformsExcept(keepSameAccountPeer);
       remotePluginCallService.onTransportDisconnected(keepSameAccountPeer);
       deactivateAllControllers('cross-account-relay-disconnected', 'cross-account', id => !carriedBy(id) || hasOfflineDirectPath(id));
-      transportTimeoutReopen.disposeWhere(id => isScopedPeer(id) && carriedBy(id));
+      transportTimeoutReopen.disposeWhere(id => carriedBy(id));
       return;
     }
     flushMakerEventBatchesOnReconnect();
@@ -2804,7 +2828,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
           refreshAgentNetLocalCandidates();
         },
       });
-      setTimeout(retriggerReopenForControlledDevices, 250);
+      if (retriggerReopenTimer !== null) clearTimeout(retriggerReopenTimer);
+      retriggerReopenTimer = setTimeout(() => {
+        retriggerReopenTimer = null;
+        retriggerReopenForControlledDevices();
+      }, 250);
+      retriggerReopenTimer.unref?.();
       pluginDeviceSync.setActive(true);
       refreshAppliedSettingsSnapshot();
     },
@@ -3011,6 +3040,12 @@ function teardownActiveLink(drained = false): void {
   if (!drained) void stopSharedTaskRuntime().catch((error) => log.warn('sharedTask runtime teardown failed', error));
   stopProviderShareRuntime();
   remoteCredentialHost.dispose();
+  if (retriggerReopenTimer !== null) {
+    clearTimeout(retriggerReopenTimer);
+    retriggerReopenTimer = null;
+  }
+  transportTimeoutReopen.dispose();
+  openLinkInFlight.clear();
   stopNetworkWatch?.();
   stopNetworkWatch = null;
   identityConflictMonitor?.reset();

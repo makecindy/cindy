@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { DeviceLinkError } from '@cindy/device-link';
 import {
   createTransportTimeoutReopenLoop,
   routeLinkCloseForReopen,
@@ -306,5 +307,103 @@ describe('successful recovery notifications', () => {
     loop.trigger('a'); loop.cancel('a');
     resolve(); await vi.advanceTimersByTimeAsync(0);
     expect(onReopened).not.toHaveBeenCalled();
+  });
+});
+
+describe('disconnect abort gating and permanent error convergence', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('clears the loop immediately when shouldAbort turns true during an in-flight failed reopen', async () => {
+    let rejectFirst!: (err: Error) => void;
+    let aborted = false;
+    const reopen = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectFirst = reject; }))
+      .mockResolvedValue(undefined);
+    const loop = createTransportTimeoutReopenLoop({
+      reopen,
+      shouldAbort: () => aborted,
+      baseDelayMs: 100,
+      maxAttempts: 5,
+    });
+
+    try {
+      loop.trigger('dev-a');
+      expect(reopen).toHaveBeenCalledTimes(1);
+
+      aborted = true;
+      rejectFirst(new DeviceLinkError('NOT_CONNECTED', 'relay disconnected'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(loop.isActive('dev-a')).toBe(false);
+
+      aborted = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reopen).toHaveBeenCalledTimes(1);
+    } finally {
+      loop.dispose();
+    }
+  });
+
+  it.each([
+    ['ACCESS_REVOKED', () => new DeviceLinkError('ACCESS_REVOKED', 'revoked')],
+    ['REMOTE_DISABLED', () => new DeviceLinkError('REMOTE_DISABLED', 'disabled')],
+    ['VERSION_MISMATCH', () => new DeviceLinkError('VERSION_MISMATCH', 'version mismatch')],
+    ['CHANNEL_NOT_ALLOWED', () => new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel blocked')],
+    ['UNSUPPORTED_CAPABILITY', () => Object.assign(new Error('unsupported'), { code: 'UNSUPPORTED_CAPABILITY' })],
+    ['DEVICE_LINK_CONTROL_DISABLED', () => new Error('[DEVICE_LINK_CONTROL_DISABLED] local disabled')],
+    ['DEVICE_LINK_STANDBY', () => new Error('[DEVICE_LINK_STANDBY] owned by another instance')],
+  ])('converges immediately without backoff retry on terminal error %s', async (_label, makeError) => {
+    const warn = vi.fn();
+    const reopen = vi.fn().mockRejectedValue(makeError());
+    const loop = createTransportTimeoutReopenLoop({
+      reopen,
+      shouldAbort: () => false,
+      baseDelayMs: 50,
+      maxAttempts: 5,
+      log: { info: vi.fn(), warn },
+    });
+
+    try {
+      loop.trigger('dev-a');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(reopen).toHaveBeenCalledTimes(1);
+      expect(loop.isActive('dev-a')).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reopen).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      loop.dispose();
+    }
+  });
+
+  it('continues exponential backoff retry on transient DeviceLinkError codes', async () => {
+    const reopen = vi.fn()
+      .mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'peer offline'))
+      .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'))
+      .mockResolvedValueOnce(undefined);
+    const loop = createTransportTimeoutReopenLoop({
+      reopen,
+      shouldAbort: () => false,
+      baseDelayMs: 50,
+      maxAttempts: 5,
+    });
+
+    try {
+      loop.trigger('dev-a');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reopen).toHaveBeenCalledTimes(1);
+      expect(loop.isActive('dev-a')).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(reopen).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(reopen).toHaveBeenCalledTimes(3);
+      expect(loop.isActive('dev-a')).toBe(false);
+    } finally {
+      loop.dispose();
+    }
   });
 });
