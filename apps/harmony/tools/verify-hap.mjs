@@ -15,6 +15,9 @@ for (const [name, source] of files) {
   const bytes = execFileSync('unzip', ['-p', hap, `resources/rawfile/${name}`], { maxBuffer: 32 * 1024 * 1024 });
   assert.ok(bytes.equals(readFileSync(source)), `Unexpected contents of ${name}`);
 }
+const bundled = execFileSync('unzip', ['-Z1', hap], { encoding: 'utf8' }).split('\n');
+assert.ok(bundled.includes('libs/arm64-v8a/liblibrary.so'), 'Missing ARM64 ONNX runtime');
+assert.ok(!bundled.some(name => name.endsWith('.onnx')), 'Speaker models must only download on request');
 const manifest = JSON.parse(execFileSync('unzip', ['-p', hap, 'module.json'], { encoding: 'utf8' }));
 const entry = manifest.module.abilities.find(ability => ability.name === 'EntryAbility');
 for (const host of ['shared-task', 'relay']) {

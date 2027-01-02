@@ -1,4 +1,7 @@
 {
   "modelVersion": "5.0.0",
-  "dependencies": {}
+  "dependencies": {},
+  "overrides": {
+    "@ohos/aki": "1.2.26"
+  }
 }

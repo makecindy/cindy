@@ -1014,6 +1014,11 @@ struct Index {
   @Builder
   composer() {
     Column({ space: 3 }) {
+      if (this.view.voice && this.view.filteredVoiceTake && !this.view.error) {
+        Text(managementText(this.interfaceLocale, 'speakerFiltered')).id('speaker-filter-notice')
+          .fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .alignSelf(ItemAlign.Start).margin({ left: 10, right: 10 })
+      }
       if (this.view.companionQuote && !this.view.editingMessage) {
         Button('↩ ' + this.view.companionQuote.excerpt + '   ×').fontSize(16 * this.messageScale).id('companion-reply-draft').width('100%').height(40)
           .fontColor($r('app.color.ink')).backgroundColor($r('app.color.chip')).onClick(() => this.workspace.quoteCompanion(''))
@@ -2149,6 +2154,10 @@ struct Index {
   }
 
   private buddyCallStatusLabel(phase: string): string {
+    if (this.view.callSpeakerFiltered && !this.view.callError && !this.view.callMuted &&
+        (phase === 'listening' || phase === 'thinking' || phase === 'speaking')) {
+      return managementText(this.interfaceLocale, 'speakerFiltered');
+    }
     const showMicMuted = this.view.callMuted && (phase === 'listening' || phase === 'thinking');
     const status = this.view.callError || (showMicMuted ? 'muted' : phase);
     return this.getUIContext().getHostContext()!.resourceManager.getStringByNameSync('buddy_call_' + status);

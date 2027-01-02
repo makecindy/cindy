@@ -59,6 +59,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','zh-Hant-x-lzh','de',
   managementMessages[locale] = { providerShare, copy: message.svg.copy, clearLocalLogs: settings.localLogs.clear, muteNotifications, unmuteNotifications, muteNotificationsHint, mutedBadge, status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
+    speakerFilter: settings.voiceSpeakerFilter, speakerFiltered: message.voiceCall.notice.speakerFiltered,
     mcp: connectionSettings.mcp, voice: connectionSettings.voice, callSettings: message.voiceCall.settings, relay,
     installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
     remoteGuide,
@@ -132,6 +133,11 @@ const bundle = await build({
       export { createPluginManagementClient } from './apps/mobile/src/plugins/pluginManagementClient.ts';
       export { marketItemMatchesPlugin } from './apps/mobile/src/plugins/pluginManagementTypes.ts';
       export { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { SpeakerGate, SPEAKER_FILTER_NOTICE_MS, SPEAKER_GATE_STRICTNESS_THRESHOLDS, isSpeakerGateStrictness, pcm16ToFloat } from './packages/voice-input-core/src/SpeakerGate.ts';
+      export { createOnnxSpeakerGateEngine, createOnnxSpeakerEnrollmentEngine } from './packages/voice-input-core/src/speaker-onnx/onnxSpeakerEngine.ts';
+      export { buildSpeakerEnrollment } from './packages/voice-input-core/src/speakerEnrollment.ts';
+      export { speakerModelCdnPath, SPEAKER_MODEL_ASSETS } from './packages/voice-input-core/src/speakerModels.ts';
+      export { cdnBaseUrl } from './config/endpoint.json';
       export { MobileVoiceCallController } from './apps/mobile/src/voice-call/MobileVoiceCallController.ts';
       export { DL_VOICE_CALL_EVENT_CHANNEL } from './packages/device-link/src/voiceCall.ts';
       export { SHARED_TASK_CAPABILITY } from './packages/device-link/src/sharedTask.ts';

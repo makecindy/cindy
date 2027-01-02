@@ -3296,6 +3296,23 @@ test('route a notification, accept a share and recover one attachment-only messa
   await app.addFile('image'); assert.equal(app.state.attachments.length,1); assert.equal(sent.length,0);
   app.startVoice();app.cancelVoice();assert.equal(app.state.draft,'');
   app.startVoice();app.finishVoice();assert.equal(app.state.draft,'验收');app.editDraft('');
+  let notify, createGate;
+  app.settings.speaker.gate=async onFiltered=>{notify=onFiltered;};
+  app.native.dictation=(_,update,_cb,gate)=>{
+    createGate=gate;
+    update('录音中');
+    return {finish(){},cancel(){}};
+  };
+  app.startVoice();
+  await createGate();
+  notify();
+  assert.equal(app.state.filteredVoiceTake,app.voiceTake);
+  app.cancelVoice();
+  assert.equal(app.state.filteredVoiceTake,undefined);
+  app.startVoice();
+  notify();
+  assert.equal(app.state.filteredVoiceTake,undefined);
+  app.cancelVoice();
   let partial;
   app.native.dictation = (_, update, cb) => {
     partial = text => update('录音中', text);
@@ -7528,11 +7545,106 @@ test('group invitations, roles and reactions stay bound to the current group ide
   assert.throws(()=>c.actions.groupChoices(room));
 });
 
+test('foreground reloads only the open speaker settings page and never resumes a recording',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const app=await roomFixture('speaker-foreground');
+  app.companions=null;
+  let profile={enabled:true,level:'standard'}, reads=0, recordings=0, stops=0;
+  const clip=Promise.withResolvers();
+  app.native={speaker:{
+    abiList:'arm64-v8a',
+    async read(){reads++;return profile;},
+    async write(owner,value){assert.equal(owner,'room-user');profile=value;},
+    async ensureModels(){return [{}];},
+    record(context,session){recordings++;session.cancel=()=>{stops++;};return clip.promise;}
+  }};
+  let page, loaded;
+  const start=()=>{
+    page=app.settings.speaker.begin(start);
+    loaded=page.run('load');
+  };
+  start();
+  await loaded;
+  const initial=page;
+  app.background();
+  app.foreground();
+  app.foreground();
+  await loaded;
+  assert.notEqual(page,initial);
+  assert.equal(reads,2);
+  assert.equal((await page.run('toggle','off')).enabled,false);
+  assert.equal((await page.run('level','strict')).level,'strict');
+  const recording=page.run('record');
+  app.background();
+  assert.equal(stops,1);
+  app.foreground();
+  assert.equal((await loaded).clips,0);
+  clip.resolve(new ArrayBuffer(64000));
+  await assert.rejects(recording,/cancelled/);
+  assert.equal(recordings,1);
+  assert.equal((await page.run('delete')).enrolled,false);
+  const closed=page;
+  app.background();
+  page.close();
+  app.foreground();
+  assert.equal(page,closed);
+  assert.equal(reads,3);
+  start();
+  await loaded;
+  const previous=page;
+  app.background();
+  app.authEpoch++;
+  app.foreground();
+  assert.equal(page,previous);
+  await assert.rejects(page.run('delete'),/cancelled/);
+  assert.equal(reads,4);
+});
+
+test('dictation resets the speaker notice after each rejection and clears it on cancel or completion',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const app=await roomFixture('dictation-speaker-notice',async()=>assert.fail());
+  app.show({device:'computer',task:'session',linked:true});
+  app.ready=true;
+  let notify,finish;
+  app.settings.speaker.gate=async callback=>{notify=callback;};
+  app.native={dictation(_ctx,update,complete,createGate){
+    void createGate();
+    update('录音中');
+    finish=()=>complete('', '没有识别到语音');
+    return {cancel(){},finish};
+  }};
+  t.mock.timers.enable({apis:['setTimeout']});
+  app.startVoice();
+  notify();
+  assert.equal(app.state.filteredVoiceTake,app.voiceTake);
+  t.mock.timers.tick(3500);
+  notify();
+  t.mock.timers.tick(3999);
+  assert.equal(app.state.filteredVoiceTake,app.voiceTake);
+  t.mock.timers.tick(1);
+  assert.equal(app.state.filteredVoiceTake,undefined);
+  const old=notify;
+  notify();
+  app.cancelVoice();
+  assert.equal(app.state.filteredVoiceTake,undefined);
+  app.startVoice();
+  old();
+  assert.equal(app.state.filteredVoiceTake,undefined);
+  notify();
+  assert.equal(app.state.filteredVoiceTake,app.voiceTake);
+  finish();
+  assert.equal(app.state.filteredVoiceTake,undefined);
+  assert.equal(app.state.error,'没有识别到语音');
+});
+
 test('an online companion call honors microphone permission, mute, owner scope and hangup',async t=>{
   t.after(()=>{delete globalThis.harmonyPorts;});
   const app=await roomFixture('companion-call-parity',async()=>assert.fail());
+  t.after(()=>app.endCompanionCall());
   app.show({device:'computer',task:'session',taskCompanion:{id:'bot'},linked:true});
   app.ready=true;
+  let filtered;
+  app.settings.speaker.gate=async callback=>{filtered=callback;};
   let perm='denied', opened=0, stopped=0;const muted=[],operations=[],cues=[];
   app.native={callPermission:async()=>perm,callAudio:async options=>{
     opened++;assert.equal(options.sampleRate,16000);assert.ok(options.canStart());
@@ -7546,11 +7658,27 @@ test('an online companion call honors microphone permission, mute, owner scope a
   await app.endCompanionCall();perm='granted';await app.beginCompanionCall();
   assert.equal(app.state.callPhase,'listening');assert.equal(opened,1);
   assert.equal(operations[0].botId,'bot');assert.equal(operations[0].sessionId,'session');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const previous=filtered;
+  filtered();
+  assert.equal(app.state.callSpeakerFiltered,true);
+  t.mock.timers.tick(3500);
+  filtered();
+  t.mock.timers.tick(3999);
+  assert.equal(app.state.callSpeakerFiltered,true);
+  t.mock.timers.tick(1);
+  assert.equal(app.state.callSpeakerFiltered,false);
+  filtered();
   await app.muteCompanionCall();assert.ok(muted.includes(true));
+  assert.equal(app.state.callSpeakerFiltered,false);
   await app.endCompanionCall();assert.equal(stopped,1);assert.equal(operations.at(-1).op,'end');
+  assert.equal(app.state.callSpeakerFiltered,false);
+  t.mock.timers.reset();
   assert.deepEqual(cues,['connected']);
   await app.beginCompanionCall();
   assert.equal(app.state.callPhase, 'listening');
+  previous();
+  assert.equal(app.state.callSpeakerFiltered,false);
   await app.endCompanionCall();
   assert.deepEqual(cues,['connected']);
   app.ready=false;await assert.rejects(app.beginCompanionCall());
@@ -7722,17 +7850,25 @@ test('park accounts and restore across restarts without exposing tokens or delet
     }};
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#parked-accounts');
   const make=async()=>{const w=new Workspace(()=>{});w.start=()=>{};await w.init({config:{language:'en'}});return w;};
+  const removed=[];
+  const native={speaker:{write:async(id,value)=>{assert.equal(value,undefined);removed.push(id);}},disablePush:async()=>{}};
   const a=await make();
+  a.native=native;
   await a.accept({membership:{id:'A',displayName:'A'},refreshToken:'Ar',accessToken:'fixture'});
   const draft=['A','fixture-host','fixture-task','draft'];await a.cache.write(draft,'keep me');
   await a.switchAccount();assert.equal(a.session,null);assert.equal(await a.cache.read(draft),'keep me');
   await a.accept({membership:{id:'B',displayName:'B'},refreshToken:'Br',accessToken:'fixture'});
   const b=await make();assert.equal(b.session.id,'B');assert.deepEqual(b.state.savedAccounts,[{id:'A',title:'A'}]);
+  b.native=native;
   await b.switchAccount('A');assert.equal(b.session.id,'A');assert.deepEqual(refreshes,['Ar']);
   assert.deepEqual(b.state.savedAccounts,[{id:'B',title:'B'}]);assert.equal(await b.cache.read(draft),'keep me');
+  assert.deepEqual(removed,[]);
   invalid.add('Br');await assert.rejects(b.switchAccount('B'),/expired/);
   assert.equal(b.session.id,'A');assert.deepEqual(b.state.savedAccounts,[]);
   assert.equal(vault.get('active').refresh,'Arx');
+  assert.deepEqual(removed,['B']);
+  await b.logout();
+  assert.deepEqual(removed,['B','A']);
 });
 
 test('manage devices, usage, automations and advertised resources using the confirmed owner and computer',async t=>{

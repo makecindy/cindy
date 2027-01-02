@@ -34,6 +34,8 @@ import { mergeRetainedCatalog, missingPickerChannel, modelControls, modelParamet
 import { buildFavoriteMutation, buildUnifiedPickerCatalog, computeModelWarning, formatContextWindow, MODEL_GROUPS_FILTER_ID, normalizeFavorites, normalizeModelGroups, normalizePluginEngines, pluginEnginePermissionModes, providerDisplayTitle, providerSectionTitle, safeParseFavorites } from './unifiedModelPicker';
 import { messageMedia } from './media';
 import { openCache } from './cache';
+import { prepareSpeakerGate } from './speakerGateStartup';
+import { SPEAKER_FILTER_NOTICE_MS } from './protocol.generated';
 import { approvalKey, messageFileTarget, taskPage, messageActionRows, mergePage, presentCards, questionAnswer, decisionFor } from './taskModel';
 import util from '@ohos.util';
 import { TaskTextStream } from './taskTextStream';
@@ -472,6 +474,7 @@ export class Workspace {
     }
     this.cache = this.localCache = await openCache(context);
     this.id = await deviceIdentity(context);
+    await this.settings.speaker.cleanup();
     const saved = await readSession('cn.account-list');
     this.savedAccounts = Array.isArray(saved) ? saved.filter(row => row && typeof row.id === 'string' && typeof row.title === 'string') : [];
     const session = await readSession();
@@ -637,7 +640,12 @@ export class Workspace {
         const saved=await readSession('cn.parked.'+target);
         if(saved?.id!==target || !saved.refresh)throw feedbackError('login_again');
         try{ reply=await request(accountUrl+'/api/auth/refresh',{refreshToken:saved.refresh,deviceId:this.id}); }
-        catch(e){if(epoch===this.authEpoch && [401,403].includes(e.httpStatus))await this.forgetParked(target);throw e;}
+        catch(e){
+          if(epoch===this.authEpoch && [401,403].includes(e.httpStatus)){
+            await Promise.all([this.settings.speaker.cleanup(target),this.forgetParked(target)]);
+          }
+          throw e;
+        }
         if(reply?.membership?.id!==target || !reply.refreshToken || !reply.accessToken)throw feedbackError('login_response');
         if (epoch !== this.authEpoch || this.session?.id !== owner?.id) throw feedbackError('login_signed_out');
         await this.saveParked({...saved,refresh:reply.refreshToken});
@@ -1308,6 +1316,7 @@ export class Workspace {
         if(this.callController!==controller)return 'dismissed';
         return permission;
       },
+      createSpeakerGate:filtered=>prepareSpeakerGate(()=>this.settings.speaker.gate(filtered)),
       startAudio:options=>this.native.callAudio({...options,canStart:()=>!this.backgrounded && this.callController===controller && options.canStart()}),
       shouldPlayCue:()=>!this.backgrounded && this.callController===controller, shouldEmitLevel:()=>false,
       invoke:async(peer,channel,args,opts)=>{
@@ -1321,7 +1330,7 @@ export class Workspace {
       },subscribePush:fn=>{this.callPush=fn;return ()=>{if(this.callPush===fn)this.callPush=undefined;};}
     });
     this.callController=controller;
-    const publish=()=>{if(controller===this.callController){const {phase,muted,error,transcript,callRecord,modelName,voice}=controller.getSnapshot();const turns=Array.isArray(callRecord?.turns)?callRecord.turns.map(t=>({id:String(t.id||''),role:t.role==='user'?'user':'assistant',text:String(t.text||''),at:Number(t.at)||0,failed:t.failed===true})):[];this.show({callPhase:phase,callMuted:muted,callError:error,callText:transcript,callTurns:turns,callModelName:modelName||'',callVoice:voice||''});}};
+    const publish=()=>{if(controller===this.callController){const {phase,muted,error,transcript,callRecord,modelName,voice,speakerFiltered}=controller.getSnapshot();const turns=Array.isArray(callRecord?.turns)?callRecord.turns.map(t=>({id:String(t.id||''),role:t.role==='user'?'user':'assistant',text:String(t.text||''),at:Number(t.at)||0,failed:t.failed===true})):[];this.show({callPhase:phase,callMuted:muted,callSpeakerFiltered:!!speakerFiltered && !muted && !error && !this.backgrounded,callError:error,callText:transcript,callTurns:turns,callModelName:modelName||'',callVoice:voice||''});}};
     this.callSubscription=controller.subscribe(publish);
     try {await controller.start();} catch(e){await this.endCompanionCall();throw e;}
   }
@@ -1329,7 +1338,7 @@ export class Workspace {
     const active=this.callController;
     if(!active)return;
     this.callSubscription?.();this.callSubscription=undefined;this.callController=undefined;
-    this.show({callPhase:'',callMuted:false,callText:'',callError:'',callTurns:[],callModelName:'',callVoice:''});
+    this.show({callPhase:'',callMuted:false,callSpeakerFiltered:false,callText:'',callError:'',callTurns:[],callModelName:'',callVoice:''});
     await active.end();
   }
   muteCompanionCall() {return this.callController?.toggleMute();}
@@ -4080,6 +4089,7 @@ export class Workspace {
   setBackgrounded(backgrounded) {
     if (this.backgrounded === backgrounded) return;
     this.backgrounded = backgrounded;
+    this.settings.speaker.setBackgrounded(backgrounded);
     if (this.state.backgrounded !== backgrounded) this.show({ backgrounded });
     const version = this.version;
     const watch = this.taskWatch;
@@ -4590,7 +4600,7 @@ export class Workspace {
       const after = current === original ? to : current.length;
       return { voicePreview: current.slice(0, at) + text + current.slice(after), voiceCaret: at + text.length };
     };
-    const starting = { voice: '准备录音', ...insert('') };
+    const starting = { voice: '准备录音', filteredVoiceTake: undefined, ...insert('') };
     if (this.errorSource === 'dictation') starting.error = '';
     this.show(starting);
     const commit = (final, error) => {
@@ -4602,10 +4612,19 @@ export class Workspace {
       }
       const result = insert(final);
       if (final) this.editDraft(result.voicePreview);
-      const finished = { voice: '', voicePreview: '', voiceCaret: result.voiceCaret };
+      clearTimeout(this.filterNoticeTimer);
+      const finished = { voice: '', filteredVoiceTake: undefined, voicePreview: '', voiceCaret: result.voiceCaret };
       if (error) finished.error = error;
       this.show(finished, 'dictation');
       this.settleVoice(!!final && !error);
+    };
+    const filtered = () => {
+      if (!current() || !this.recording || this.backgrounded) return;
+      clearTimeout(this.filterNoticeTimer);
+      this.filterNoticeTimer = setTimeout(() => {
+        if (take === this.voiceTake && this.state.filteredVoiceTake === take) this.show({ filteredVoiceTake: undefined });
+      }, SPEAKER_FILTER_NOTICE_MS);
+      if (this.state.filteredVoiceTake !== take) this.show({ filteredVoiceTake: take });
     };
     this.recording = this.native.dictation(this.context, (voice, preview) => {
       if (!current()) return;
@@ -4621,7 +4640,7 @@ export class Workspace {
         return;
       }
       commit(final, error);
-    });
+    }, () => this.settings.speaker.gate(filtered));
   }
   finishVoice() {
     if (!this.recording) return Promise.resolve(false);
@@ -4648,7 +4667,8 @@ export class Workspace {
     this.recording = null;
     this.settleVoice(undefined);
     recording.cancel();
-    this.show({ voice: '', voicePreview: '', voiceCaret: undefined });
+    clearTimeout(this.filterNoticeTimer);
+    this.show({ voice: '', filteredVoiceTake: undefined, voicePreview: '', voiceCaret: undefined });
   }
   back() {
     this.navigationEpoch++;
@@ -4681,6 +4701,7 @@ export class Workspace {
       if (this.session?.id !== owner) return;
     }
     this.native?.invalidateExternal?.();
+    this.settings.speaker.cancel();
     this.share = null;
     this.notification = null;
     this.clearDeferredSharedLink();
@@ -4710,6 +4731,7 @@ export class Workspace {
       this.storeSession(null),
       this.settings.relays.reset(owner, keepLocal),
       owner && !keepLocal && this.cache.forget(owner),
+      owner && !keepLocal && this.settings.speaker.cleanup(owner),
       this.context && this.native?.cleanExpiredShares?.(this.context, Date.now(), 0).catch(() => {}),
     ]);
     if (owner && this.native) {

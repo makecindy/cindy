@@ -134,6 +134,7 @@ export interface ViewState {
   linked: boolean; moreTasks: boolean; hasOlder: boolean; paused: boolean; running: boolean; sending?: boolean; stoppable?: boolean; stopping?: boolean; guestStopping?: boolean;
   choosingModel?: PreferenceOption; choosingPermission?: string;
   retryable: boolean; activity: string; draft: string; delivery: string; pendingLabel?: string; agent?: string; model?: string; provider?: string; permission?: string; modelInfo?: PreferenceOption; modelWarning?: string; agentDeviceId?: string; modelGroupId?: string; modelGroupName?: string; effort?: string; fastMode?: ModelSpeed; voicePreview?: string; voiceCaret?: number; pendingUploads?: PendingUpload[]; pickingFiles?: boolean; waitingToCreate?: boolean; failedFile?: string; shareVersion?: number; shareFiles?: string[]; shareText?: string; cards: Card[];
+  filteredVoiceTake?: number; callSpeakerFiltered?: boolean;
   device: string; task: string; live: string; error: string;
 }
 export interface VoiceTerm { key: string; text: string; aliases: string[] }

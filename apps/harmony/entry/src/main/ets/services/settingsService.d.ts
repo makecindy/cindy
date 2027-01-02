@@ -125,6 +125,7 @@ export interface DiagnosticRow {
 }
 
 export class SettingsService {
+  speaker:import('./speakerFilter').SpeakerFilter;
   readonly relays: RelaySettings;
   computerSettings(): ComputerSettings;
   onlineHosts(): OnlineHostItem[];
