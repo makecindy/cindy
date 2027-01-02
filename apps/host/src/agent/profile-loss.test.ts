@@ -209,6 +209,7 @@ const otherProcess = {
 for (const [change, script] of Object.entries(otherProcess)) test(`clearing a killed desktop's lock hides only its own trace: another process changes ${change}`, onMac, async t => {
   const profile = profileDirectory(t);
   writeFileSync(join(profile, 'settings.json'), '{}');
+  mkdirSync(join(profile, '.dev-instances'));
   await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
   writeFileSync(join(profile, registrationName), '');
   writeFileSync(join(profile, registrationName + '-journal'), Buffer.alloc(512));
@@ -229,6 +230,61 @@ for (const [change, script] of Object.entries(otherProcess)) test(`clearing a ki
   const after = lstatSync(profile, { bigint: true }).ctimeNs;
   assert.notEqual(after, before);
   assert.equal(startup.revision, String(script ? after : before));
+});
+
+for (const when of ['before the Host takes the lock', 'right after the Host lets go of the lock', 'while the Host waits for its own trace to settle'] as const)
+test(`a desktop that registers and leaves ${when} is not hidden by clearing a killed desktop's lock`, { ...onMac, timeout: 60_000 }, async t => {
+  const profile = profileDirectory(t);
+  const [signals, warmUp] = [profileDirectory(t), profileDirectory(t)];
+  const [ready, go, left] = ['ready', 'go', 'left'].map(name => join(signals, name));
+  const desktop = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', `
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { registerDesktop } from './src/test-support/register-desktop.ts';
+    (await registerDesktop(${JSON.stringify(warmUp)}))();
+    writeFileSync(${JSON.stringify(ready)}, '');
+    while (!existsSync(${JSON.stringify(go)})) await new Promise(resolve => setTimeout(resolve, 5));
+    (await registerDesktop(${JSON.stringify(profile)}))();
+    writeFileSync(${JSON.stringify(left)}, '');
+  `], { cwd: fileURLToPath(new URL('../../', import.meta.url)), stdio: ['ignore', 'inherit', 'inherit'] });
+  t.after(() => desktop.kill('SIGKILL'));
+  const exited = once(desktop, 'exit');
+  mkdirSync(join(profile, '.dev-instances'));
+  await retireDesktopTransports(profile, () => ({ dataOwnerId: 'local-v1', generation: 1 }), () => true, async () => {});
+  writeFileSync(join(profile, registrationName), '');
+  writeFileSync(join(profile, registrationName + '-journal'), Buffer.alloc(512));
+  // real-wait: the desktop is a separate process that loads its code on its own clock
+  while (!existsSync(ready)) { assert.equal(desktop.exitCode, null); await delay(20); }
+  // real-wait: FSEvents may still be reporting the files this test just made
+  await delay(1_500);
+  const ctime = () => lstatSync(profile, { bigint: true }).ctimeNs;
+  const before = ctime();
+  let visits = 0;
+  const visit = () => {
+    visits++;
+    writeFileSync(go, '');
+    if (when === 'while the Host waits for its own trace to settle') return;
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (const deadline = performance.now() + 20_000; !existsSync(left); Atomics.wait(pause, 0, 0, 5)) assert.ok(performance.now() < deadline);
+  };
+  const { exec, close } = Database.prototype;
+  t.mock.method(Database.prototype, 'exec', function (this: Database.Database, sql: string) {
+    if (when === 'before the Host takes the lock' && sql === 'BEGIN IMMEDIATE' && this.name.endsWith(registrationName) && !visits) visit();
+    return exec.call(this, sql);
+  });
+  t.mock.method(Database.prototype, 'close', function (this: Database.Database) {
+    close.call(this);
+    if (when !== 'before the Host takes the lock' && this.name.endsWith(registrationName) && !visits)
+      if (when === 'right after the Host lets go of the lock') visit();
+      else setImmediate(visit);
+    return this;
+  });
+  const startup = await captureCutoverStartup(profile, true);
+  assert.ok(startup && 'revision' in startup);
+  assert.equal(visits, 1);
+  assert.equal(existsSync(left), true);
+  assert.deepEqual(await exited, [0, null]);
+  assert.notEqual(startup.revision, String(before));
+  assert.equal(startup.revision, String(ctime()));
 });
 
 test("another process that keeps touching a killed desktop's lock neither holds up the start nor counts as its trace", onMac, async t => {

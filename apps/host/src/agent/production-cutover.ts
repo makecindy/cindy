@@ -73,13 +73,15 @@ async function clearLeftoverJournal(profile: string) {
   const present = () => leftovers.filter(name => inode(name) !== undefined);
   const found = present().length;
   if (!found) return;
+  const registration = () => { const [lock, , , , desktops] = registrationStamp(profile).split('|'); return { lock, desktops }; };
+  const initial = registration();
+  const kept = new Map(readdirSync(profile).map(name => [name, inode(name)]));
   let touched = false, report = () => {};
   const watcher = watch(profile, { persistent: false }, (_, name) => {
     if (name != null && leftovers.includes(name)) report();
     else if (name == null || name !== registrationLock && (!kept.has(name) || kept.get(name) !== inode(name))) touched = true;
   });
   watcher.on('error', () => { touched = true; });
-  const kept = new Map(readdirSync(profile).map(name => [name, inode(name)]));
   const before = lstatSync(profile, { bigint: true });
   try {
     takeRegistrationLock(profile);
@@ -90,7 +92,10 @@ async function clearLeftoverJournal(profile: string) {
       const limit = setTimeout(() => { touched = true; clearTimeout(quiet); resolve(); }, 5_000);
       report = () => { clearTimeout(quiet); quiet = setTimeout(() => { clearTimeout(limit); resolve(); }, 1_000); };
     });
-    return touched ? undefined : { before, after };
+    const settled = registration();
+    const undisturbed = !touched && settled.desktops === initial.desktops && sameLock(initial.lock, settled.lock)
+      && lstatSync(profile, { bigint: true }).ctimeNs === after.ctimeNs;
+    return undisturbed ? { before, after } : undefined;
   } finally { watcher.close(); }
 }
 
