@@ -89,6 +89,7 @@
     "SWITCH_POSTPONED_BUSY": "Hay tareas en curso, así que esta vez no se cambió al servicio en segundo plano. Vuelve a abrir Cindy cuando terminen para intentarlo de nuevo.",
     "SWITCH_POSTPONED_SHARING": "Este equipo está compartiendo modelos con otras personas y el servicio en segundo plano todavía no puede encargarse de ello, así que esta vez no se cambió. Revoca lo compartido y vuelve a abrir Cindy, o espera a una versión posterior.",
     "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "Tras cambiar al servicio en segundo plano todavía no se admiten retransmisores propios, así que por ahora no se cambia.",
+    "SWITCH_POSTPONED_NOT_IN_APPLICATIONS": "Mueve primero Cindy a la carpeta Aplicaciones y vuelve a abrirla para cambiar al servicio en segundo plano.",
     "ENTRY_REFUSED": "Cindy no reconoce este archivo de su carpeta de datos. Para proteger tus datos, esta vez no se ha abierto:",
     "ENTRY_REFUSED_HELP": "Cierra los programas que puedan estar usándolo, mueve el archivo a otro lugar sin eliminarlo y vuelve a abrir Cindy. Si sigue sin abrirse, reinicia el ordenador e inténtalo de nuevo.",
     "ENTRY_LINKED": "Este archivo de la carpeta de datos de Cindy está enlazado con un archivo de otro lugar. Para proteger tus datos, esta vez no se ha abierto:",

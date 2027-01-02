@@ -553,6 +553,7 @@ function absoluteToolFilePath(url: string): string | null {
     if (url.startsWith('xdt-file:///')) {
       path = url.slice('xdt-file://'.length);
       try { path = decodeURIComponent(path); } catch { }
+      if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1);
     } else {
       path = new URL(url).searchParams.get('path') ?? '';
     }

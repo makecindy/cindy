@@ -1502,7 +1502,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       logger: createLogger('mcp/cindy_helper'),
       phoneDiagnostics: (context, purpose) => {
         if (!context.sessionId || !deps.isCurrentLocalSessionInstance?.(context.sessionId, context.sessionInstanceId))
-          return { ok: false, errorCode: 'PHONE_UNAVAILABLE', message: 'No current local task. Ask the owner to export logs from Settings → Developer → Debug logs.' };
+          return { ok: false, errorCode: 'PHONE_UNAVAILABLE', message: 'No current local task. Ask the user to export logs from Settings → Developer → Debug logs.' };
         return requestPhoneDiagnosticLogs(context.sessionId, purpose);
       },
       inputHandoff: process.platform !== 'darwin' ? undefined : {

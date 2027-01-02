@@ -166,6 +166,7 @@ async function requestRemote<T>(
 }
 
 const MAX_MULTI_DISPLAY_WINDOWS = 8;
+const UNUSED_VIEWER_IDLE_MS = 15_000;
 const TAB_BAR_DROP_TOP_MARGIN = 12;
 const TAB_BAR_DROP_HEIGHT = 96;
 
@@ -187,6 +188,7 @@ type Entry = {
 };
 
 export class RemoteDesktopViewerWindows {
+  private preparedFirstViewer = false;
   private entries = new Set<Entry>();
   private readonly audioOwners = new Map<string, Entry>();
   private readonly closingEntries = new Map<Entry, { deviceId: string | null; promise: Promise<void> }>();
@@ -1038,18 +1040,18 @@ export class RemoteDesktopViewerWindows {
     clearTimeout(entry.idleDisposeTimer);
     entry.idleDisposeTimer = null;
   }
-  private scheduleIdleDispose(entry: Entry): void {
+  private scheduleIdleDispose(entry: Entry, unused = false): void {
+    if (!unused && !entry.connection.target) return;
     this.clearIdleDisposeTimer(entry);
-    if (!this.entries.has(entry) || this.inactiveBoundIdleMs <= 0 || entry.connection.target === null) {
-      return;
-    }
+    const delay = unused ? UNUSED_VIEWER_IDLE_MS : this.inactiveBoundIdleMs;
+    if (!this.entries.has(entry) || delay <= 0) return;
     entry.idleDisposeTimer = setTimeout(() => {
       entry.idleDisposeTimer = null;
-      if (!this.entries.has(entry) || entry.connection.active || entry.connection.target === null) {
+      if (!this.entries.has(entry) || entry.connection.active || unused !== (entry.connection.target === null)) {
         return;
       }
       if (entry.window && !entry.window.isDestroyed() && entry.window.isVisible()) {
-        this.scheduleIdleDispose(entry);
+        this.scheduleIdleDispose(entry, unused);
         return;
       }
       this.entries.delete(entry);
@@ -1057,8 +1059,8 @@ export class RemoteDesktopViewerWindows {
       entry.connection.deactivate();
       entry.controller.dispose();
       this.clearIdleDisposeTimer(entry);
-      this.prewarm();
-    }, this.inactiveBoundIdleMs);
+      if (!unused) this.prewarm();
+    }, delay);
     entry.idleDisposeTimer.unref?.();
   }
   private syncShortcutCapture(entry: Entry): void {
@@ -1461,6 +1463,17 @@ export class RemoteDesktopViewerWindows {
     ipcMain.handle(REMOTE_VIEWER.ACTIVE_TARGETS, (event) => {
       assertTrustedAppRendererEvent(event);
       return this.activeDesktopTargetDeviceIds();
+    });
+    ipcMain.handle(REMOTE_VIEWER.PREPARE, (event, ...args: unknown[]) => {
+      assertTrustedAppRendererEvent(event);
+      if (
+        args.length || process.platform !== 'win32' || this.preparedFirstViewer || this.entries.size ||
+        !this.isOpenSender(event.sender) || !getAppCapabilities().canUseDeviceLink || isAppSessionBoundaryPending()
+      ) return;
+      this.preparedFirstViewer = true;
+      const entry = this.create();
+      entry.controller.prewarm();
+      this.scheduleIdleDispose(entry, true);
     });
     ipcMain.handle(REMOTE_VIEWER.OPEN, async (event, target) => {
       if (

@@ -885,5 +885,34 @@
       "unknownOutcome": "Connexion interrompue avant confirmation. Liste actualisée pour vérifier l’état actuel.",
       "actionFailed": "Impossible de mettre à jour le serveur MCP. Veuillez réessayer."
     }
+  },
+  "voiceKeyboard": {
+    "label": "Clavier vocal",
+    "screenTitle": "Clavier vocal",
+    "openAccessibility": "Ouvrir les réglages du clavier vocal",
+    "statusAdded": "Ajouté",
+    "statusNotAdded": "Non ajouté",
+    "statusSetup": "Configurer",
+    "unavailable": "TestFlight interne uniquement",
+    "step1Title": "Étape 1 · Ajouter le clavier système",
+    "systemStatusLabel": "Clavier système",
+    "step1Line1": "Touchez « Ouvrir les réglages iOS » ci-dessous, puis « Claviers »",
+    "step1Line2": "Activez « Cindy » et « Autoriser l’accès complet »",
+    "openSettings": "Ouvrir les réglages iOS",
+    "step1Footer": "« Autoriser l’accès complet » sert uniquement à synchroniser l’audio et le texte peaufiné avec Cindy. Aucune autre saisie n’est enregistrée.",
+    "step2Title": "Étape 2 · Activer le canal vocal",
+    "channelStatusLabel": "Canal vocal",
+    "channelArmed": "Actif · {{minutes}} min restantes",
+    "channelIdle": "Inactif",
+    "enableChannel": "Activer le canal vocal",
+    "extendChannel": "Prolonger de 15 min",
+    "disableChannel": "Désactiver le canal vocal",
+    "armFailed": "Impossible d’activer le canal vocal. Autorisez le micro pour Cindy dans les réglages iOS puis réessayez.",
+    "openSettingsForMic": "Ouvrir les réglages iOS pour le micro",
+    "step2Footer": "iOS impose que Cindy garde le canal audio actif. Une fois activé, il reste prêt pendant 15 minutes dans n’importe quelle app.",
+    "tryTitle": "Étape 3 · Essayer ici",
+    "tryPlaceholder": "Touchez ici, maintenez la touche globe pour choisir « Cindy » et dites une phrase…",
+    "tryFooter": "Maintenez pour dicter avec retouche IA, touchez pour le mode mains libres ou glissez à droite pour traduire.",
+    "clearDraft": "Effacer"
   }
 }

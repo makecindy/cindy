@@ -65,6 +65,84 @@ describe('Remote Daemon alignments with #15013 / #15021 / #15027 / #15049 / #150
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('takes one preview from the live Mac capture during startup and drops a replaced attempt', async () => {
+    let now = 10_000;
+    const date = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const deferred = Promise.withResolvers<string>();
+    const reading = Promise.withResolvers<void>();
+    const startupPreview = vi.fn(async () => {
+      reading.resolve();
+      return deferred.promise;
+    });
+    const readFrame = vi.fn(async () => 'snapshot');
+    const service = new RemoteDesktopService({
+      adapter: {
+        platform: 'darwin',
+        listDisplays: async () => [{ id: '3', name: 'Main', width: 1280, height: 720 }],
+        canControl: async () => false,
+        readFrame,
+        resolveVideoSource: async () => ({ kind: 'h264-command', executable: 'capture' }),
+      },
+      mediaClient: {
+        offer: async () => 'v=0\r\n', stop: vi.fn(async () => {}), dispose: vi.fn(), startupPreview,
+      } as unknown as NativeMediaClient,
+      now: () => now,
+      getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+    });
+    try {
+      const { lease } = await service.handleRequest('viewer', {
+        op: 'start', displayId: '3', control: false,
+      }) as { lease: string };
+      const frame = () => service.handleRequest('viewer', { op: 'frame', lease });
+      const offer = (attemptId: string) => service.handleRequest('viewer', { op: 'offer', lease, attemptId, sdp: 'v=0\r\n' });
+      await offer('old');
+      now += 350;
+      const stale = frame();
+      await reading.promise;
+      await offer('new');
+      deferred.resolve('old-preview');
+      await expect(stale).resolves.toEqual({ jpeg: null });
+      startupPreview.mockResolvedValueOnce('new-preview');
+      now += 350;
+      const result = await frame();
+      expect(startupPreview).toHaveBeenCalledTimes(2);
+      expect(startupPreview).toHaveBeenLastCalledWith(lease, 'new');
+      expect(result).toEqual({ jpeg: 'new-preview' });
+      now += 350;
+      await expect(frame()).resolves.toEqual({ jpeg: null });
+      expect(startupPreview).toHaveBeenCalledTimes(2);
+      expect(readFrame).not.toHaveBeenCalled();
+      now += 2500;
+      await expect(frame()).resolves.toEqual({ jpeg: 'snapshot' });
+    } finally {
+      date.mockRestore();
+      deferred.resolve('old-preview');
+      service.dispose();
+    }
+  });
+
+  it('runs independent display and control probes concurrently without caching permissions', async () => {
+    const displays = Promise.withResolvers<never[]>();
+    const listDisplays = vi.fn(() => displays.promise);
+    const canControl = vi.fn(async () => false);
+    const service = new RemoteDesktopService({
+      adapter: { platform: 'darwin', listDisplays, canControl },
+      getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
+    });
+    try {
+      const first = service.handleRequest('viewer', { op: 'capabilities' });
+      await vi.waitFor(() => expect(listDisplays).toHaveBeenCalledOnce());
+      expect(canControl).toHaveBeenCalledOnce();
+      displays.resolve([]);
+      await expect(first).resolves.toMatchObject({ canControl: false });
+      canControl.mockResolvedValue(true);
+      await expect(service.handleRequest('viewer', { op: 'capabilities' })).resolves.toMatchObject({ canControl: true });
+    } finally {
+      displays.resolve([]);
+      service.dispose();
+    }
+  });
+
   it('keeps macOS preview capture out of video startup and restores it on timeout, failure and lease replacement', async () => {
     let now = 10000;
     const date = vi.spyOn(Date, 'now').mockImplementation(() => now);

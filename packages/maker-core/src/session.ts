@@ -2520,6 +2520,10 @@ export class Session {
     );
   }
 
+  isCompacting(): boolean {
+    return this.handle.isCompacting?.() === true;
+  }
+
   hasRecyclableProjectResourceDrift(): boolean {
     if (!this.isIdleForRuntimeRecycling()) return false;
     return this.handle.hasProjectResourceDrift?.() === true;

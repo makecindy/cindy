@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { sessions, botProfiles, messages, botSessionLinks } from '../localDb/schema';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { LIVE_BLACK_CAT_AVATAR } from '../../shared/botAvatarValue';
+import { createIpcError } from '../../shared/ipc-errors';
 import { buildSessionNotifyPayload } from '../device-link/mobileNotify';
 import type { DbClient } from '../localDb/client/DbClient';
 import { setCurrentDbClient, clearCurrentDbClient } from '../localDb/client/current';
@@ -14,9 +15,13 @@ import {
   readSessionNotificationPreview,
 } from '../localDb/sessionNotificationPreview';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../logger', () => ({ createLogger: () => ({ warn }) }));
+
 let sqlite: Database.Database;
 let client: DbClient;
 beforeEach(() => {
+  warn.mockClear();
   sqlite = new Database(':memory:');
   for (const table of [sessions, botProfiles, messages, botSessionLinks]) {
     const { name, columns } = getTableConfig(table);
@@ -208,6 +213,65 @@ it('carries the topic root only while that topic can be opened', async () => {
   expect(await readSessionNotificationPreview('main')).not.toHaveProperty('threadRoot');
   sqlite.exec("UPDATE messages SET rewind_at = 60 WHERE client_id = 'root-1'");
   expect(await readSessionNotificationPreview('topic')).not.toHaveProperty('threadRoot');
+});
+
+it.each([
+  { id: 'other', canonicalSessionId: 'main' },
+  { id: 'bot', canonicalSessionId: 'main', status: 'deleting' },
+  { id: 'bot', canonicalSessionId: 'other' },
+  { id: 'bot', sessions: [{ id: 'main', role: 'thread', threadLinkArchived: true }] },
+])('requires a current Host session link for a direct companion lookup (%j)', async bot => {
+  clearCurrentDbClient(client);
+  configureSessionNotificationPreviewHostReader({
+    readSession: async id => ({ id, source: 'bot', companion: { id: 'bot' } }),
+    readBot: async () => bot,
+    listBots: async () => [{ id: 'bot', canonicalSessionId: 'main' }],
+    listMessages: async () => [],
+  });
+  expect(await readSessionNotificationPreview('main')).toEqual({});
+});
+
+it('uses only the linked companion from the list on a Host without individual profile reads', async () => {
+  clearCurrentDbClient(client);
+  configureSessionNotificationPreviewHostReader({
+    readSession: async id => ({ id, source: 'bot', companion: { id: 'bot' } }),
+    readBot: async () => { throw createIpcError('UNSUPPORTED_CAPABILITY', 'missing route'); },
+    listBots: async () => [
+      { id: 'other', canonicalSessionId: 'main' },
+      { id: 'bot', canonicalSessionId: 'main', name: 'Mochi', avatar: '🐱' },
+    ],
+    listMessages: async () => [],
+  });
+  expect(await readSessionNotificationPreview('main')).toEqual({
+    teammateBotId: 'bot', teammateName: 'Mochi', teammateAvatar: { kind: 'symbol', value: '🐱' },
+  });
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it.each([
+  { failure: new SyntaxError('private response'), code: 'INVALID_JSON' },
+  { failure: new TypeError('private endpoint'), code: 'FETCH_FAILED' },
+  { failure: new DOMException('private deadline', 'TimeoutError'), code: 'TIMEOUT' },
+  { failure: createIpcError('PERMISSION_DENIED', 'private reason'), code: 'PERMISSION_DENIED' },
+  { failure: Object.assign(new Error('private body'), { code: 'PRIVATE_VALUE' }), code: 'REQUEST_FAILED' },
+  { failure: 'private thrown value', code: 'REQUEST_FAILED' },
+  { failure: createIpcError('NOT_FOUND', 'missing companion'), code: null },
+  { failure: new DOMException('cancelled', 'AbortError'), code: null },
+])('reports only a controlled readBot failure before the list fallback ($code)', async ({ failure, code }) => {
+  clearCurrentDbClient(client);
+  const listBots = vi.fn(async () => [{ id: 'bot', avatar: '🐱' }]);
+  configureSessionNotificationPreviewHostReader({
+    readSession: async () => null,
+    readBot: async () => { throw failure; },
+    listBots,
+    listMessages: async () => [],
+  });
+  expect(await readBotNotificationIdentity('bot')).toEqual({
+    teammateBotId: 'bot', teammateAvatar: { kind: 'symbol', value: '🐱' },
+  });
+  expect(listBots).toHaveBeenCalledTimes(1);
+  expect(warn.mock.calls).toEqual(code ? [[`Host notification preview fallback stage=readBot code=${code}`]] : []);
+  if (code) expect(warn).toHaveBeenCalledBefore(listBots);
 });
 
 it.each([[0, true], [undefined, false]])('carries the topic root from the Host only when it reports topic activity (%s)', async (unreadCount, opens) => {
