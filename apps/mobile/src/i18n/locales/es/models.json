@@ -258,5 +258,11 @@
     "defaultModel": "Modelo predeterminado",
     "unavailable": "{{engine}} no está disponible",
     "unavailableWithHint": "{{engine}} no está disponible: {{hint}}"
+  },
+  "reserve": {
+    "held": "A esta cuenta solo le queda la cuota que reservaste y no hay otra cuenta disponible.",
+    "unreadable": "Ahora no se puede leer la cuota restante de esta cuenta. No se ha enviado nada para proteger tu reserva.",
+    "use": "Continuar con la cuota reservada",
+    "useFailed": "No se pudo usar la cuota reservada. Si esta tarea se ejecuta en otro ordenador, actualiza Cindy allí e inténtalo de nuevo."
   }
 }

@@ -746,12 +746,12 @@
       "followsPool": "此连接已并入「{{pool}}」，远程可用之模随「{{pool}}」，请于彼处改之。下列各成员之模型限制仍可于此设之。",
       "shareReserve": {
         "title": "分享与远程最低留额",
-        "followRouting": "随智能路由",
-        "followRoutingValue": "随智能路由 · {{percent}}%",
-        "hintFollowActive": "默认随本机智能路由（余 ≤ {{percent}}% 达限即拦，不候队重试）。本机直选者，依智能路由之最低留额而察。",
-        "hintFollowOff": "默认随本机智能路由（今为 0% 闭；设 1–99% 后达限即拦，不候队重试）。本机直选者，依智能路由之最低留额而察。",
-        "hintOff": "已设 0% 闭，不拦远程与分享，可尽用其额。",
-        "hintCustom": "订阅余 ≤ {{percent}}% 达限即拦远程与分享（无备则直报，不候队重试）。本机直选者，依智能路由之最低留额而察。",
+        "followRouting": "从各账号之设",
+        "followRoutingValue": "从各账号之设 · {{percent}}%",
+        "hintFollowActive": "依各账号自留之限额而行。此处可更严，不可更宽。",
+        "hintFollowOff": "依各账号自留之限额而行。此处可更严，不可更宽。",
+        "hintOff": "此处不另留；各账号自留之限额犹有效。",
+        "hintCustom": "账号所余 ≤ {{percent}}% 时，远程与分享之用即止；账号自留更多者，以账号为准。",
         "presetsAria": "分享最低留额档位"
       }
     },
@@ -30218,6 +30218,22 @@
       "provenance": "据本机 {{samples}} 次限额之变（累 {{delta}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
       "provenanceCache": "据本机 {{samples}} 次限额之变（累 {{delta}}%，缓存命中约 {{cache}}%）依公开 API 参价推算；实得 token 数随模型与缓存命中而浮动。",
       "warmingDetail": "本机累观 {{target}}% 限额耗用后，即自动呈其参估。"
+    },
+    "reserve": {
+      "menu": "存留限额",
+      "none": "不留",
+      "custom": "自定…",
+      "customValue": "自定（{{percent}}%）",
+      "customTitle": "为 {{name}} 留限额几何？",
+      "customHint": "请书 0–99 之整数。唯计每周、每月限额，五小时限额不与焉。",
+      "autoRelease": "复限前二十四时渐次放开",
+      "applyAll": "施于此供方之诸账号",
+      "tag": "留 {{percent}}%",
+      "tagHint": "每周或每月限额余至 {{percent}}%，则自动分派、后台差事与分享皆不复用此账号；君亲发之讯，必先问君。",
+      "held": "此账号唯余君所留之限额，别无他账号可用。",
+      "unreadable": "暂不能读此账号所余限额。为护所留，讯未发出。",
+      "use": "以所留限额续行",
+      "useFailed": "未能用所留限额。若差事行于他机，请先更新彼机之 Cindy 而后再试。"
     }
   },
   "sessionNotify": {
@@ -30520,7 +30536,8 @@
         "increase": "增 1%",
         "sliderAria": "最低留额滑尺",
         "presetsAria": "常用留额档位",
-        "scaleOff": "0%（不留）"
+        "scaleOff": "0%（不留）",
+        "moved": "今改设于各账号；此处旧数未清之前犹有效"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",

@@ -1,3 +1,4 @@
+import { accountReserveSetting } from '../../shared/accountReserve.js';
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import { currentCopilotUsage } from '../../shared/copilotUsage.js';
@@ -694,7 +695,7 @@ export function subscriptionPoolRoutingAccounts(
         ...(updatedAtMs != null ? { updatedAtMs } : {}),
         ...(limit?.limited ? { limitResetAtMs: limit.resetAtMs } : {}),
         ...(coolingScopes ? { coolingScopes } : {}),
-        ...(account.apiKey ? { payAsYouGo: true } : {}),
+        ...(account.apiKey ? { payAsYouGo: true } : accountReserveSetting(account)),
       };
     });
 }
@@ -1392,6 +1393,7 @@ export function pluginEnginePoolRoutingAccounts(
       status: account.status,
       windows: source?.windows ?? [],
       ...(source?.balances?.length ? { balances: source.balances } : {}),
+      ...accountReserveSetting(account),
       ...(coolingScopes ? { coolingScopes } : {}),
     };
   });

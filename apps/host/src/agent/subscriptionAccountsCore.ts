@@ -7,6 +7,8 @@ import { createSubscriptionAccountAgents, type SubscriptionAccountAgentPorts,
 import { apiKeyPoolMember, apiKeyPoolMembers, legacyApiKeyPoolBindingRemoved } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readCreatedSubscriptionProvidersIfReadable,
   resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { toQuotaReserve, type QuotaReserve } from '../../../desktop/src/shared/accountReserve.js';
+import { subscriptionAccountReserve } from '../../../desktop/src/main/subscription-accounts/accountReserve.js';
 import { poolBoundReserveHold, poolReserveHold, type PoolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { accountDirectory, accountOwnerPrefix, defaultPool, readAccountBinding, readLegacyCodexProviderId, readOpenAiLegacyAccountsIfReadable, readPool,
   replaceTaskAccountBinding } from '../../../desktop/src/main/subscription-accounts/store.js';
@@ -304,6 +306,7 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       ...(probe ? { probe } : {}),
       ...(options.accountId ? { accountId: options.accountId } : {}),
       ...(options.reservePercent ? { reservePercent: options.reservePercent } : {}),
+      ...(options.useReserve ? { useReserve: true } : {}),
     }, captureCheck());
     const { accountId } = lease;
     let running = model;
@@ -387,11 +390,12 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     },
     observeSubscriptionAccountUsage: () => {},
     readLegacySubscriptionBelowReserve: ports.readLegacySubscriptionBelowReserve,
-    async readSubscriptionAccountReserveHold(kind, accountId, model, reservePercent) {
-      if (reservePercent <= 0) return null;
-      const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
+    async readSubscriptionAccountReserveHold(kind, accountId, model, reservePercent, taskId) {
+      const reserve = subscriptionAccountReserve(kind, accountId, reservePercent, taskId);
+      if (reserve.percent <= 0) return null;
+      const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent: reserve.percent });
       if (info?.unavailable) return 'quotaUnreadable';
-      return info?.authenticated ? poolReserveHold(kind, info.usage, model, reservePercent, Date.now()) : null;
+      return info?.authenticated ? poolReserveHold(kind, info.usage, model, reserve, Date.now()) : null;
     },
     async rediscoverSubscriptionPoolCodexModels(providerId, refreshLegacy) {
       await Promise.all(serving(providerId).map(account => read('openai', account.id)));
@@ -415,11 +419,12 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       rejectCredential: facts.rejectCredential,
       onAccountChange: facts.onAccountChange,
     },
-    async boundReserveHold(kind: SubscriptionProvider, accountId: string, model: string, reservePercent: number): Promise<PoolReserveHold | false | undefined> {
-      const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent });
-      if (info?.unavailable) return reservePercent > 0 && 'quotaUnreadable';
+    async boundReserveHold(kind: SubscriptionProvider, accountId: string, model: string, reserved: number | QuotaReserve): Promise<PoolReserveHold | false | undefined> {
+      const reserve = toQuotaReserve(reserved);
+      const info = await facts.facts(kind, accountId, captureCheck(), { reservePercent: reserve.percent });
+      if (info?.unavailable) return reserve.percent > 0 && 'quotaUnreadable';
       return info?.authenticated
-        ? poolBoundReserveHold(kind, info.usage ?? {}, model, reservePercent, Date.now()) : undefined;
+        ? poolBoundReserveHold(kind, info.usage ?? {}, model, reserve, Date.now()) : undefined;
     },
     readStandaloneReserveHold: ports.readStandaloneReserveHold,
     known: (kind: SubscriptionProvider, accountId: string) => current() ? facts.known(kind, accountId) : null,

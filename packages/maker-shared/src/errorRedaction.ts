@@ -874,6 +874,18 @@ export function formatUnavailableModelGroup(name: string, reasons: string[]): st
   return UNAVAILABLE_MODEL_GROUP_PREFIX + JSON.stringify({ name, reasons });
 }
 
+export function reservedQuotaHold(message: string): 'belowReserve' | 'quotaUnreadable' | null {
+  const parsed = parseAgentErrorCode(message);
+  if (parsed?.code !== 'MODEL_SELECTION_UNAVAILABLE' || !parsed.fallback.startsWith(UNAVAILABLE_MODEL_GROUP_PREFIX)) return null;
+  try {
+    const { reasons } = JSON.parse(parsed.fallback.slice(UNAVAILABLE_MODEL_GROUP_PREFIX.length)) as { reasons?: unknown };
+    if (!Array.isArray(reasons)) return null;
+    return reasons.includes('belowReserve') ? 'belowReserve' : reasons.includes('quotaUnreadable') ? 'quotaUnreadable' : null;
+  } catch {
+    return null;
+  }
+}
+
 export function localizeUnavailableModelGroup(
   message: string,
   translate: (key: string, options?: { name: string }) => string,

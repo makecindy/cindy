@@ -753,12 +753,12 @@
       "followsPool": "Esta conexión se fusionó con «{{pool}}», así que sus modelos remotos siguen a «{{pool}}». Cámbialos allí. Los límites de miembros de abajo se pueden seguir ajustando aquí.",
       "shareReserve": {
         "title": "Reserva mínima de cuota para uso remoto y compartido",
-        "followRouting": "Seguir Enrutamiento inteligente",
-        "followRoutingValue": "Seguir Enrutamiento inteligente · {{percent}}%",
-        "hintFollowActive": "Por defecto sigue Enrutamiento inteligente local (bloquea de inmediato llamadas remotas y compartidas con ≤ {{percent}}% restante, sin cola ni reintentos). Al elegir un modelo directamente en este ordenador, se aplica la reserva de Enrutamiento inteligente.",
-        "hintFollowOff": "Por defecto sigue Enrutamiento inteligente local (actualmente 0% / desactivado; con 1–99% bloquea de inmediato al alcanzar el umbral sin cola). Al elegir un modelo directamente en este ordenador, se aplica la reserva de Enrutamiento inteligente.",
-        "hintOff": "Establecido en 0% (desactivado). Las llamadas remotas y compartidas no se bloquean y pueden usar toda la cuota.",
-        "hintCustom": "Bloquea de inmediato las llamadas remotas y compartidas de una cuenta con ≤ {{percent}}% restante (devuelve error sin cola ni reintentos si no hay alternativa). Al elegir un modelo directamente en este ordenador, se aplica la reserva de Enrutamiento inteligente.",
+        "followRouting": "Seguir cada cuenta",
+        "followRoutingValue": "Seguir cada cuenta · {{percent}}%",
+        "hintFollowActive": "Usa la cuota que reserva cada cuenta. Aquí puedes ser más estricto, no más permisivo.",
+        "hintFollowOff": "Usa la cuota que reserva cada cuenta. Aquí puedes ser más estricto, no más permisivo.",
+        "hintOff": "Sin reserva adicional aquí. La cuota que reserva cada cuenta sigue vigente.",
+        "hintCustom": "Las llamadas remotas y compartidas dejan de usar una cuenta cuando le queda ≤ {{percent}}%. Si la cuenta reserva más, se aplica su propio valor.",
         "presetsAria": "Niveles de reserva mínima de cuota compartida"
       }
     },
@@ -30802,6 +30802,22 @@
       "provenance": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total) según precios API públicos. Los tokens reales varían según modelo y caché.",
       "provenanceCache": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total, {{cache}}% lectura caché) según precios API públicos. Los tokens reales varían según modelo y caché.",
       "warmingDetail": "Las estimaciones se muestran al observar {{target}}% de uso local de cuota en este equipo."
+    },
+    "reserve": {
+      "menu": "Reserva de cuota",
+      "none": "Sin reserva",
+      "custom": "Personalizar…",
+      "customValue": "Personalizada ({{percent}}%)",
+      "customTitle": "¿Cuánta cuota debe reservar {{name}}?",
+      "customHint": "Introduce un número entero de 0 a 99. Cuentan las cuotas semanales y mensuales, no la de 5 horas.",
+      "autoRelease": "Liberar gradualmente en las últimas 24 horas antes del restablecimiento",
+      "applyAll": "Aplicar a todas las cuentas de este proveedor",
+      "tag": "{{percent}}% reservado",
+      "tagHint": "Cuando su cuota semanal o mensual baja al {{percent}}%, la asignación automática, el trabajo en segundo plano y el uso compartido dejan de usar esta cuenta. En los mensajes que envías tú, Cindy pregunta antes.",
+      "held": "A esta cuenta solo le queda la cuota que reservaste y no hay otra cuenta disponible.",
+      "unreadable": "Ahora no se puede leer la cuota restante de esta cuenta. No se ha enviado nada para proteger tu reserva.",
+      "use": "Continuar con la cuota reservada",
+      "useFailed": "No se pudo usar la cuota reservada. Si esta tarea se ejecuta en otro ordenador, actualiza Cindy allí e inténtalo de nuevo."
     }
   },
   "sessionNotify": {
@@ -31125,7 +31141,8 @@
         "increase": "Aumentar 1%",
         "sliderAria": "Control deslizante de reserva mínima de cuota",
         "presetsAria": "Valores predefinidos de reserva de cuota",
-        "scaleOff": "0% (Sin reserva)"
+        "scaleOff": "0% (Sin reserva)",
+        "moved": "Las reservas se definen ahora en cada cuenta; este valor anterior se aplica hasta que lo borres"
       },
       "newRoute": "Nueva ruta",
       "newRouteName": "Nueva ruta",

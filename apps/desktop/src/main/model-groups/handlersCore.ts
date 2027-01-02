@@ -339,6 +339,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
           ...(typeof context.effort === 'string' && /^[a-z]{1,32}$/.test(context.effort) ? { effort: context.effort } : {}),
           ...(context.fastMode === true || context.fastMode === 'ultrafast' ? { fastMode: context.fastMode } : {}),
           ...(context.taskEffort === true ? { taskEffort: true } : {}),
+          ...(context.askReserve === true ? { askReserve: true } : {}),
         } } : {}),
         ...(rawLocation ? { location: { agentDeviceId: locationId } } : {}),
         ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),

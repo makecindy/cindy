@@ -17,7 +17,8 @@ import { apiKeyEngineModel } from '../../../../../desktop/src/main/subscription-
 import type { LegacyCodexAccountRunOptions } from '../../../../../desktop/src/main/subscription-accounts/legacyAccountAccessCore.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readProviderStrategy, resolveSubscriptionPoolProvider,
   type SubscriptionPoolProviderRef } from '../../../../../desktop/src/main/subscription-accounts/placement.js';
-import { poolReserveHold, poolReserveHoldError, type PoolReserveHold } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { subscriptionAccountReserve } from '../../../../../desktop/src/main/subscription-accounts/accountReserve.js';
+import { poolReserveHold, poolReserveHoldError, poolScheduleAfterReserve, type PoolReserveHold } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { readAccountBinding, readLegacyCodexProviderId, readPool, writeAccountBindings } from '../../../../../desktop/src/main/subscription-accounts/store.js';
 import { effectiveConcurrencyLimit } from '../../../../../desktop/src/shared/providerGroup.js';
 import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeStrategy.js';
@@ -75,6 +76,7 @@ interface Request extends Access {
   resuming: boolean;
   exclude: ReadonlySet<string>;
   reservePercent: number;
+  useReserve: boolean;
   accountId?: string;
   binding?: { accountId: string; via?: string };
   keys: readonly string[];
@@ -94,6 +96,7 @@ interface Member extends SchedulableMember {
   signingIn: boolean;
   belowReserve: boolean;
   reserveHold?: PoolReserveHold;
+  limited?: boolean;
   planQuotaCooling: boolean;
   retryAt?: number | null;
 }
@@ -486,12 +489,15 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     if (pool.disconnected && selectionProvider === kind) throw new Error('Subscription provider was disconnected');
     return {
       ref, model, keys, agent: options.agent, remote: options.remote, ownComputer: options.ownComputer,
-      resuming: options.resuming, exclude: new Set(options.exclude), reservePercent: options.reservePercent ?? 0,
+      resuming: options.resuming, exclude: new Set(options.exclude), reservePercent: options.reservePercent ?? 0, useReserve: options.useReserve === true,
       ...(accountId ? { accountId } : {}), ...(binding ? { binding } : {}),
       selectionProvider, needsModels: kind === 'openai' && !options.resuming && !control && !!model, creditsFallback: kind === 'openai',
       control, keepBound: options.keepBound === true,
     };
   }
+
+  const reserveOf = (request: Request, accountId: string) => request.control || request.useReserve ? { percent: 0 }
+    : subscriptionAccountReserve(kind, accountId, request.reservePercent);
 
   async function readFacts(request: Request, check: Check, dispatching = false) {
     const pool = readPool(kind) ?? refused();
@@ -512,7 +518,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         }
       }
       const results = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(kind, pool)
-        ? { authenticated: false } : await read(id, check, dispatching && pool.accounts.some(account => account.id === id && account.linkedLogin !== undefined), request.reservePercent)));
+        ? { authenticated: false } : await read(id, check, dispatching && pool.accounts.some(account => account.id === id && account.linkedLogin !== undefined), reserveOf(request, id).percent)));
       check();
       live();
       const latest = readPool(kind);
@@ -571,7 +577,8 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         && (!request.needsModels || supportsModel(account.id, info, request.model))
         && legacyCanRun(request, account.id, { newRoute: (!binding || rebind) && !request.resuming });
       const authHeld = cooled !== undefined && authCooled(account.id, at);
-      const hold = poolReserveHold(kind, info?.usage, request.model, request.reservePercent, at);
+      const reserve = reserveOf(request, account.id);
+      const hold = poolReserveHold(kind, info?.usage, request.model, reserve, at);
       const reserveHold = hold === 'quotaUnreadable' && !admissible ? null : hold;
       const belowReserve = reserveHold !== null;
       return {
@@ -583,6 +590,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         signingIn: info?.signingIn === true,
         belowReserve,
         ...(reserveHold ? { reserveHold } : {}),
+        limited: usage.limited,
         ...(kind === 'anthropic' && info?.authenticated && !info.unavailable && !info.signingIn && (usage.limited || cooled?.modelLimited)
           ? { retryAt: usage.limited && !usage.resetAtMs ? null : Math.max(usage.limited ? usage.resetAtMs ?? 0 : 0, cooled?.until ?? 0) } : {}),
         planQuotaCooling: !account.paused && admissible && !usage.limited && cooled !== undefined && !cooled.modelLimited && !authHeld,
@@ -591,6 +599,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         fiveHourLeft: usage.fiveHourLeft,
         ...(usage.minWindowLeft !== undefined ? { minWindowLeft: usage.minWindowLeft } : {}),
         headroom: usage.headroom,
+        ...poolScheduleAfterReserve(kind, info?.usage, request.model, reserve, at),
       };
     });
     if (binding && request.accountId && binding.accountId !== request.accountId) throw new Error(CHANGED);
@@ -630,7 +639,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return {
       members, grouped, strategy, counters,
       schedule(): SubscriptionPoolScheduling | null {
-        if (strategy === 'weighted' && !request.reservePercent) return null;
+        if (strategy === 'weighted' && !group.some(account => reserveOf(request, account.id).percent > 0)) return null;
         const open = routeSchedulingCandidates(grouped.candidates, strategy, grouped);
         const chosen = pickRouteMember(grouped.candidates, strategy, { ...grouped, weightCounters: counters }).key;
         const next = open.find(member => member.key === chosen);
@@ -638,7 +647,9 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
           totalRunning: grouped.candidates.reduce((sum, member) => sum + member.running, 0),
           full: pinned === undefined && routeMembersFull(grouped.candidates, grouped),
           urgency: next?.urgency ?? null, fiveHourTight: next ? fiveHourTightFor(next) : false, headroom: next?.headroom ?? null,
-          ...(next?.minWindowLeft !== undefined ? { minWindowLeft: next.minWindowLeft } : {}) };
+          ...(next?.minWindowLeft !== undefined ? { minWindowLeft: next.minWindowLeft } : {}),
+          ...(!next && grouped.candidates.some(member => member.reserveHold && !member.paused && !member.limited)
+            ? { reserveHeld: true as const } : {}) };
       },
       pick(): { selected: string; pinned: boolean; step?: RouteWeightStep } {
         const picked = pinned === undefined ? pickRouteMember(grouped.candidates, strategy, { ...grouped, weightCounters: counters }) : null;

@@ -746,12 +746,12 @@
       "followsPool": "这条连接已并进「{{pool}}」，远程可用的模型跟随「{{pool}}」，请在那里修改。下方各成员的模型限制仍可在这里设置。",
       "shareReserve": {
         "title": "分享与远程最低保留配额",
-        "followRouting": "跟随智能路由",
-        "followRoutingValue": "跟随智能路由 · {{percent}}%",
-        "hintFollowActive": "默认跟随本机智能路由（剩余 ≤ {{percent}}% 达到阈值即拦截，不排队重试）。本机直接选用时，按智能路由的最低保留配额检查。",
-        "hintFollowOff": "默认跟随本机智能路由（当前为 0% 关闭；设为 1–99% 后达到阈值即拦截，不排队重试）。本机直接选用时，按智能路由的最低保留配额检查。",
-        "hintOff": "已设为 0% 关闭，不拦截远程与分享调用，可用至配额耗尽。",
-        "hintCustom": "订阅剩余 ≤ {{percent}}% 达到阈值即拦截远程与分享调用（无可用备用时直接报错，不排队重试）。本机直接选用时，按智能路由的最低保留配额检查。",
+        "followRouting": "跟随各账号设置",
+        "followRoutingValue": "跟随各账号设置 · {{percent}}%",
+        "hintFollowActive": "按每个账号自己保留的配额执行。这里可以设得更严，不能更宽。",
+        "hintFollowOff": "按每个账号自己保留的配额执行。这里可以设得更严，不能更宽。",
+        "hintOff": "这里不另外保留；每个账号自己保留的配额仍然有效。",
+        "hintCustom": "账号剩余 ≤ {{percent}}% 时，远程和分享调用立即停止使用它；账号自己保留得更多时，以账号为准。",
         "presetsAria": "分享最低保留配额档位"
       }
     },
@@ -30221,6 +30221,22 @@
       "provenance": "基于本机 {{samples}} 次配额变化（累计 {{delta}}%）按公开 API 参考价估算；实际 token 数随模型与缓存命中率浮动。",
       "provenanceCache": "基于本机 {{samples}} 次配额变化（累计 {{delta}}%，缓存命中约 {{cache}}%）按公开 API 参考价估算；实际 token 数随模型与缓存命中率浮动。",
       "warmingDetail": "本机累计观测到 {{target}}% 配额消耗后将自动显示参考估算。"
+    },
+    "reserve": {
+      "menu": "保留配额",
+      "none": "不保留",
+      "custom": "自定义…",
+      "customValue": "自定义（{{percent}}%）",
+      "customTitle": "为 {{name}} 保留多少配额？",
+      "customHint": "输入 0–99 的整数。只看每周和每月配额，5 小时配额不算。",
+      "autoRelease": "重置前 24 小时逐步放开",
+      "applyAll": "应用到这个供应商的所有账号",
+      "tag": "保留 {{percent}}%",
+      "tagHint": "每周或每月配额剩到 {{percent}}% 时，自动分配、后台任务和分享不再使用这个账号；你亲自发的消息会先问你。",
+      "held": "这个账号只剩你保留的配额了，也没有其他账号可用。",
+      "unreadable": "暂时读不到这个账号的剩余配额。为了不动用保留的部分，消息还没有发出。",
+      "use": "用保留配额继续",
+      "useFailed": "没能使用保留配额。如果任务在另一台电脑上运行，请先更新那台电脑上的 Cindy 再试。"
     }
   },
   "sessionNotify": {
@@ -30522,7 +30538,8 @@
         "increase": "增加 1%",
         "sliderAria": "最低保留配额滑块",
         "presetsAria": "快捷保留配额档位",
-        "scaleOff": "0%（不保留）"
+        "scaleOff": "0%（不保留）",
+        "moved": "现在改在每个账号上设置；这里的旧数值清除前仍然有效"
       },
       "newRoute": "新建路由",
       "newRouteName": "新路由",

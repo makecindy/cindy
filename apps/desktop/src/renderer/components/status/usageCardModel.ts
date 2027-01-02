@@ -25,6 +25,7 @@ import {
   isXaiWeeklyUsageCurrent,
   type XaiSubscriptionUsageSnapshot,
 } from '../../../shared/xaiSubscriptionUsage';
+import { combineReserve, reservedPercentOf, type AccountReserveSetting } from '../../../shared/accountReserve';
 import { formatCompactTokens } from '@/lib/usageFormat';
 import { formatQuotaRemainingDuration } from '@/lib/compactQuotaCountdown';
 import {
@@ -46,6 +47,8 @@ export interface UsageCardWindow {
   capacityWindow?: { poolKey: string; windowMinutes: number } | null;
   capacityNote?: string;
   cycleRemainingPercent?: number | null;
+  windowMinutes?: number;
+  reservedPercent?: number;
   sharePercent?: number | null;
   detail?: string;
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
@@ -121,7 +124,7 @@ export function buildClaudeUsageCard(
     paceWindowMinutes?: number,
   ) => {
     if (window && Number.isFinite(window.utilization))
-      windows.push({ key, title, window, paceWindowMinutes, showRemaining: true });
+      windows.push({ key, title, window, paceWindowMinutes, showRemaining: true, ...(key === 'five-hour' ? { windowMinutes: 300 } : {}) });
   };
   add('five-hour', t('quotaCard.fiveHourLabel'), snapshot.fiveHour);
   add('seven-day', t('quotaCard.weeklyLabel'), snapshot.sevenDay, 10_080);
@@ -305,6 +308,7 @@ export function buildCodexUsageCard(
       showRemaining: true,
       window: { utilization: window.usedPercent, resetsAt: window.resetsAt },
       paceWindowMinutes: window.windowMinutes === 10_080 ? 10_080 : undefined,
+      ...(window.windowMinutes ? { windowMinutes: window.windowMinutes } : {}),
       capacityWindow: capacityWindow?.slot === key ? capacityWindow : null,
     });
   }
@@ -357,6 +361,19 @@ export function buildCodexUsageCard(
         : [],
     ...(!snapshot ? { emptyText: t('quotaCard.waiting') } : {}),
   };
+}
+
+export function withReservedQuota(card: UsageCardAccount | null, account: AccountReserveSetting, nowMs: number): UsageCardAccount | null {
+  const reserve = combineReserve(account, 0);
+  if (!card || reserve.percent <= 0) return card;
+  return { ...card, windows: card.windows.map(row => {
+    const reservedPercent = reservedPercentOf({
+      usedPercent: row.window.utilization,
+      resetAtMs: typeof row.window.resetsAt === 'number' ? row.window.resetsAt * 1000 : null,
+      windowMs: (row.windowMinutes ?? row.paceWindowMinutes ?? 0) * 60_000,
+    }, reserve, nowMs);
+    return reservedPercent > 0 ? { ...row, reservedPercent } : row;
+  }) };
 }
 
 export function buildSubscriptionAccountUsageCard(

@@ -5628,6 +5628,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   ? { effort: customRouteTaskEffortAtSend, taskEffort: true as const }
                   : isSourceRouteAtSend && draftEffortAtSend ? { effort: draftEffortAtSend } : {}),
                 ...(isSourceRouteAtSend && !baseDraft.pluginEngine && baseDraft.fastMode ? { fastMode: baseDraft.fastMode } : {}),
+                askReserve: true,
               }, undefined, undefined, isSourceRouteAtSend ? undefined : { throwOnError: true });
               if (!isCurrentOwner() || !ensureDeviceAlive()) return 'cancelled';
               if (!modelGroupResult) return null;

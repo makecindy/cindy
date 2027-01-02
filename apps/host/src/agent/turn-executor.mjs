@@ -12,6 +12,7 @@ import { peekModelGroupSessionBinding } from '../../../desktop/src/main/model-gr
 import { clearRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.ts';
 import { peekSessionSubscriptionPoolAccountId } from '../../../desktop/src/main/subscription-accounts/session.ts';
 import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.ts';
+import { revokeReserveGrantForAutomation } from '../../../desktop/src/main/subscription-accounts/reserveGrantCore.ts';
 import { createMakerSteerTransaction } from '../../../desktop/src/main/maker-ipc/makerSteerTransaction.ts';
 import { STEER_HANDOFF_PHASE } from '../../../desktop/src/main/maker-ipc/steerDeliveryCore.ts';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
@@ -1676,6 +1677,7 @@ export function createTurnExecutor(deps) {
   }
 
   async function dispatchSelectedRoute(sessionId, turn, message, sendOpts) {
+    revokeReserveGrantForAutomation(sessionId, sendOpts?.origin);
     const dispatch = (...args) => transaction.sendToAgentAccepted(...args);
     await turn.preparing;
     if (!turn.group) {

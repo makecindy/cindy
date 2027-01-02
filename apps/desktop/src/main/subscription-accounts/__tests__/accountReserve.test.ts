@@ -1,0 +1,78 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({ inherited: 0 }));
+vi.mock('../../device-link/providerShareReserveRuntime.js', () => ({ readInheritedAutoReservePercent: () => h.inherited }));
+
+import { accountReserveOf, accountReserveView } from '../accountReserve.js';
+import {
+  grantReserveForRequest, isReserveGranted, revokeReserveGrant, revokeReserveGrantForAutomation, withReserveGrant,
+} from '../reserveGrantCore.js';
+import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
+
+beforeEach(() => { h.inherited = 0; vi.useFakeTimers(); });
+afterEach(() => { revokeReserveGrant('task-1'); vi.useRealTimers(); });
+
+describe('reserve of one account', () => {
+  it('uses the provider value saved earlier until the account has its own', () => {
+    h.inherited = 15;
+    expect(accountReserveOf({}, 'anthropic').percent).toBe(15);
+    expect(accountReserveView({}, 'anthropic')).toEqual({ reservePercent: 15 });
+    expect(accountReserveOf({ reservePercent: 0 }, 'anthropic').percent).toBe(0);
+    expect(accountReserveView({ reservePercent: 0 }, 'anthropic')).toEqual({});
+    expect(accountReserveView({ reserveUntilReset: true }, 'anthropic')).toEqual({ reservePercent: 15, reserveUntilReset: true });
+    expect(accountReserveOf({ reservePercent: 40 }, 'anthropic').percent).toBe(40);
+  });
+
+  it('opens the reserve only for the task the user allowed', () => {
+    grantReserveForRequest('task-1');
+    expect(accountReserveOf({ reservePercent: 20 }, 'anthropic', 0, 'task-1').percent).toBe(0);
+    expect(accountReserveOf({ reservePercent: 20 }, 'anthropic', 0, 'task-2').percent).toBe(20);
+    expect(accountReserveOf({ reservePercent: 20 }, 'anthropic').percent).toBe(20);
+  });
+});
+
+describe('permission to use the reserve', () => {
+  it('lasts 24 hours and also covers the same task started from another of the user’s computers', () => {
+    grantReserveForRequest('task-1', 'own-mac');
+    expect(isReserveGranted(hostSessionIdFor('own-mac', 'task-1'))).toBe(true);
+    revokeReserveGrant(hostSessionIdFor('own-mac', 'task-1'));
+    vi.advanceTimersByTime(24 * 3_600_000 - 1);
+    expect(isReserveGranted('task-1')).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(isReserveGranted('task-1')).toBe(false);
+  });
+
+  it('ends when something other than the user sends in that task', () => {
+    grantReserveForRequest('task-1');
+    revokeReserveGrantForAutomation('task-1', undefined);
+    revokeReserveGrantForAutomation('task-1', { kind: 'user' });
+    expect(isReserveGranted('task-1')).toBe(true);
+    revokeReserveGrantForAutomation('task-1', { kind: 'scheduler' });
+    expect(isReserveGranted('task-1')).toBe(false);
+  });
+
+  it('lets the user continue a message that automation sent, once', () => {
+    grantReserveForRequest('task-1');
+    revokeReserveGrantForAutomation('task-1', { kind: 'scheduler' });
+    expect(isReserveGranted('task-1')).toBe(true);
+    revokeReserveGrantForAutomation('task-1', { kind: 'scheduler' });
+    expect(isReserveGranted('task-1')).toBe(false);
+    grantReserveForRequest('task-1');
+    vi.advanceTimersByTime(60_000);
+    revokeReserveGrantForAutomation('task-1', { kind: 'scheduler' });
+    expect(isReserveGranted('task-1')).toBe(false);
+  });
+
+  it('tries accounts above their reserve first', async () => {
+    const attempt = vi.fn(async (useReserve: boolean) => {
+      if (!useReserve) throw new Error('held');
+      return 'reserve';
+    });
+    const isHeld = (error: unknown) => (error as Error).message === 'held';
+    await expect(withReserveGrant('task-1', isHeld, attempt)).rejects.toThrow('held');
+    expect(attempt).toHaveBeenCalledTimes(1);
+    grantReserveForRequest('task-1');
+    await expect(withReserveGrant('task-1', isHeld, attempt)).resolves.toBe('reserve');
+    await expect(withReserveGrant('task-1', isHeld, async () => { throw new Error('offline'); })).rejects.toThrow('offline');
+  });
+});

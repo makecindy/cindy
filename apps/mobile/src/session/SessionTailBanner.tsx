@@ -26,6 +26,7 @@ export interface SessionTailBannerProps {
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
   providerGroupSwitchOffer?: { label: string; onPress(): void } | null;
   modelGroupSwitchOffer?: { label: string; onPress(): void } | null;
+  reserveOffer?: { message: string; onPress(): void } | null;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
   onContinue(): void;
@@ -44,6 +45,7 @@ export function SessionTailBanner({
   onDiagnose,
   modelGroupSwitchOffer,
   providerGroupSwitchOffer,
+  reserveOffer,
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal,
 }: SessionTailBannerProps) {
@@ -75,7 +77,7 @@ export function SessionTailBanner({
       })
     : null;
   const text =
-    policyRefusalMessage ?? actionRequiredMessage ?? (state.kind === 'error-tail' && state.continueKind === 'error'
+    policyRefusalMessage ?? actionRequiredMessage ?? reserveOffer?.message ?? (state.kind === 'error-tail' && state.continueKind === 'error'
       ? state.summaryKey
         ? t(state.summaryKey)
         : namedError?.includes(providerName ?? '\0') ? namedError : state.text
@@ -106,6 +108,16 @@ export function SessionTailBanner({
   const switchOffer = isPolicyRefusal ? null : (effectiveProviderGroupSwitchOffer ?? modelGroupSwitchOffer);
   const actions = (
     <>
+      {reserveOffer ? (
+        <ErrorNoticeAction
+          primary
+          disabled={busy}
+          busy={busy}
+          label={t('models.reserve.use')}
+          onPress={reserveOffer.onPress}
+          testID="session.tailBanner.useReserve"
+        />
+      ) : null}
       {switchOffer ? (
         <ErrorNoticeAction
           primary
@@ -128,7 +140,7 @@ export function SessionTailBanner({
       ) : null}
       {showContinue ? (
         <ErrorNoticeAction
-          primary={!switchOffer}
+          primary={!switchOffer && !reserveOffer}
           disabled={busy}
           busy={busy}
           label={t('session.tail.continueTask')}

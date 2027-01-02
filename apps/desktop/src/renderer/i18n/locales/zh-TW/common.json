@@ -746,12 +746,12 @@
       "followsPool": "這條連線已併入「{{pool}}」，遠端可用的模型跟隨「{{pool}}」，請在那裡修改。下方各成員的模型限制仍可在這裡設定。",
       "shareReserve": {
         "title": "分享與遠端最低保留配額",
-        "followRouting": "跟隨智慧路由",
-        "followRoutingValue": "跟隨智慧路由 · {{percent}}%",
-        "hintFollowActive": "預設跟隨本機智慧路由（剩餘 ≤ {{percent}}% 達到門檻即攔截，不排隊重試）。本機直接選用時，按智慧路由的最低保留配額檢查。",
-        "hintFollowOff": "預設跟隨本機智慧路由（目前為 0% 關閉；設為 1–99% 後達到門檻即攔截，不排隊重試）。本機直接選用時，按智慧路由的最低保留配額檢查。",
-        "hintOff": "已設為 0% 關閉，不攔截遠端與分享呼叫，可用至配額耗盡。",
-        "hintCustom": "訂閱剩餘 ≤ {{percent}}% 達到門檻即攔截遠端與分享呼叫（無可用備援時直接報錯，不排隊重試）。本機直接選用時，按智慧路由的最低保留配額檢查。",
+        "followRouting": "跟隨各帳號設定",
+        "followRoutingValue": "跟隨各帳號設定 · {{percent}}%",
+        "hintFollowActive": "按每個帳號自己保留的配額執行。這裡可以設得更嚴，不能更寬。",
+        "hintFollowOff": "按每個帳號自己保留的配額執行。這裡可以設得更嚴，不能更寬。",
+        "hintOff": "這裡不另外保留；每個帳號自己保留的配額仍然有效。",
+        "hintCustom": "帳號剩餘 ≤ {{percent}}% 時，遠端和分享呼叫立即停止使用它；帳號自己保留得更多時，以帳號為準。",
         "presetsAria": "分享最低保留配額檔位"
       }
     },
@@ -30218,6 +30218,22 @@
       "provenance": "依據本機 {{samples}} 次配額變化（累計 {{delta}}%）按公開 API 參考價估算；實際 token 數隨模型與快取命中率浮動。",
       "provenanceCache": "依據本機 {{samples}} 次配額變化（累計 {{delta}}%，快取命中約 {{cache}}%）按公開 API 參考價估算；實際 token 數隨模型與快取命中率浮動。",
       "warmingDetail": "本機累計觀測到 {{target}}% 配額消耗後將自動顯示參考估算。"
+    },
+    "reserve": {
+      "menu": "保留配額",
+      "none": "不保留",
+      "custom": "自訂…",
+      "customValue": "自訂（{{percent}}%）",
+      "customTitle": "為 {{name}} 保留多少配額？",
+      "customHint": "輸入 0–99 的整數。只看每週和每月配額，5 小時配額不算。",
+      "autoRelease": "重設前 24 小時逐步放開",
+      "applyAll": "套用到這個供應商的所有帳號",
+      "tag": "保留 {{percent}}%",
+      "tagHint": "每週或每月配額剩到 {{percent}}% 時，自動分配、背景任務和分享不再使用這個帳號；你親自傳送的訊息會先問你。",
+      "held": "這個帳號只剩你保留的配額了，也沒有其他帳號可用。",
+      "unreadable": "暫時讀不到這個帳號的剩餘配額。為了不動用保留的部分，訊息還沒有傳送。",
+      "use": "用保留配額繼續",
+      "useFailed": "沒能使用保留配額。如果任務在另一台電腦上執行，請先更新那台電腦上的 Cindy 再試。"
     }
   },
   "sessionNotify": {
@@ -30519,7 +30535,8 @@
         "increase": "增加 1%",
         "sliderAria": "最低保留配額滑桿",
         "presetsAria": "快捷保留配額檔位",
-        "scaleOff": "0%（不保留）"
+        "scaleOff": "0%（不保留）",
+        "moved": "現在改在每個帳號上設定；這裡的舊數值清除前仍然有效"
       },
       "newRoute": "新增路由",
       "newRouteName": "新路由",

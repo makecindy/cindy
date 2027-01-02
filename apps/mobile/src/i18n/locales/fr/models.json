@@ -258,5 +258,11 @@
     "defaultModel": "Modèle par défaut",
     "unavailable": "{{engine}} est indisponible",
     "unavailableWithHint": "{{engine}} est indisponible : {{hint}}"
+  },
+  "reserve": {
+    "held": "Il ne reste à ce compte que le quota que vous avez réservé, et aucun autre compte n’est disponible.",
+    "unreadable": "Le quota restant de ce compte est illisible pour le moment. Rien n’a été envoyé afin de protéger votre réserve.",
+    "use": "Continuer avec le quota réservé",
+    "useFailed": "Impossible d’utiliser le quota réservé. Si cette tâche s’exécute sur un autre ordinateur, mettez-y Cindy à jour puis réessayez."
   }
 }

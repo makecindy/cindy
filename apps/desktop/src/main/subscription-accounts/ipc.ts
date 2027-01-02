@@ -15,6 +15,7 @@ import {
 } from '../../shared/subscriptionAccounts.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../shared/pluginEngines.js';
 import {
+  parseReserveGrant,
   parseSubscriptionAccountCommand,
   parseSubscriptionSessionAccountQuery,
 } from './commands.js';
@@ -24,6 +25,7 @@ import {
 } from '../plugin-engine-accounts/runtime.js';
 import { isPluginEngineModelTurnedOff, isPluginEngineOfferedRemotely } from '../maker-host/pluginEngineRemoteUse.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
+import { grantReserveForRequest } from './reserveGrantCore.js';
 export { parseSubscriptionAccountCommand } from './commands.js';
 import { executeSubscriptionAccountCommand } from './service.js';
 import {
@@ -111,6 +113,11 @@ export function registerSubscriptionAccountsIpc(): void {
     if (context?.sharedTask)
       throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
     if (!context) assertTrustedAppRendererEvent(event);
+    const grant = parseReserveGrant(raw);
+    if (grant) {
+      if (context && !isOwnComputerContext(context)) throwIpcError('PERMISSION_DENIED', 'Reserved quota requires the owner');
+      return grantReserveForRequest(grant.taskId, context?.controllerDeviceId);
+    }
     const session = parseSubscriptionSessionAccountQuery(raw, !context);
     if (session) {
       if (isPluginEngineProviderIdShape(session.providerId)) {

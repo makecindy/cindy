@@ -305,8 +305,8 @@ export async function prepareSubscriptionAccountFailover(
   const reservePercent = bound.model
     ? await readModelGroupReserveForDispatch(sessionId, bound.providerId, bound.model) ?? 0 : 0;
   assertOwner();
-  if (!reason && reservePercent > 0) {
-    reason = await readSubscriptionAccountReserveHold(bound.provider, bound.accountId, bound.model, reservePercent);
+  if (!reason && bound.model) {
+    reason = await readSubscriptionAccountReserveHold(bound.provider, bound.accountId, bound.model, reservePercent, sessionId);
     assertOwner();
     if (reason && !(await stillBound())) return false;
   }

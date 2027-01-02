@@ -71,6 +71,7 @@ export function InterruptedTurnBanner({
 export const ERROR_TAIL_RETRY_TOKEN = '__xdt_error_tail_continue__';
 
 export function ErrorTailErrorBanner({
+  onUseReservedQuota,
   failureId,
   pendingModelSwitch,
   onReselectFailedModel,
@@ -117,6 +118,7 @@ export function ErrorTailErrorBanner({
   className,
   style,
 }: {
+  onUseReservedQuota?: () => Promise<void>;
   errorText: string;
   failureId?: string;
   pendingModelSwitch?: PendingModelSwitch | null;
@@ -184,6 +186,7 @@ export function ErrorTailErrorBanner({
 
   return (
     <ErrorBanner
+      onUseReservedQuota={onUseReservedQuota}
       onReselectFailedModel={onReselectFailedModel}
       onSwitchModelAndRetry={onSwitchModelAndRetry}
       modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}

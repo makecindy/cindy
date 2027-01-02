@@ -831,15 +831,16 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                     />
                   }
                 />
-                <ReservePercentRow
+                {route.reservePercent !== undefined && <ReservePercentRow
                   key={route.id}
+                  moved
                   value={route.reservePercent}
                   onChange={(next) => updateRoute(route.id, (current) => {
                     const { reservePercent: _was, ...rest } = current;
                     void _was;
                     return next !== undefined ? { ...rest, reservePercent: next } : rest;
                   })}
-                />
+                />}
               </SettingsCard>
             </SettingsSection>
 

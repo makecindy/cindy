@@ -17,6 +17,7 @@ export interface MixedPoolRequest {
   resuming: boolean;
   allowExhaustion?: boolean;
   reservePercent?: number;
+  useReserve?: boolean;
   exclude: ReadonlySet<string>;
 }
 
@@ -29,6 +30,7 @@ export type AcquireMixedAccount = (provider: string, model: string, keys: string
   exclude: ReadonlySet<string>;
   accountId?: string;
   reservePercent?: number;
+  useReserve?: boolean;
 }, check: () => void) => Promise<Account | null>;
 
 function refused(): never {
@@ -49,6 +51,7 @@ export async function reserveMixedAccount(input: MixedPoolRequest, acquire: Acqu
     || (resuming && (!pinned || previous.some(id => id && id !== pinned)))) refused();
   const acquired = await acquire(providerId, model, [...keys], false, {
     includeApiKeys: true, remote, ownComputer: remote, agent, resuming, exclude: new Set(exclude), reservePercent,
+    ...(input.useReserve ? { useReserve: true } : {}),
     accountId: resuming ? pinned : undefined,
   }, check).catch(error => {
     if (input.allowExhaustion && error instanceof Error && (error.message === 'No subscription account is available'

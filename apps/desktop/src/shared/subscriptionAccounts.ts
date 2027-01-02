@@ -3,6 +3,7 @@ import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscript
 import type { RouteStrategy } from './routeStrategy.js';
 import type { ClaudeSubscriptionUsageSnapshot } from './claudeSubscriptionUsage.js';
 import type { OpenAiGroupAccount } from './openAiAccountGroup.js';
+import type { AccountReserveSetting } from './accountReserve.js';
 
 export const SUBSCRIPTION_ACCOUNTS_CHANNEL = 'maker:subscription-accounts';
 export const pluginLoginErrorKeys = new Map([
@@ -24,6 +25,7 @@ export interface SubscriptionPoolScheduling {
   fiveHourTight: boolean;
   headroom?: number | null;
   minWindowLeft?: number | null;
+  reserveHeld?: true;
 }
 
 export function parseSubscriptionPoolScheduling(raw: unknown): SubscriptionPoolScheduling | null {
@@ -41,7 +43,8 @@ export function parseSubscriptionPoolScheduling(raw: unknown): SubscriptionPoolS
     ? Math.min(100, Math.max(0, value.minWindowLeft)) : undefined;
   return { version: 1, accounts: value.accounts, running: value.running, totalRunning: value.totalRunning,
     full: value.full, urgency: value.urgency, fiveHourTight: value.fiveHourTight, headroom,
-    ...(minWindowLeft !== undefined ? { minWindowLeft } : {}) };
+    ...(minWindowLeft !== undefined ? { minWindowLeft } : {}),
+    ...(value.reserveHeld === true && value.accounts === 0 ? { reserveHeld: true as const } : {}) };
 }
 export function isSwitchableAccountIdentity(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 320 && /^[^\s@]+@[^\s@]+$/.test(value);
@@ -81,7 +84,7 @@ export interface SubscriptionLongLivedTokenView {
   verification: 'pending' | 'verified' | 'mismatch';
   settingsOnly?: true;
 }
-export interface SubscriptionAccountConfig {
+export interface SubscriptionAccountConfig extends AccountReserveSetting {
   linkedLogin?: LinkedLogin;
   id: string;
   lastConfirmedIdentity?: string;
@@ -167,6 +170,7 @@ export interface SubscriptionPoolView {
   boundAccountId?: string | null;
   accounts: SubscriptionAccountView[];
   defaultAdded?: boolean;
+  accountReserve?: true;
   pluginEngine?: PluginEnginePoolInfo;
 }
 export interface PluginEnginePoolInfo {
@@ -207,7 +211,16 @@ export type SubscriptionAccountCommand =
       limit?: number | null;
       weight?: number;
       label?: string | null;
+      reservePercent?: number;
+      reserveUntilReset?: boolean;
     };
+
+export interface ReserveGrantRequest { action: 'use-reserve'; taskId: string }
+export interface ReserveGrantReceipt { granted: true; untilMs: number }
+
+export function isReserveGrantReceipt(value: unknown): value is ReserveGrantReceipt {
+  return !!value && typeof value === 'object' && (value as { granted?: unknown }).granted === true;
+}
 
 export interface SubscriptionSessionAccountQuery {
   action: 'session';

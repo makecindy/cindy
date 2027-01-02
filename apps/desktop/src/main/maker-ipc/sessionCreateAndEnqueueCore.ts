@@ -1235,6 +1235,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
                   ? { effort: draft.effort }
                   : {}),
               ...(route.isSourceRoute && draft.fastMode ? { fastMode: draft.fastMode } : {}),
+              askReserve: true,
             },
             ...(draft.remoteHostId ? { sshHostId: draft.remoteHostId } : {}),
           },

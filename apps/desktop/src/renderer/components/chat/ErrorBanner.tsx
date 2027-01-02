@@ -70,6 +70,7 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
   localizeUnavailableModelGroup,
+  reservedQuotaHold,
   requiresAgentErrorConfigurationChange,
   isRemoteAgentResumeRejectedError,
   isClaudeSessionOwnerRefusedError,
@@ -133,6 +134,7 @@ export function localizePiContextWindowBudget(t: TFunction, reason: string | nul
 }
 
 interface ErrorBannerProps {
+  onUseReservedQuota?: () => Promise<void>;
   onReselectFailedModel?: () => void;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
@@ -226,6 +228,7 @@ function useToolFailureModelChanged(
 }
 
 export function ErrorBanner({
+  onUseReservedQuota,
   onReselectFailedModel,
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal = false,
@@ -544,7 +547,10 @@ export function ErrorBanner({
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
     ?? (isMemberTokenLimitPaused(error) ? 'providerShare.memberTokenLimit.paused' : null)
     ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource, error);
-  const remoteGuidance = localizeUnavailableModelGroup(error, t)
+  const reserveHold = onUseReservedQuota && !isRecoverable ? reservedQuotaHold(error) : null;
+  const remoteGuidance = (reserveHold
+    ? t(reserveHold === 'belowReserve' ? 'subscriptionAccounts.reserve.held' : 'subscriptionAccounts.reserve.unreadable')
+    : localizeUnavailableModelGroup(error, t))
     ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
   const terminalRateLimitRetryProgress = isRecoverable ? parseTerminalRateLimitRetryProgress(error, errorReason) : null;
   const explicitErrorSourceProvider = explicitErrorSourceProviderId
@@ -692,6 +698,24 @@ export function ErrorBanner({
     if (switched && !providerGroupSwitch) {
       await executeRetry(switchRetryText, switchRetryAction, capturedRecoveryClientId);
     }
+  };
+  const [releasingReserve, setReleasingReserve] = useState(false);
+  const handleUseReservedQuota = async () => {
+    if (!onUseReservedQuota || releasingReserve || retryInFlight.current) return;
+    const capturedRecoveryClientId = getRecoveryClientId ? getRecoveryClientId() : undefined;
+    retryInFlight.current = true;
+    setReleasingReserve(true);
+    let released = false;
+    try {
+      await onUseReservedQuota();
+      released = true;
+    } catch {
+      toast.error(t('subscriptionAccounts.reserve.useFailed'));
+    } finally {
+      retryInFlight.current = false;
+      setReleasingReserve(false);
+    }
+    if (released) await handleRetry(capturedRecoveryClientId);
   };
   const [copying, setCopying] = useState(false);
   const compactRecoverInFlight = useRef(false);
@@ -1484,11 +1508,25 @@ export function ErrorBanner({
               {t('chat.errorBanner.compactAndRecoverCompanion')}
             </Button>
           )}
+          {reserveHold && retryAction && (
+            <Button
+              size="sm"
+              compact
+              type="button"
+              disabled={retrying || switchingRecoverySource}
+              loading={releasingReserve}
+              onClick={() => void handleUseReservedQuota()}
+            >
+              <Play size={12} />
+              {t('subscriptionAccounts.reserve.use')}
+            </Button>
+          )}
           {retryAction && (
             <Button
               size="sm"
               compact
-              disabled={forkStripEncryptedRunning || switchingRecoverySource}
+              variant={reserveHold ? 'secondary' : undefined}
+              disabled={forkStripEncryptedRunning || switchingRecoverySource || releasingReserve}
               loading={retrying}
               onClick={() => void handleRetry()}
               title={continueWithText || compactLimit ? continueLabel : t((isReconnectStalled || continueSavedReply) ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}

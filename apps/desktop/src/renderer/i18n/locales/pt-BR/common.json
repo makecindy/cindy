@@ -753,12 +753,12 @@
       "followsPool": "Esta conexão foi mesclada a “{{pool}}”, então os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo ainda podem ser definidos aqui.",
       "shareReserve": {
         "title": "Reserva mínima de cota para uso remoto e compartilhado",
-        "followRouting": "Seguir Roteamento inteligente",
-        "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
-        "hintFollowActive": "Segue por padrão Roteamento inteligente local (bloqueia imediatamente chamadas remotas e compartilhadas em ≤ {{percent}}% restante, sem fila nem nova tentativa). Ao selecionar um modelo diretamente neste computador, vale a reserva do Roteamento inteligente.",
-        "hintFollowOff": "Segue por padrão Roteamento inteligente local (atualmente 0% / desativado; com 1–99%, bloqueia imediatamente ao atingir o limite sem fila). Ao selecionar um modelo diretamente neste computador, vale a reserva do Roteamento inteligente.",
-        "hintOff": "Definido como 0% (desativado). Chamadas remotas e compartilhadas não são bloqueadas e podem usar toda a cota.",
-        "hintCustom": "Bloqueia imediatamente chamadas remotas e compartilhadas de uma conta em ≤ {{percent}}% restante (retorna erro sem fila nem nova tentativa se não houver alternativa). Ao selecionar um modelo diretamente neste computador, vale a reserva do Roteamento inteligente.",
+        "followRouting": "Seguir cada conta",
+        "followRoutingValue": "Seguir cada conta · {{percent}}%",
+        "hintFollowActive": "Usa a cota que cada conta reserva. Aqui você pode ser mais rigoroso, não mais flexível.",
+        "hintFollowOff": "Usa a cota que cada conta reserva. Aqui você pode ser mais rigoroso, não mais flexível.",
+        "hintOff": "Sem reserva extra aqui. A cota que cada conta reserva continua valendo.",
+        "hintCustom": "Chamadas remotas e compartilhadas param de usar uma conta com ≤ {{percent}}% restante. Se a conta reservar mais, vale o valor dela.",
         "presetsAria": "Predefinições de reserva mínima de cota compartilhada"
       }
     },
@@ -30803,6 +30803,22 @@
       "provenance": "Estimado localmente com {{samples}} variações de cota ({{delta}}% no total) usando preços públicos de API. O total real de tokens varia conforme modelo e cache.",
       "provenanceCache": "Estimado localmente com {{samples}} variações de cota ({{delta}}% no total, {{cache}}% leitura de cache) usando preços públicos de API. O total real de tokens varia conforme modelo e cache.",
       "warmingDetail": "As estimativas aparecem após observar {{target}}% de uso local de cota neste computador."
+    },
+    "reserve": {
+      "menu": "Reserva de cota",
+      "none": "Sem reserva",
+      "custom": "Personalizar…",
+      "customValue": "Personalizada ({{percent}}%)",
+      "customTitle": "Quanta cota {{name}} deve manter em reserva?",
+      "customHint": "Digite um número inteiro de 0 a 99. Contam as cotas semanais e mensais, não a de 5 horas.",
+      "autoRelease": "Liberar gradualmente nas últimas 24 horas antes da redefinição",
+      "applyAll": "Aplicar a todas as contas deste provedor",
+      "tag": "{{percent}}% reservado",
+      "tagHint": "Quando a cota semanal ou mensal cai para {{percent}}%, a distribuição automática, o trabalho em segundo plano e o compartilhamento deixam de usar esta conta. Nas mensagens que você mesmo envia, a Cindy pergunta antes.",
+      "held": "Só resta a esta conta a cota que você reservou, e nenhuma outra conta está disponível.",
+      "unreadable": "Não é possível ler agora a cota restante desta conta. Nada foi enviado, para proteger sua reserva.",
+      "use": "Continuar com a cota reservada",
+      "useFailed": "Não foi possível usar a cota reservada. Se esta tarefa roda em outro computador, atualize a Cindy nele e tente novamente."
     }
   },
   "sessionNotify": {
@@ -31126,7 +31142,8 @@
         "increase": "Aumentar 1%",
         "sliderAria": "Controle deslizante de reserva mínima de cota",
         "presetsAria": "Predefinições rápidas de reserva de cota",
-        "scaleOff": "0% (Desativado)"
+        "scaleOff": "0% (Desativado)",
+        "moved": "As reservas agora são definidas em cada conta; este valor antigo vale até você limpá-lo"
       },
       "newRoute": "Nova rota",
       "newRouteName": "Nova rota",

@@ -36,7 +36,8 @@ import { getProviderGroupRemoteGroups, getProviderGroupRouter } from '../provide
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
 import { PROVIDER_GROUP_ADOPT_TIMEOUT_MS, withTimeout } from '../provider-group/sessionGroupCore.js';
 import { onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
-import { FIVE_HOURS_MS, quotaWindowsScheduleState } from '../provider-group/usage.js';
+import { FIVE_HOURS_MS, quotaWindowsScheduleState, scheduleAfterReserve } from '../provider-group/usage.js';
+import { combineReserve, reservedWindow, type AccountReserveSetting, type QuotaReserve } from '../../shared/accountReserve.js';
 import { registerMenubarRouteCatalogRefresh } from '../menubar/routeConfig.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
 import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
@@ -64,7 +65,7 @@ import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
 import { localAccountAvailability } from './localAccountAvailabilityCore.js';
-import type { ModelGroupInnerQuota } from './pick.js';
+import { innerAfterReserve, type ModelGroupInnerQuota } from './pick.js';
 import {
   filterAcpQuotaWindowsForModel,
   modelGroupQuotaKey,
@@ -142,6 +143,10 @@ function subscriptionKindOf(view: ProviderView | undefined, providerId: string):
   return (view?.subscriptionAccountPool ?? view?.subscriptionPool ?? providerId) === 'openai' ? 'openai' : 'anthropic';
 }
 
+function accountReserveOfSource(reserve: QuotaReserve | undefined): AccountReserveSetting {
+  return reserve ? { reservePercent: reserve.percent, ...(reserve.untilReset ? { reserveUntilReset: true as const } : {}) } : {};
+}
+
 function evaluatePoolQuota(
   accounts: readonly QuotaRoutingPoolAccount[],
   source: { agentDeviceId?: string; providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind; reservePercent?: number },
@@ -167,16 +172,22 @@ function evaluatePoolQuota(
     ].filter((value): value is number => value !== null);
     const unknownReset = (statusFromSnapshot && statusLimited) || (state?.limited && state.resetAtMs === null);
     const limitedUntilMs = limited && !unknownReset && resets.length > 0 ? Math.max(...resets) : null;
-    return { account, applicable, state, limited, limitedUntilMs };
+    const reserve = combineReserve(account, 0);
+    const held = !account.payAsYouGo && reservedWindow(applicable, reserve, now) !== null;
+    const rank = account.payAsYouGo ? state : scheduleAfterReserve(applicable, reserve, now) ?? state;
+    return { account, applicable, state, reserve, held, rank, limited, limitedUntilMs };
   });
   const accountsWithModelQuota = isStandaloneAcp && source.model !== PLUGIN_ENGINE_DEFAULT_MODEL
     && isProviderShareAgentDeviceId(source.agentDeviceId)
     ? evaluated.filter((item) => item.applicable.length > 0) : [];
   const routingAccounts = accountsWithModelQuota.length > 0 ? accountsWithModelQuota : evaluated;
   const reservePercent = source.reservePercent ?? 0;
-  const ready = routingAccounts.filter((item) => !item.limited && (item.account.payAsYouGo || reservePercent <= 0
+  const ready = routingAccounts.filter((item) => !item.limited && !item.held && (item.account.payAsYouGo || reservePercent <= 0
     || item.state?.minWindowLeft == null || item.state.minWindowLeft > reservePercent));
   if (ready.length === 0) {
+    const held = routingAccounts.find((item) => !item.limited && item.held);
+    if (held) return { available: true, windows: held.applicable,
+      inner: { limited: false, urgency: null, fiveHourTight: false, headroom: 0, reserveHeld: true } };
     const soonest = routingAccounts.reduce((best, item) =>
       (item.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? item : best);
     return {
@@ -209,19 +220,20 @@ function evaluatePoolQuota(
     };
   }
   const best = withWindows.reduce((top, item) => {
-    const topUrgency = top.state?.urgency;
-    const curUrgency = item.state?.urgency;
+    const topUrgency = top.rank?.urgency;
+    const curUrgency = item.rank?.urgency;
     if (curUrgency !== null && curUrgency !== undefined && (topUrgency === null || topUrgency === undefined || curUrgency > topUrgency)) {
       return item;
     }
     if ((curUrgency ?? null) === (topUrgency ?? null)) {
-      const topHeadroom = top.state?.headroom ?? -1;
-      const curHeadroom = item.state?.headroom ?? -1;
+      const topHeadroom = top.rank?.headroom ?? -1;
+      const curHeadroom = item.rank?.headroom ?? -1;
       if (curHeadroom > topHeadroom) return item;
     }
     return top;
   });
-  return { available: true, windows: best.applicable, readyAccounts: band.length };
+  const inner = innerAfterReserve(best.applicable, best.reserve, now);
+  return { available: true, windows: best.applicable, readyAccounts: band.length, ...(inner ? { inner } : {}) };
 }
 
 function readPoolQuota(
@@ -301,6 +313,7 @@ function readPoolQuota(
               ? 'limited'
               : 'ready',
           windows,
+          ...accountReserveOfSource(item.reserve),
           ...(coolingScopes ? { coolingScopes } : {}),
         };
       });
@@ -340,6 +353,7 @@ function readPoolQuota(
         paused: item.paused,
         status: !structurallyUsable ? 'unavailable' : cooling ? 'limited' : 'ready',
         windows,
+        ...accountReserveOfSource(item.reserve),
         ...(liveCoolingScopes ? { coolingScopes: liveCoolingScopes } : {}),
         ...(item.apiConnectionId ? { payAsYouGo: true } : {}),
       };
@@ -545,6 +559,7 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
       }),
       label: accountDisplayLabel(item.label, index),
       running: item.running,
+      ...(item.reserve ? { reserve: item.reserve } : {}),
     };
   }
   const effectiveProviderId = hostProviderId ?? providerId;
@@ -568,6 +583,7 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
     label: accountDisplayLabel(item.label, index),
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),
+    ...(item.reserve ? { reserve: item.reserve } : {}),
     credits: !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(effectiveProviderId, accountId),
     ...(list.length === 1 ? { soleAccount: true } : {}),
   };
@@ -642,7 +658,8 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
     return Promise.resolve(null);
   }
   return readSubscriptionPoolScheduling(effectiveProviderId, source.model, { agent, excludeCreditsFallback: true, reservePercent: source.reservePercent }).then((summary) => summary && {
-    limited: summary.accounts === 0 && !summary.full,
+    limited: summary.accounts === 0 && !summary.full && !summary.reserveHeld,
+    ...(summary.reserveHeld ? { reserveHeld: true as const } : {}),
     urgency: summary.urgency,
     fiveHourTight: summary.fiveHourTight,
     headroom: summary.headroom ?? null,

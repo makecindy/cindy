@@ -252,5 +252,11 @@
     "defaultModel": "Default model",
     "unavailable": "{{engine}} is unavailable",
     "unavailableWithHint": "{{engine}} is unavailable: {{hint}}"
+  },
+  "reserve": {
+    "held": "This account is down to the quota you reserved, and no other account is available.",
+    "unreadable": "This account's remaining quota can't be read right now. Nothing was sent, to protect your reserve.",
+    "use": "Continue with reserved quota",
+    "useFailed": "Could not use the reserved quota. If this session runs on another computer, update Cindy there and try again."
   }
 }

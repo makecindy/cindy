@@ -1,4 +1,4 @@
-import { pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
+import { formatUnavailableModelGroup, pluginPoolUnavailableMessage } from '@cindy/maker-shared/error-redaction';
 import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMessageCard';
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { ErrorTailErrorBanner } from '../../../src/renderer/components/chat/InterruptedTurnBanner';
@@ -7,6 +7,7 @@ import { mountPage } from '../../ui-page/harness';
 const subscriptionError = 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000';
 const resumeError = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_INVALID] this conversation cannot be resumed on this computer';
 const ownerLimit = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.';
+const reserveHeld = '[MODEL_SELECTION_UNAVAILABLE] ' + formatUnavailableModelGroup('', ['belowReserve']);
 const chooseComputer = () => { document.documentElement.dataset.recoveryChosen = 'true'; };
 const error = '402: {"message":"OpenAIException - Insufficient Balance","type":"insufficient_balance_error"}';
 const throttle = '429: {"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}';
@@ -14,7 +15,11 @@ const cooling = '429: {"error":{"type":"rate_limit_error","message":"Request quo
 void mountPage({
   render: ctx => (
     <div className="p-4">
-      {ctx.case === 'rate-limit'
+      {ctx.case.startsWith('account-reserve')
+        ? <ErrorBanner error={reserveHeld} agentKind="cc" providerId="anthropic" inputNotDispatched retryText="original input"
+            onRetry={() => { document.documentElement.dataset.retried = 'true'; }} onCancel={() => {}}
+            onUseReservedQuota={async () => { document.documentElement.dataset.reserveReleased = 'true'; }} />
+        : ctx.case === 'rate-limit'
         ? <ErrorBanner error={cooling} agentKind="pi" errorSourceProviderId="xd"
             onRetry={() => {}} retryText="original input" onViewBalance={() => {}} />
         : ctx.case === 'rate-limit-history'

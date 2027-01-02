@@ -529,3 +529,32 @@ test('a closed allocator or a changed owner refuses before reading any account',
     remote: false, resuming: false, exclude: new Set() }, next.acquire, f.check), /UNSUPPORTED_CAPABILITY/);
   assert.equal(f.state.reads, reads);
 });
+
+const weeklyUsage = (usedPercent: number, resetInHours = 72) => {
+  const now = Date.now();
+  return { codexUsage: { appServerBuckets: { codex: { updatedAt: now, limitId: 'codex', limitName: null,
+    primary: { usedPercent, windowMinutes: 10_080, resetsAt: (now + resetInHours * 3_600_000) / 1000 }, secondary: null } }, webSnapshot: null } } as MixedSubscriptionFacts['usage'];
+};
+const HELD = /MODEL_SELECTION_UNAVAILABLE.*belowReserve/;
+
+test('a new task skips an account that is down to its own reserve, and is held when every account is', async t => {
+  const f = await fixture(t, [{ reservePercent: 20, limit: 4 }, { limit: 4 }]);
+  const [kept, other] = f.rows;
+  f.facts.set(kept!.id, signedIn('alice', { usage: weeklyUsage(85) }));
+  f.facts.set(other!.id, signedIn('bob', { usage: weeklyUsage(85) }));
+  assert.equal((await f.reserve('t1'))?.accountId, other!.id);
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, reservePercent: 20 })) }));
+  await assert.rejects(f.reserve('t2'), HELD);
+  assert.equal(f.bound('t2'), undefined);
+  assert.equal((await f.reserve('t2', { useReserve: true }))?.accountId, kept!.id);
+});
+
+test('an account reserve opens in the last 24 hours before the reset unless that is turned off', async t => {
+  const f = await fixture(t, [{ reservePercent: 20, limit: 4 }]);
+  const [kept] = f.rows;
+  f.facts.set(kept!.id, signedIn('alice', { usage: weeklyUsage(85, 12) }));
+  assert.equal((await f.reserve('t1'))?.accountId, kept!.id);
+  await assert.rejects(f.reserve('t2', { reservePercent: 20 }), HELD);
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, reserveUntilReset: true as const })) }));
+  await assert.rejects(f.reserve('t2'), HELD);
+});

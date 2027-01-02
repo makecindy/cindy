@@ -10,6 +10,7 @@ import {
   type SubscriptionAccountCommand,
   type SubscriptionSessionAccountQuery,
 } from '../../shared/subscriptionAccounts.js';
+import { isAccountReservePercent } from '../../shared/accountReserve.js';
 import { knownRouteStrategy } from '../../shared/routeStrategy.js';
 import { accountIdValid } from './store.js';
 import { GHOST_HARNESS_ACCOUNT_SECRET_MAX } from '@cindy/plugin-protocol';
@@ -178,6 +179,10 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       throwIpcError('INVALID_PARAMS', 'Invalid account');
     if (value.paused !== undefined && typeof value.paused !== 'boolean')
       throwIpcError('INVALID_PARAMS', 'Invalid pause setting');
+    if (value.reservePercent !== undefined && !isAccountReservePercent(value.reservePercent))
+      throwIpcError('INVALID_PARAMS', 'Invalid account reserve');
+    if (value.reserveUntilReset !== undefined && typeof value.reserveUntilReset !== 'boolean')
+      throwIpcError('INVALID_PARAMS', 'Invalid account reserve');
     for (const [key, max] of [
       ['limit', 16],
       ['weight', 100],
@@ -202,7 +207,8 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     }
     if (
       accountId === undefined &&
-      (value.paused !== undefined || value.limit !== undefined || value.weight !== undefined || label !== undefined)
+      (value.paused !== undefined || value.limit !== undefined || value.weight !== undefined || label !== undefined
+        || value.reservePercent !== undefined || value.reserveUntilReset !== undefined)
     )
       throwIpcError('INVALID_PARAMS', 'Account required');
     return {
@@ -214,7 +220,16 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       limit: value.limit,
       weight: value.weight,
       ...(label !== undefined ? { label } : {}),
+      ...(value.reservePercent !== undefined ? { reservePercent: value.reservePercent } : {}),
+      ...(value.reserveUntilReset !== undefined ? { reserveUntilReset: value.reserveUntilReset } : {}),
     } as SubscriptionAccountCommand;
   }
   throwIpcError('INVALID_PARAMS', 'Invalid account command');
+}
+
+export function parseReserveGrant(raw: unknown): { taskId: string } | null {
+  if (!raw || typeof raw !== 'object' || (raw as { action?: unknown }).action !== 'use-reserve') return null;
+  const { taskId } = raw as { taskId?: unknown };
+  if (typeof taskId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(taskId)) throwIpcError('INVALID_PARAMS', 'Invalid task');
+  return { taskId };
 }

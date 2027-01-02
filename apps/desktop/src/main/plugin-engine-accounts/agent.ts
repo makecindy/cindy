@@ -17,7 +17,8 @@ import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE, PluginEngineAccountModelUnavai
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
 import { readModelGroupReserveForDispatch, readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
-import { poolReserveHoldError } from '../subscription-accounts/poolSchedulingCore.js';
+import { isReserveHoldError, poolReserveHoldError } from '../subscription-accounts/poolSchedulingCore.js';
+import { withReserveGrant } from '../subscription-accounts/reserveGrantCore.js';
 import { parsePluginEngineProviderId, type PluginEngineProviderRef } from './ids.js';
 import {
   acquirePluginEngineAccount,
@@ -88,7 +89,7 @@ function createLocalReserveGuard(
       const model = currentModel();
       const percent = model ? await readModelGroupReserveForDispatch(sessionId, ref.providerId, model) : undefined;
       assertOwner();
-      const hold = percent ? await readPluginEngineAccountReserveHold(ref.engineKey, accountId, model, percent) : null;
+      const hold = model ? await readPluginEngineAccountReserveHold(ref.engineKey, accountId, model, percent ?? 0, sessionId) : null;
       assertOwner();
       if (currentModel() !== model) continue;
       if (hold) throw poolReserveHoldError([hold]);
@@ -270,14 +271,12 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
           if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
             throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
           if (!pooled && !routedAccountId) {
-            if (reservePercent && reservePercent > 0) {
-              const hold = await readBoundPluginEngineReserveHold(
-                ref.providerId, options.sessionId ?? '', options.model, reservePercent, options.resumeSessionId,
-              ).catch(() => undefined);
-              if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
-                throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
-              if (hold) throw new AgentStartupStoppedError(poolReserveHoldError([hold]));
-            }
+            const hold = await readBoundPluginEngineReserveHold(
+              ref.providerId, options.sessionId ?? '', options.model, reservePercent ?? 0, options.resumeSessionId,
+            ).catch(() => undefined);
+            if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
+              throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
+            if (hold) throw new AgentStartupStoppedError(poolReserveHoldError([hold]));
             return guardLocalReserve(await target.startSession(options), options, ref);
           }
           const keys = [
@@ -289,13 +288,15 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
           for (;;) {
             let lease: PluginEngineAccountLease | null;
             try {
-              lease = await acquirePluginEngineAccount(ref.providerId, options.model, keys, {
+              lease = await withReserveGrant(options.sessionId, isReserveHoldError, useReserve =>
+                acquirePluginEngineAccount(ref.providerId, options.model, keys, {
+                ...(useReserve ? { useReserve } : {}),
                 resuming: !!options.resumeSessionId,
                 ...(options.deviceHosted?.guest ? { stayOnProvider: true } : {}),
                 ...(reservePercent ? { reservePercent } : {}),
                 routedAccountId,
                 ...(tried.size ? { exclude: tried } : {}),
-              });
+              }));
             } catch (error) {
               if (lastFailure !== undefined) throw lastFailure;
               const stopped = new AgentStartupStoppedError(error);

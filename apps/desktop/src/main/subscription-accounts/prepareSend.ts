@@ -7,6 +7,8 @@ import { subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyPoolMember } from './apiKeyMembers.js';
 import { accountProviderId } from './placement.js';
 import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
+import { isReserveHoldError } from './poolSchedulingCore.js';
+import { withReserveGrant } from './reserveGrantCore.js';
 import { assertCodexSourceReselectionCurrent, finishCodexSourceReselection, readCodexSourceReselection, restoreCodexSourceReselection } from './codexSourceReselection.js';
 
 interface PrepareAccountSendDeps {
@@ -37,9 +39,9 @@ async function prepareCodexSourceReselection(
   };
   assertChoice();
   if (choice.prepared && !row.sdkSessionId) return true;
-  const lease = await acquireSubscriptionAccount('openai', choice.model, [], false, {
-    agent: 'codex', resuming: false, planQuotaOnly: true,
-  });
+  const lease = await withReserveGrant(sessionId, isReserveHoldError, useReserve => acquireSubscriptionAccount('openai', choice.model, [], false, {
+    agent: 'codex', resuming: false, planQuotaOnly: true, useReserve,
+  }));
   if (!lease) throw new Error('No subscription account is available');
   try {
     const assertCurrent = () => {
@@ -113,13 +115,13 @@ export async function prepareSubscriptionAccountForSend(
     throw new Error('No subscription account is available');
   assertOwner();
 
-  const lease = orphan
-    ? await acquireSubscriptionAccount('openai', row.model ?? undefined, [], false, {
-      agent: 'codex', resuming: false, planQuotaOnly: true, exclude: new Set([task.accountId]),
+  const lease = await withReserveGrant(sessionId, isReserveHoldError, useReserve => orphan
+    ? acquireSubscriptionAccount('openai', row.model ?? undefined, [], false, {
+      agent: 'codex', resuming: false, planQuotaOnly: true, exclude: new Set([task.accountId]), useReserve,
     })
-    : await acquireSubscriptionAccount(task.providerId, row!.model ?? undefined, [], false, {
-      includeApiKeys: true, agent: row?.agentKind === 'pi' ? 'pi' : 'codex',
-    });
+    : acquireSubscriptionAccount(task.providerId, row!.model ?? undefined, [], false, {
+      includeApiKeys: true, agent: row?.agentKind === 'pi' ? 'pi' : 'codex', useReserve,
+    }));
   if (!lease) throw new Error('No subscription account is available');
   try {
     const assertCurrent = () => {

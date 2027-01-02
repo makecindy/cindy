@@ -1,3 +1,4 @@
+import { accountReserveOf } from '../../../../../desktop/src/main/subscription-accounts/accountReserve.js';
 import { poolBoundBelowReserve, type PoolAvailabilityFacts } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import type { SubscriptionPoolConfig, SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
 import type { SubscriptionAccountFactsOptions } from './subscriptionAccountFactsCore.js';
@@ -60,11 +61,14 @@ export function createHostBoundReserveReader(
           && ports.binding(bindingKey, kind)?.accountId === binding.accountId;
       };
       if (!current()) return undefined;
-      const facts = await reads.facts(kind, binding.accountId, check, { reservePercent }).catch(() => null);
+      const reserve = accountReserveOf(reads.readPool(kind)?.accounts.find(account => account.id === binding.accountId),
+        reads.ownerOf(kind, binding.accountId), reservePercent, sessionId);
+      if (reserve.percent <= 0) return reservePercent > 0 ? false : undefined;
+      const facts = await reads.facts(kind, binding.accountId, check, { reservePercent: reserve.percent }).catch(() => null);
       check();
-      if (!facts || facts.unavailable) return reservePercent > 0 && current() ? true : undefined;
+      if (!facts || facts.unavailable) return current() ? true : undefined;
       if (!current() || !facts.authenticated) return undefined;
-      return poolBoundBelowReserve(kind, facts.usage ?? {}, model, reservePercent, reads.now?.() ?? Date.now());
+      return poolBoundBelowReserve(kind, facts.usage ?? {}, model, reserve, reads.now?.() ?? Date.now());
     } catch {
       return undefined;
     }

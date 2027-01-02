@@ -194,6 +194,7 @@ const OPTIONAL_V2_CHANNELS = new Set([
   'maker:model-price-override:get',
   'maker:model-price-override:reset',
   'maker:model-price-override:set',
+  'maker:subscription-accounts',
   'maker:get-context-usage',
   'maker:usage:history',
 ]);
@@ -1082,6 +1083,13 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       } else if (entry.channel === 'maker:model-price-override:set') {
         const quote = args[1];
         if (quote && typeof quote === 'object' && 'timeOfUse' in quote && quote.timeOfUse !== undefined) {
+          throw unsupported(extended ?? entry);
+        }
+      } else if (entry.channel === 'maker:subscription-accounts') {
+        const request = args[0];
+        if (request && typeof request === 'object' && (('action' in request && request.action === 'use-reserve')
+          || ('reservePercent' in request && request.reservePercent !== undefined)
+          || ('reserveUntilReset' in request && request.reserveUntilReset !== undefined))) {
           throw unsupported(extended ?? entry);
         }
       }

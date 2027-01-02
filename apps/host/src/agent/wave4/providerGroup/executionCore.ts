@@ -32,6 +32,8 @@ import { isProviderShareAgentDeviceId } from '../../../../../desktop/src/shared/
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../../../assembly/domain-admission.js';
 import { isMixedOpenAiPoolRoute } from '../../send-preflight.js';
+import { isReserveHoldError } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { withReserveGrant } from '../../../../../desktop/src/main/subscription-accounts/reserveGrantCore.js';
 import { reserveMixedAccount, type AcquireMixedAccount } from './mixedPoolCore.js';
 import { createProviderGroupContinuity, type ProviderGroupSleep } from './continuityCore.js';
 import type { ProviderGroupShareAdmission, ProviderGroupShareHandoff } from './shareHandoffCore.js';
@@ -400,16 +402,17 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         ({ kind: 'failure', ...(signals.reason ? { reason: signals.reason } : {}) });
       let cleared = null as { binding: typeof expected; access: () => boolean } | null;
       async function moveAway(bound: ProviderGroupMember, eligible: boolean) {
-        if (!turn || (!eligible && !reserve)) return;
+        if (!turn) return;
         let below: boolean | undefined;
         const device = bound.agentDeviceId, local = ports.readBoundSubscriptionBelowReserve;
         const access = device ? runtime.captureRemoteAccess(device) : () => true;
-        if (reserve && (device ? !isProviderShareAgentDeviceId(device) : local && !row.agentDeviceId)) {
-          below = await withTimeout(device ? runtime.remoteClient().boundReserve(device, bound.providerId, id, model, reserve.percent)
-            : local!(row.providerId!, id, model, reserve.percent, nativeId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
+        if (device ? reserve && !isProviderShareAgentDeviceId(device) : local && !row.agentDeviceId) {
+          below = await withTimeout(device ? runtime.remoteClient().boundReserve(device, bound.providerId, id, model, reserve!.percent)
+            : local!(row.providerId!, id, model, reserve?.percent ?? 0, nativeId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
           current();
           if (below === false) cleared = { binding: expected, access };
         }
+        if (!eligible && !reserve && !below) return;
         const away = below ? { reason: 'below-reserve' } : await turn.moveAwayReason(bound.key, below === false ? undefined : reserve?.percent);
         if (away === null) return;
         const reserveBlocked = away !== false && away.reason === 'below-reserve';
@@ -532,8 +535,10 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           if (needsAccount) {
             const allowExhaustion = !resuming && route.memberKey === 'local' && !!config?.autoSwitch
               && config.members.some(member => member.kind === 'device' && !excluded.has(member.key));
-            account = await reserveMixedAccount({ sessionId: id, providerId: route.providerId, model, nativeId, allowExhaustion,
-              agent: agentKind, remote: !!peer, resuming, reservePercent, exclude: accounts }, ports.acquireAccount, selected);
+            const { providerId: accountProvider } = route;
+            account = await withReserveGrant(id, isReserveHoldError, useReserve => reserveMixedAccount({ sessionId: id, providerId: accountProvider,
+              model, nativeId, allowExhaustion, agent: agentKind, remote: !!peer, resuming, reservePercent, useReserve, exclude: accounts },
+            ports.acquireAccount, selected));
             if (!account) {
               selected();
               excluded.add('local');

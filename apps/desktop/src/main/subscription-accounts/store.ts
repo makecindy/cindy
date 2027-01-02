@@ -19,6 +19,7 @@ import {
   type SubscriptionPoolConfig,
   type SubscriptionProvider,
 } from '../../shared/subscriptionAccounts.js';
+import { accountReserveSetting } from '../../shared/accountReserve.js';
 import { DEFAULT_ROUTE_STRATEGY, routeStrategyOf } from '../../shared/routeStrategy.js';
 import { legacyCodexAccountHome } from '../maker-host/codex-account-path.js';
 import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
@@ -110,6 +111,7 @@ export function normalizePoolFile(raw: unknown): PoolFile {
           limit: Number.isInteger(a.limit) && a.limit >= 1 && a.limit <= 16 ? a.limit : 4,
           ...(a.limitSet === true ? { limitSet: true as const } : {}),
           weight: Number.isInteger(a.weight) && a.weight >= 1 && a.weight <= 100 ? a.weight : 1,
+          ...accountReserveSetting(a),
         })),
     };
   }

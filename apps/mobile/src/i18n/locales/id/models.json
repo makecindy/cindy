@@ -252,5 +252,11 @@
     "defaultModel": "Model bawaan",
     "unavailable": "{{engine}} tidak tersedia",
     "unavailableWithHint": "{{engine}} tidak tersedia: {{hint}}"
+  },
+  "reserve": {
+    "held": "Akun ini hanya menyisakan kuota yang Anda cadangkan, dan tidak ada akun lain yang tersedia.",
+    "unreadable": "Sisa kuota akun ini belum bisa dibaca. Tidak ada yang dikirim demi menjaga cadangan Anda.",
+    "use": "Lanjutkan dengan kuota cadangan",
+    "useFailed": "Kuota cadangan tidak bisa dipakai. Jika tugas ini berjalan di komputer lain, perbarui Cindy di sana lalu coba lagi."
   }
 }

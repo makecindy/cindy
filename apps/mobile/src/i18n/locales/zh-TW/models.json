@@ -252,5 +252,11 @@
     "defaultModel": "預設模型",
     "unavailable": "{{engine}} 暫時無法使用",
     "unavailableWithHint": "{{engine}} 暫時無法使用：{{hint}}"
+  },
+  "reserve": {
+    "held": "這個帳號只剩你保留的配額了，也沒有其他帳號可用。",
+    "unreadable": "暫時讀不到這個帳號的剩餘配額。為了不動用保留的部分，訊息還沒有傳送。",
+    "use": "用保留配額繼續",
+    "useFailed": "沒能使用保留配額。如果任務在另一台電腦上執行，請先更新那台電腦上的 Cindy 再試。"
   }
 }

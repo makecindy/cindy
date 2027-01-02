@@ -123,6 +123,7 @@ function WindowBlock({
   paceWindowMinutes,
   capacityNote,
   cycleRemainingPercent,
+  reservedPercent,
   sharePercent,
   detail,
   breakdown,
@@ -140,6 +141,7 @@ function WindowBlock({
   paceWindowMinutes?: number;
   capacityNote?: string;
   cycleRemainingPercent?: number | null;
+  reservedPercent?: number;
   sharePercent?: number | null;
   detail?: string;
   breakdown?: UsageCardWindow['breakdown'];
@@ -154,7 +156,9 @@ function WindowBlock({
   const titleId = React.useId();
   const usedPercent = clampPercent(window.utilization);
   const percent = showRemaining ? remainingPercentLabel(100 - usedPercent) : Math.round(usedPercent);
-  const percentText = t(showRemaining ? 'quotaCard.remainingPercent' : 'quotaCard.usedPercent', { percent });
+  const remainingText = t(showRemaining ? 'quotaCard.remainingPercent' : 'quotaCard.usedPercent', { percent });
+  const percentText = reservedPercent
+    ? `${remainingText} · ${t('subscriptionAccounts.reserve.tag', { percent: reservedPercent })}` : remainingText;
   const severity = effectiveQuotaSeverity(window);
   const severityAnnouncement =
     severity === 'crit'
@@ -215,6 +219,7 @@ function WindowBlock({
       usedPercent={window.utilization}
       showRemaining={showRemaining}
       cycleRemainingPercent={cycleRemainingPercent}
+      reservedPercent={reservedPercent}
       severity={severity}
       aria-labelledby={titleId}
       aria-valuetext={percentText}

@@ -8,7 +8,7 @@ import { buildUserProvider } from '@cindy/model-providers';
 
 import {
   HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_INSTANCE_HEADER,
-  HOST_IPC_FAMILIES, checkHostIpcValue, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_FAMILIES, checkHostIpcArgs, checkHostIpcValue, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { createHostServer } from '../server.mjs';
@@ -135,7 +135,7 @@ async function createHarness(t) {
     isOwnerBoundaryPending: () => boundaryPending,
     log: event => events.push(event),
     bindings,
-    entries: [MEMORY_ENTRY, SUBSCRIPTION_ENTRY],
+    entries: [MEMORY_ENTRY, ...HOST_IPC_FAMILIES['maker-subscription-accounts']],
   });
   const server = createHostServer({
     token: TOKEN,
@@ -243,6 +243,31 @@ test('subscription reads use the Host owner store and write nothing', { timeout:
 
   assert.deepEqual(h.fingerprint(), before, 'reads must not write the Host profile');
   assert.deepEqual(h.events.filter(event => event.outcome === 'result_mismatch'), []);
+});
+
+test('the account reserve is only sent to apps that know it', async () => {
+  const pool = { providerId: 'anthropic', configured: true, strategy: 'order', accounts: [], accountReserve: true };
+  const bindings = makerSubscriptionAccountsIpcBindings({ readPool: async () => pool, assertWritable: () => {} });
+  const current = HOST_IPC_FAMILIES['maker-subscription-accounts'].find(entry => entry.channel === 'maker:subscription-accounts:v2');
+  const read = [{ action: 'read', providerId: 'anthropic' }];
+  const configure = [{ action: 'configure', providerId: 'anthropic', accountId: 'default', reservePercent: 20, reserveUntilReset: true }];
+
+  const legacy = await bindings[SUBSCRIPTION_ENTRY.channel](read);
+  assert.equal('accountReserve' in legacy, false);
+  assert.equal(checkHostIpcValue(SUBSCRIPTION_ENTRY.result, legacy), null);
+  assert.notEqual(checkHostIpcArgs(SUBSCRIPTION_ENTRY, configure), null);
+
+  const view = await bindings[current.channel](read);
+  assert.equal(view.accountReserve, true);
+  assert.equal(checkHostIpcValue(current.result, view), null);
+  assert.equal(checkHostIpcArgs(current, configure), null);
+
+  const allow = [{ action: 'use-reserve', taskId: 'reserve-5d' }];
+  assert.notEqual(checkHostIpcArgs(SUBSCRIPTION_ENTRY, allow), null);
+  assert.equal(checkHostIpcArgs(current, allow), null);
+  const grant = await bindings[current.channel](allow);
+  assert.equal(grant.granted, true);
+  assert.equal(checkHostIpcValue(current.result, grant), null);
 });
 
 test('refused subscription actions are typed and zero-write while held', { timeout: TEST_TIMEOUT_MS }, async t => {

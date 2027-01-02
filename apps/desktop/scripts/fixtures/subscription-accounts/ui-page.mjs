@@ -23,6 +23,8 @@ export default {
     'plugin-engine-read-only': { about: 'A cached plugin account with unconfirmed status and no active retry' },
     'existing-login': { about: 'Add-account split action and a verified login on the executing computer' },
     'existing-login-narrow': { about: 'Review an existing login at phone width', viewport: { width: 320, height: 650 } },
+    'account-reserve': { about: 'Two accounts keep part of their weekly quota in reserve: the tag, the marked part of each bar and the account menu', viewport: { width: 680, height: 760 } },
+    'account-reserve-narrow': { about: 'Reserved quota in the narrowest Mac window', viewport: { width: 360, height: 850 } },
     'official-plan-name': { about: 'The account row displays official Ultra while its machine plan remains pro' },
     'official-plan-name-narrow': { about: 'The official Ultra account label at 320-pixel content width', viewport: { width: 320, height: 850 } },
     expiry: { about: 'Login expiry and the selected-account renewal action, before interaction' },
@@ -237,6 +239,38 @@ export default {
       assert.equal(await page.getByTestId('subscription-account').count(), 0);
       assert.equal(await page.getByRole('radiogroup').count(), 0);
       assert.equal(await page.getByRole('switch').count(), 0);
+      return;
+    }
+    if (ui.case.startsWith('account-reserve')) {
+      const rows = page.getByTestId('subscription-account');
+      const tag = async (index, percent) => rows.nth(index).getByTestId('subscription-account-reserve')
+        .getByText(await ui.t('subscriptionAccounts.reserve.tag', { percent }), { exact: true });
+      await (await tag(0, 20)).waitFor();
+      await (await tag(1, 30)).waitFor();
+      assert.equal(await rows.nth(2).getByTestId('subscription-account-reserve').count(), 0);
+      assert.equal(await rows.nth(0).locator('[data-quota-reserve-layer="20"]').count(), 2);
+      assert.equal(await rows.nth(1).locator('[data-quota-reserve-layer="15"]').count(), 2);
+      assert.equal(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth), true);
+      await ui.capture('accounts');
+      const openMenu = async () => {
+        await page.getByRole('button', { name: await ui.t('providerGroup.member.moreAria', { name: 'alex@example.com' }) }).click();
+        await page.getByRole('menuitem', { name: await ui.t('subscriptionAccounts.reserve.menu'), exact: true }).click();
+      };
+      await openMenu();
+      const autoRelease = page.getByRole('menuitemcheckbox', { name: await ui.t('subscriptionAccounts.reserve.autoRelease'), exact: true });
+      await autoRelease.waitFor();
+      assert.equal(await autoRelease.getAttribute('aria-checked'), 'true');
+      assert.equal(await page.getByRole('menuitemradio', { name: '20%', exact: true }).getAttribute('aria-checked'), 'true');
+      await ui.capture('menu');
+      await page.getByRole('menuitemradio', { name: await ui.t('subscriptionAccounts.reserve.custom'), exact: true }).click();
+      await page.getByRole('textbox', { name: await ui.t('subscriptionAccounts.reserve.menu'), exact: true }).fill('35');
+      await ui.capture('custom');
+      await page.getByRole('button', { name: await ui.t('settings.providers.custom.save'), exact: true }).click();
+      await (await tag(0, 35)).waitFor();
+      await openMenu();
+      await page.getByRole('menuitem', { name: await ui.t('subscriptionAccounts.reserve.applyAll'), exact: true }).click();
+      await (await tag(2, 35)).waitFor();
+      await (await tag(1, 35)).waitFor();
       return;
     }
     const codex = ui.case.startsWith('codex') || ui.case === 'narrow-weight';

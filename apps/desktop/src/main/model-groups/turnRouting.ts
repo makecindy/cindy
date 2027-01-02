@@ -171,6 +171,7 @@ export interface ModelGroupTurnRoutingDeps {
     options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]>;
   pickWithRouteState?(input: ModelGroupStatefulPickInput): Promise<ModelGroupStatefulPick>;
+  reserveGranted?(sessionId: string): boolean;
   now(): number;
 }
 
@@ -438,7 +439,8 @@ export async function evaluateModelGroupBeforeSend(
     };
   };
 
-  const blockBelowReserve = (): ModelGroupTurnDecisionBlock => {
+  const blockBelowReserve = (): ModelGroupTurnDecision => {
+    if (deps.reserveGranted?.(sessionId)) return { action: 'keep', reason: 'no-alternative' };
     const skipped = [...new Set(fullPick.trace.filter((entry) => entry.state === 'skipped').map((entry) => entry.why))];
     const reasons: ModelGroupTraceWhy[] = skipped.includes('belowReserve')
       ? skipped

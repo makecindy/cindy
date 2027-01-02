@@ -515,9 +515,13 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           picked = select(schedulable);
         }
       }
-      const key = picked.key;
+      const full = !picked.key && !input.quotaRebalance && routeMembersFull(schedulable, { exclude: input.exclude });
+      const reserveHeld = picked.key || full || input.preview || input.quotaRebalance ? undefined
+        : resolved.find(r => schedules.get(r.member.key)?.reserveHeld && !paused(r) && !input.exclude?.has(r.member.key)
+          && offersModel(r, input) && cooledUntil(r.member.key) === null);
+      const key = picked.key ?? reserveHeld?.member.key;
       if (!key) {
-        if (!input.quotaRebalance && routeMembersFull(schedulable, { exclude: input.exclude })) {
+        if (full) {
           return { kind: 'unavailable', resolved, full: true };
         }
         const eligible = resolved.filter((r) => !paused(r) && !input.exclude?.has(r.member.key)

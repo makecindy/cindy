@@ -826,16 +826,26 @@ describe('ModelGroupsSection route type selector', () => {
     await waitFor(() => expect(h.config.routes[0]?.name).toBe('资深专家'));
   });
 
-  it('lets users configure minimum quota reserve via presets or custom percent and preserves it across type conversion', async () => {
+  it('no longer offers a quota reserve on new routes, because each account has its own', async () => {
     h.config = { routes: [] };
     render(<ModelGroupsSection />);
 
     fireEvent.click(screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }));
     const detail = await screen.findByTestId('model-group-route-detail');
+    expect(within(detail).queryByRole('group', { name: 'modelGroups.settings.reservePercent.presetsAria' })).toBeNull();
+    expect(within(detail).queryByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' })).toBeNull();
+  });
+
+  it('keeps a quota reserve saved earlier editable until it is cleared and preserves it across type conversion', async () => {
+    h.config = { routes: [{ id: 'route-old', name: 'Route', strategy: 'order', candidates: [], reservePercent: 20 }] };
+    render(<ModelGroupsSection focusRoute={{ routeId: 'route-old', at: 1 }} />);
+
+    const detail = await screen.findByTestId('model-group-route-detail');
+    expect(detail.textContent).toContain('modelGroups.settings.reservePercent.moved');
     const presetsGroup = within(detail).getByRole('group', { name: 'modelGroups.settings.reservePercent.presetsAria' });
     const presetButtons = within(presetsGroup).getAllByRole('button');
     expect(presetButtons.map((button) => button.getAttribute('data-reserve-preset'))).toEqual(['0', '10', '20', '30', '50']);
-    expect(presetButtons[0]?.getAttribute('aria-pressed')).toBe('true');
+    expect(presetButtons[2]?.getAttribute('aria-pressed')).toBe('true');
 
     fireEvent.click(presetButtons[1]!);
     await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(10));
@@ -863,18 +873,18 @@ describe('ModelGroupsSection route type selector', () => {
   });
 
   it('validates out-of-range reserve input, clamps on blur, supports steppers, and cancels on Escape', async () => {
-    h.config = { routes: [] };
-    render(<ModelGroupsSection />);
+    h.config = { routes: [{ id: 'route-old', name: 'Route', strategy: 'order', candidates: [], reservePercent: 2 }] };
+    render(<ModelGroupsSection focusRoute={{ routeId: 'route-old', at: 1 }} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }));
     const detail = await screen.findByTestId('model-group-route-detail');
     const reserveInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
     const decButton = within(detail).getByRole('button', { name: 'modelGroups.settings.reservePercent.decrease' }) as HTMLButtonElement;
     const incButton = within(detail).getByRole('button', { name: 'modelGroups.settings.reservePercent.increase' }) as HTMLButtonElement;
 
-    expect(decButton.disabled).toBe(true);
     fireEvent.click(incButton);
-    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(1));
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(3));
+    fireEvent.click(decButton);
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(2));
     expect(decButton.disabled).toBe(false);
 
     fireEvent.focus(reserveInput);
@@ -883,7 +893,7 @@ describe('ModelGroupsSection route type selector', () => {
     expect(within(detail).getByRole('alert').textContent).toBe('modelGroups.settings.reservePercent.rangeError');
     expect(incButton.disabled).toBe(true);
     expect(decButton.disabled).toBe(false);
-    expect(h.config.routes[0]?.reservePercent).toBe(1);
+    expect(h.config.routes[0]?.reservePercent).toBe(2);
 
     fireEvent.blur(reserveInput);
     await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(99));
@@ -900,7 +910,7 @@ describe('ModelGroupsSection route type selector', () => {
     fireEvent.change(reserveInput, { target: { value: '' } });
     fireEvent.blur(reserveInput);
     await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBeUndefined());
-    expect(reserveInput.value).toBe('0');
+    await waitFor(() => expect(within(detail).queryByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' })).toBeNull());
   });
 
   it('handles async saves, rapid steppers, blur-before-click, save failure rollback, and slider cancel', async () => {
@@ -1199,8 +1209,8 @@ describe('ModelGroupsSection route type selector', () => {
   it('resets unsaved reserve input state when switching directly between routes with the same reservePercent', async () => {
     h.config = {
       routes: [
-        { id: 'route-a', name: 'Route A', strategy: 'order', candidates: [] },
-        { id: 'route-b', name: 'Route B', strategy: 'order', candidates: [] },
+        { id: 'route-a', name: 'Route A', strategy: 'order', candidates: [], reservePercent: 20 },
+        { id: 'route-b', name: 'Route B', strategy: 'order', candidates: [], reservePercent: 20 },
       ],
     };
     const view = render(<ModelGroupsSection focusRoute={{ routeId: 'route-a', at: 1 }} />);
@@ -1213,7 +1223,7 @@ describe('ModelGroupsSection route type selector', () => {
     view.rerender(<ModelGroupsSection focusRoute={{ routeId: 'route-b', at: 2 }} />);
     const detailB = await screen.findByTestId('model-group-route-detail');
     const inputB = within(detailB).getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
-    expect(inputB.value).toBe('0');
+    expect(inputB.value).toBe('20');
     expect(within(detailB).queryByRole('alert')).toBeNull();
   });
 

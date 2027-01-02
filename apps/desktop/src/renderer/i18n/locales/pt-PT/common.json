@@ -753,12 +753,12 @@
       "followsPool": "Esta ligação foi integrada em “{{pool}}”, por isso os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo continuam a poder ser definidos aqui.",
       "shareReserve": {
         "title": "Reserva mínima de quota para uso remoto e partilhado",
-        "followRouting": "Seguir Roteamento inteligente",
-        "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
-        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). Ao selecionar um modelo diretamente neste computador, aplica-se a reserva do Roteamento inteligente.",
-        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). Ao selecionar um modelo diretamente neste computador, aplica-se a reserva do Roteamento inteligente.",
-        "hintOff": "Definido para 0% (desativado). As chamadas remotas e partilhadas não são bloqueadas e podem usar toda a quota.",
-        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). Ao selecionar um modelo diretamente neste computador, aplica-se a reserva do Roteamento inteligente.",
+        "followRouting": "Seguir cada conta",
+        "followRoutingValue": "Seguir cada conta · {{percent}}%",
+        "hintFollowActive": "Usa a quota que cada conta reserva. Aqui pode ser mais rigoroso, não mais flexível.",
+        "hintFollowOff": "Usa a quota que cada conta reserva. Aqui pode ser mais rigoroso, não mais flexível.",
+        "hintOff": "Sem reserva adicional aqui. A quota que cada conta reserva continua a aplicar-se.",
+        "hintCustom": "As chamadas remotas e partilhadas deixam de usar uma conta com ≤ {{percent}}% restante. Se a conta reservar mais, aplica-se o valor dela.",
         "presetsAria": "Predefinições de reserva mínima de quota partilhada"
       }
     },
@@ -30802,6 +30802,22 @@
       "provenance": "Estimado localmente a partir de {{samples}} variações de quota ({{delta}}% no total) com preços públicos de API. Os tokens reais variam consoante o modelo e a cache.",
       "provenanceCache": "Estimado localmente a partir de {{samples}} variações de quota ({{delta}}% no total, {{cache}}% leitura em cache) com preços públicos de API. Os tokens reais variam consoante o modelo e a cache.",
       "warmingDetail": "As estimativas aparecem após observar {{target}}% de utilização local de quota neste computador."
+    },
+    "reserve": {
+      "menu": "Reserva de quota",
+      "none": "Sem reserva",
+      "custom": "Personalizar…",
+      "customValue": "Personalizada ({{percent}}%)",
+      "customTitle": "Que quota deve {{name}} manter em reserva?",
+      "customHint": "Introduza um número inteiro de 0 a 99. Contam as quotas semanais e mensais, não a de 5 horas.",
+      "autoRelease": "Libertar gradualmente nas últimas 24 horas antes da reposição",
+      "applyAll": "Aplicar a todas as contas deste fornecedor",
+      "tag": "{{percent}}% reservado",
+      "tagHint": "Quando a quota semanal ou mensal desce para {{percent}}%, a distribuição automática, o trabalho em segundo plano e a partilha deixam de usar esta conta. Nas mensagens enviadas por si, a Cindy pergunta primeiro.",
+      "held": "Só resta a esta conta a quota que reservou, e nenhuma outra conta está disponível.",
+      "unreadable": "De momento não é possível ler a quota restante desta conta. Nada foi enviado, para proteger a sua reserva.",
+      "use": "Continuar com a quota reservada",
+      "useFailed": "Não foi possível usar a quota reservada. Se esta tarefa é executada noutro computador, atualize a Cindy nesse computador e tente novamente."
     }
   },
   "sessionNotify": {
@@ -31125,7 +31141,8 @@
         "increase": "Aumentar 1%",
         "sliderAria": "Controlo deslizante de reserva mínima de quota",
         "presetsAria": "Predefinições rápidas de reserva de quota",
-        "scaleOff": "0% (Desativado)"
+        "scaleOff": "0% (Desativado)",
+        "moved": "As reservas são agora definidas em cada conta; este valor anterior aplica-se até o limpar"
       },
       "newRoute": "Nova rota",
       "newRouteName": "Nova rota",
