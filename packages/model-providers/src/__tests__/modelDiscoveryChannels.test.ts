@@ -15,17 +15,21 @@ import { projectProviderMediaModels } from '../providerMediaModels.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 
 describe('shared provider discovery', () => {
-  it('merges Ollama Cloud windows by exact slug without adding unlisted models', () => {
+  it('merges Ollama Cloud windows by exact slug and excludes models unavailable to chat', () => {
     const response = {
       data: [
-        { id: 'clef:27b' },
+        { id: 'beam' },
         { id: 'minimax-m3', context_length: 480_000 },
         { id: 'ambiguous' },
+        { id: 'clef-2:35b-a3b' },
+        { id: 'clef:27b' },
       ],
       models: [
-        { slug: 'clef:27b', context_window: 65_536, max_context_window: 65_536 },
+        { slug: 'beam', context_window: 1_048_576, max_context_window: 1_048_576 },
         { slug: 'minimax-m3', context_window: 512_000 },
         { slug: 'hidden', context_window: 262_144 },
+        { slug: 'clef-2:35b-a3b', context_window: 65_536, supported_in_api: false },
+        { slug: 'clef:27b', supported_in_api: false },
         { slug: 'ambiguous', context_window: 32_768 },
         { slug: 'ambiguous', context_window: 65_536 },
       ],
@@ -33,7 +37,7 @@ describe('shared provider discovery', () => {
     const url = 'https://ollama.com/v1/models';
     const rows = parseModelsListResponse(response, url)!;
     expect(rows.map(model => [model.id, model.contextWindow])).toEqual([
-      ['clef:27b', 65_536],
+      ['beam', 1_048_576],
       ['minimax-m3', 480_000],
       ['ambiguous', undefined],
     ]);
@@ -43,8 +47,8 @@ describe('shared provider discovery', () => {
     const provider = buildUserProvider({ id: 'ollama-account', name: 'Ollama', runtimes: {
       pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: mergeDiscoveredRuntimeModels([], rows) },
     } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry, presets: BUNDLED_CATALOG.presets });
-    expect(provider.models.pi?.find(model => model.id === 'clef:27b')).toMatchObject({
-      contextWindow: 65_536, contextWindowVerified: true,
+    expect(provider.models.pi?.find(model => model.id === 'beam')).toMatchObject({
+      contextWindow: 1_048_576, contextWindowVerified: true,
     });
   });
 

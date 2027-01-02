@@ -272,29 +272,29 @@ function declaredStringEfforts(value: unknown) {
   return [...new Set(supported)];
 }
 
-function ollamaCloudWindows(payload: unknown, sourceUrl: string | undefined) {
-  const windows = new Map<string, { contextWindow: number; contextWindowMax?: number }>();
-  if (sourceUrl !== 'https://ollama.com/v1/models' || !payload || typeof payload !== 'object') return windows;
+function ollamaCloudModelDetails(payload: unknown, sourceUrl: string | undefined) {
+  const details = new Map<string, { contextWindow?: number; contextWindowMax?: number; supportsChatApi?: boolean }>();
+  if (sourceUrl !== 'https://ollama.com/v1/models' || !payload || typeof payload !== 'object') return details;
   const models = (payload as { models?: unknown }).models;
-  if (!Array.isArray(models)) return windows;
+  if (!Array.isArray(models)) return details;
   const seen = new Set<string>();
   for (const row of models) {
     if (typeof row?.slug !== 'string' || !row.slug) continue;
     if (seen.has(row.slug)) {
-      windows.delete(row.slug);
+      details.delete(row.slug);
       continue;
     }
     seen.add(row.slug);
     const contextWindow = contextTokens(row.context_window);
     const contextWindowMax = contextTokens(row.max_context_window);
-    if (contextWindow !== undefined) {
-      windows.set(row.slug, {
-        contextWindow,
-        ...(contextWindowMax !== undefined && contextWindowMax >= contextWindow ? { contextWindowMax } : {}),
-      });
-    }
+    details.set(row.slug, {
+      contextWindow,
+      ...(contextWindow !== undefined && contextWindowMax !== undefined && contextWindowMax >= contextWindow
+        ? { contextWindowMax } : {}),
+      supportsChatApi: row.supported_in_api === false ? false : undefined,
+    });
   }
-  return windows;
+  return details;
 }
 
 export function parseModelsListResponse(
@@ -339,7 +339,7 @@ export function parseModelsListResponse(
   const quickSilver = sourceUrl !== undefined && isQuickSilverModelsUrl(sourceUrl);
   const out: DiscoveredModel[] = [];
   const seen = new Set<string>();
-  const ollamaWindows = ollamaCloudWindows(json, sourceUrl);
+  const ollamaModels = ollamaCloudModelDetails(json, sourceUrl);
   for (const item of list) {
     const generationMethods = item && typeof item === 'object'
       ? (item as { supportedGenerationMethods?: unknown }).supportedGenerationMethods
@@ -375,6 +375,8 @@ export function parseModelsListResponse(
                     : google ? google.name.slice('models/'.length) : null
           : null;
     if (!id || seen.has(id)) continue;
+    const ollamaModel = ollamaModels.get(id);
+    if (ollamaModel?.supportsChatApi === false) continue;
     if (tokenHub) {
       const row = item as { status?: unknown; max_output_tokens?: unknown };
       if ((row.status !== undefined && row.status !== 'online') || typeof row.max_output_tokens !== 'number' ||
@@ -611,10 +613,9 @@ export function parseModelsListResponse(
       const maxModelLen = contextTokens(record.max_model_len);
       if (maxModelLen !== undefined) discoveredMetadata.contextWindow = maxModelLen;
     }
-    const ollamaWindow = ollamaWindows.get(id);
-    if (ollamaWindow && discoveredMetadata.contextWindow === undefined) {
-      discoveredMetadata.contextWindow = ollamaWindow.contextWindow;
-      discoveredMetadata.contextWindowMax ??= ollamaWindow.contextWindowMax;
+    if (ollamaModel?.contextWindow !== undefined && discoveredMetadata.contextWindow === undefined) {
+      discoveredMetadata.contextWindow = ollamaModel.contextWindow;
+      discoveredMetadata.contextWindowMax ??= ollamaModel.contextWindowMax;
     }
     if (discoveredMetadata.contextWindowMax !== undefined &&
         discoveredMetadata.contextWindow !== undefined &&

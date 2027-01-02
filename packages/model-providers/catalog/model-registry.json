@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2027-01-01T23:54:59.999Z",
+  "updatedAt": "2027-01-02T00:21:59.999Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -16173,40 +16173,6 @@
         }
       ],
       "contextWindow": 262144
-    },
-    {
-      "id": "ollama-cloud/clef-2:35b-a3b",
-      "name": "clef-2:35b-a3b",
-      "contextWindow": 65536,
-      "officialDocs": "https://ollama.com/v1/models",
-      "nativeApi": "openai-completions",
-      "routes": [
-        {
-          "providerId": "ollama-cloud",
-          "modelId": "clef-2:35b-a3b",
-          "agents": [
-            "claude-code",
-            "codex"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "ollama-cloud/clef:27b",
-      "name": "clef:27b",
-      "contextWindow": 65536,
-      "officialDocs": "https://ollama.com/v1/models",
-      "nativeApi": "openai-completions",
-      "routes": [
-        {
-          "providerId": "ollama-cloud",
-          "modelId": "clef:27b",
-          "agents": [
-            "claude-code",
-            "codex"
-          ]
-        }
-      ]
     },
     {
       "id": "ollama-cloud/deepseek-v4.1-flash:1214",

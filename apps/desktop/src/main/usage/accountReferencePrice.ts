@@ -311,7 +311,7 @@ function hasRegistryTariffStartingAfter(
 }
 
 export function accountModelCostQuote(provider: Provider, model: CatalogModel, agent: AgentKind) {
-  const routing = provider.routing[agent];
+  const routing = provider.routing?.[agent];
   const discovered = model.userModelConfig?.discoveredCost;
   const upstream = model.route?.baseUrl ?? routing?.upstream;
   const modelList = routing?.modelsUrl;
