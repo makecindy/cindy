@@ -22,6 +22,20 @@ test("unknown sources are untouched; drift and duplicate injection fail closed",
   for (const target of targets)
     assert.throws(() => transformCloudIdentitySource("", target));
 });
+test("only the unique cloud account action group can be guarded", () => {
+  const qr = "{mode === 'cloud' && (<Button onClick={() => showQr()} />)}";
+  const actions = `{ mode === "cloud" && (
+    <div>
+      <Button onClick={() => void handleLogout()} />
+      <Button onClick={() => void openAddAccount()} />
+    </div>
+  )}`;
+  const transform = (children) =>
+    transformCloudIdentitySource("const card = <>" + children + "</>;", targets[1]);
+  for (const children of [qr, actions + actions, actions.replace("openAddAccount", "other")])
+    assert.throws(() => transform(children), /integration changed/);
+  assert.ok(transform(actions + qr).includes(qr));
+});
 test(
   "real cloud UI sources compile and cannot receive the overlay twice",
   { skip: !source },
@@ -54,6 +68,7 @@ test(
       const modules = {
         react: {
           useEffect: noop,
+          useRef: (current) => ({ current }),
           useId: () => ":id:",
           useState: (x) => [x, noop],
         },
@@ -70,6 +85,9 @@ test(
           useOptionalConfirmDialog: () => null,
         },
         "@/hooks/useLogout": { useLogout: () => ({ handleLogout: noop }) },
+        "@/hooks/useSignInToCindy": { useSignInToCindy: () => noop },
+        "./GeneralSettings.settings-search": { generalSettings: { myQrCode: { title: "QR login" } } },
+        "./useSettingDefinition": { useSettingDefinition: (setting) => setting },
         "@/lib/utils": { cn: (...x) => x.join(" ") },
       };
       const context = {
@@ -81,6 +99,7 @@ test(
       const tree = JSON.stringify(context.module.exports.UserProfileCard());
       assert.equal(tree.includes("settings.logout.button"), !managed);
       assert.equal(tree.includes("sidebar.user.menuAddAccount"), !managed);
+      assert.ok(tree.includes("QR login"));
       assert.ok(tree.includes("Fixture"));
       assert.ok(tree.includes("settings.userProfile.edit.open"));
     }

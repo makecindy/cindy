@@ -23,6 +23,17 @@ test('real transformed sources compile without changing the client checkout', { 
   }
 });
 
+test('cloud hides the automatic update row without dropping its options', () => {
+  const row = '<AutoUpdateToggleRow showScheduledRelaunch />';
+  const transform = (rows) => transformCloudUpdateSource('<>' + rows + '</>', targets[3]);
+  const result = transform(row);
+  assert.match(result, /!\(.*cloudUpdatesManaged.*\) && <AutoUpdateToggleRow showScheduledRelaunch \/>/);
+  const paired = '<AutoUpdateToggleRow><span /></AutoUpdateToggleRow>';
+  assert.equal(transform(paired), result.replace(row, paired));
+  assert.throws(() => transform(row + row), /integration changed/);
+  assert.throws(() => transform('<OtherRow />'), /integration changed/);
+});
+
 function runtime(platform = 'linux', managed = true) {
   const require = createRequire(path.join(source, 'package.json'));
   const original = fs.readFileSync(path.join(source, targets[0]), 'utf8');
@@ -42,7 +53,7 @@ function runtime(platform = 'linux', managed = true) {
     './cindy-make/versionRuntimeIdentity.js': { isCindyPersonalRuntime: () => false },
     './manifestService': { isDev: () => false, fetchManifest: fail('manifest'), probeBetaManifest: fail('betaManifest') },
     './logger': { createLogger: () => logger },
-    './security/trustedAppRenderer': { assertTrustedAppRendererEvent: noop },
+    './security/trustedAppRenderer': { assertTrustedAppRendererEvent: noop, guardTrustedAppRendererIpcOnEvent: () => true },
     'node:fs': new Proxy({}, { get: (_, n) => fail('fs.' + String(n)) }),
     'node:child_process': { spawn: fail('spawn') },
   };
@@ -78,14 +89,28 @@ test('ordinary Linux and non-Linux desktop never activate the cloud guard', { sk
   assert.equal(runtime('win32', true).api.cloudTest.cloudUpdatesManaged(), false);
 });
 
-test('automatic release dialog does not fetch or write read markers on cloud', { skip: !source }, () => {
+test('automatic release dialog honors both cloud management and disableAutoFetch', { skip: !source }, () => {
   const require = createRequire(path.join(source, 'package.json'));
-  const code = transformCloudUpdateSource(fs.readFileSync(path.join(source, targets[2]), 'utf8'), targets[2]);
-  const start = code.indexOf('  useEffect(() => {\n    if (');
-  assert.ok(start >= 0);
-  const body = code.slice(start + '  useEffect(() => {'.length, code.indexOf('    let cancelled = false;', start));
+  const file = targets[2], original = fs.readFileSync(path.join(source, file), 'utf8');
+  const code = transformCloudUpdateSource(original, file);
+  assert.throws(() => transformCloudUpdateSource(original.replaceAll('disableAutoFetch', 'other'), file), /integration changed/);
+  assert.throws(() => transformCloudUpdateSource(original + '\nfunction duplicate() { if (disableAutoFetch) return; }', file), /integration changed/);
+  const start = code.indexOf('  useEffect(() => {');
+  const end = code.indexOf('    let cancelled = false;', start);
+  assert.ok(start >= 0 && end > start);
+  const body = code.slice(start + '  useEffect(() => {'.length, end);
   const compiled = require('esbuild').transformSync('(function() {' + body + '})()', { loader: 'ts' }).code;
-  vm.runInNewContext(compiled, { window: { electronAPI: { cloudUpdatesManaged: true } } });
+  for (const cloudUpdatesManaged of [false, true]) {
+    for (const disableAutoFetch of [false, true]) {
+      let reads = 0;
+      vm.runInNewContext(compiled, {
+        disableAutoFetch, STORAGE_KEY: 'release',
+        window: { electronAPI: { cloudUpdatesManaged, appVersion: '1.2.3' } },
+        localStorage: { getItem() { reads++; return null; } },
+      });
+      assert.equal(reads, cloudUpdatesManaged || disableAutoFetch ? 0 : 1);
+    }
+  }
 });
 
 function workspacePackages(root) {

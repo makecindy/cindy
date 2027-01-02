@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { addImports } from '../overlay-imports.mjs';
+import ts from 'typescript';
+import { addImports, uniqueSourceNode } from '../overlay-imports.mjs';
 
 const virtualId = 'virtual:cindy-cloud-main-window-controls';
 const resolvedId = '\0' + virtualId;
@@ -46,8 +47,14 @@ const cloudMainWindowControls = createCloudMainWindowControls({
   }).cloudMainWindowControls === true;`);
     code = once(code, '      onClose ||', '      managedMainWindow ||\n      onClose ||');
     code = once(code, '  }, [onClose]);', '  }, [managedMainWindow, onClose]);');
-    code = once(code, '        {closing ? (', '        {!managedMainWindow && (closing ? (');
-    code = once(code, '        )}\n      </div>\n      <ConfirmDialog', '        ))}\n      </div>\n      <ConfirmDialog');
+    const gate = uniqueSourceNode(code, relativePath, 'hideClose', node => {
+      const expr = ts.isJsxExpression(node) && node.expression;
+      return expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+        && ts.isPrefixUnaryExpression(expr.left) && expr.left.operator === ts.SyntaxKind.ExclamationToken
+        && ts.isIdentifier(expr.left.operand) && expr.left.operand.text === 'hideClose';
+    });
+    const end = gate.expression.left.end;
+    code = code.slice(0, end) + ' && !managedMainWindow' + code.slice(end);
   }
   return code;
 }

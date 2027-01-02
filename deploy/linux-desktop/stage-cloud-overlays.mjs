@@ -8,7 +8,8 @@ import { transformMaintenanceSource, cloudMaintenancePlugin, targets as maintena
 import { transformCloudIdentitySource, targets as identityTargets } from './runtime-identity/overlay.mjs';
 import { transformCloudUpdateSource, targets as updateTargets } from './runtime-updates/overlay.mjs';
 import { cloudAppVersion } from './build-version.mjs';
-import { assertImportOrderKept } from './overlay-imports.mjs';
+import ts from 'typescript';
+import { assertImportOrderKept, uniqueSourceNode } from './overlay-imports.mjs';
 
 const root = path.resolve(process.argv[2] || '/workspace/source'), recipe = path.resolve(process.argv[3] || '/workspace/recipe'), records = [];
 const commit = fs.readFileSync(recipe + '/source-commit', 'utf8').trim();
@@ -50,16 +51,28 @@ for (const [overlay, targets, transform] of transforms) {
 }
 
 const forge = root + '/apps/desktop/forge.config.ts', forgeBefore = fs.readFileSync(forge, 'utf8');
-let forgeAfter = forgeBefore.replace("execSync('git rev-parse HEAD', { cwd: __dirname, encoding: 'utf8' }).trim()", JSON.stringify(commit));
-if (forgeAfter === forgeBefore) throw Error('source metadata anchor changed');
-for (const [a, b] of [['concurrent: isDev ? false : true,', 'concurrent: false,'], ['packagerConfig: {', "packagerConfig: {\n    electronZipDir: '/workspace',"]]) {
-  if (forgeAfter.split(a).length !== 2) throw Error(`forge anchor changed: ${a}`);
-  forgeAfter = forgeAfter.replace(a, b);
+const head = uniqueSourceNode(forgeBefore, 'apps/desktop/forge.config.ts', 'git rev-parse HEAD', node =>
+  ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'execSync'
+  && node.arguments[0]?.text === 'git rev-parse HEAD');
+const trim = head.parent;
+if (!ts.isPropertyAccessExpression(trim) || trim.name.text !== 'trim' || !ts.isCallExpression(trim.parent)
+    || trim.parent.expression !== trim || trim.parent.arguments.length !== 0) {
+  throw Error('Cloud integration changed: apps/desktop/forge.config.ts: git rev-parse HEAD requires trim()');
 }
-const nativeAnchor = '  await electronRebuild({\n    buildPath,\n    electronVersion,\n    arch,\n    force: true,\n    onlyModules: modules,\n  });';
-if (forgeAfter.split(nativeAnchor).length !== 2) throw Error('native rebuild anchor changed');
-forgeAfter = forgeAfter.replace(nativeAnchor,
-  "  _require('/workspace/recipe/prime-native-cache.cjs').clearMetadata(buildPath);\n  await electronRebuild({\n    buildPath,\n    electronVersion,\n    arch,\n    force: false,\n    useCache: true,\n    cachePath: '/workspace/native-cache/rebuild',\n    onlyModules: modules,\n  });\n  _require('/workspace/recipe/prime-native-cache.cjs').restorePackage(buildPath, electronVersion, arch, platform);");
+let forgeAfter = forgeBefore.slice(0, head.getStart()) + JSON.stringify(commit) + forgeBefore.slice(trim.parent.end);
+for (const [anchor, replacement] of [
+  [/concurrent:\s*!isDev\s*&&\s*!serialCiVite,/g, 'concurrent: false,'],
+  [/packagerConfig:\s*\{/g, "$&\n    electronZipDir: '/workspace',"],
+  [/const\s+rebuildResult\s*=\s*await\s+rebuildOrRestoreBetterSqlite3\(/g,
+    "const nativeCache = _require('/workspace/recipe/prime-native-cache.cjs');\n  nativeCache.clearMetadata(buildPath);\n  $&"],
+  [/rebuild:\s*electronRebuild\b/g,
+    "rebuild: (options) => electronRebuild({ ...options, force: false, useCache: true, cachePath: '/workspace/native-cache/rebuild' })"],
+  [/const\s+sqliteNative\s*=\s*rebuildResult\.nativePath\b/g,
+    'nativeCache.restorePackage(buildPath, electronVersion, arch, platform);\n  $&'],
+]) {
+  if (forgeAfter.match(anchor)?.length !== 1) throw Error(`forge anchor changed: ${anchor}`);
+  forgeAfter = forgeAfter.replace(anchor, replacement);
+}
 fs.writeFileSync(forge, forgeAfter);
 records.push({ overlay: 'build-metadata-and-memory-budget', file: 'apps/desktop/forge.config.ts', beforeSha256: sha(forgeBefore), afterSha256: sha(forgeAfter) });
 

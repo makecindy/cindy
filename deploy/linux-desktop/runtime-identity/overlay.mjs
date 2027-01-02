@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import ts from "typescript";
 const preload = "apps/desktop/src/preload/preload.ts";
 const profile =
   "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx";
@@ -28,12 +29,27 @@ export function transformCloudIdentitySource(code, file) {
       "  platform: process.platform,\n  cloudIdentityManaged: process.platform === 'linux' && process.argv.includes('--cindy-cloud-main-window'),",
     );
   code = `const cloudIdentityManaged = () => ${hint};\n${code}`;
-  if (file === profile)
-    return once(
-      code,
-      "      {mode === 'cloud' && (",
-      "      {mode === 'cloud' && !cloudIdentityManaged() && (",
-    );
+  if (file === profile) {
+    const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest);
+    const guards = [];
+    function visit(node) {
+      const expr = ts.isJsxExpression(node) && node.expression;
+      if (
+        expr && ts.isBinaryExpression(expr) &&
+        expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+        /^mode\s*===\s*["']cloud["']$/.test(expr.left.getText(source))
+      ) {
+        const group = expr.right.getText(source);
+        if (/\bhandleLogout\s*\(/.test(group) && /\bopenAddAccount\s*\(/.test(group))
+          guards.push(expr.left.end);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+    assert.equal(guards.length, 1, "Cloud identity integration changed: account actions");
+    const [end] = guards;
+    return code.slice(0, end) + " && !cloudIdentityManaged()" + code.slice(end);
+  }
   code = once(
     code,
     "        {renderSavedAccountItems()}",
