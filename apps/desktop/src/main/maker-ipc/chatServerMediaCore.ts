@@ -20,6 +20,13 @@ export type ChatUploadAttachment = BotGroupAttachment & {
   omitIfUnavailable?: boolean;
 };
 
+export interface ChatMediaUploadOptions {
+  reusedBlocks?: ReadonlyMap<number, ChatContentBlock>;
+  onPartialUploaded?: (index: number, attachment: ChatUploadAttachment, block: ChatContentBlock, contentSha256?: string) => void;
+  onPartialFailed?: (errors: readonly unknown[]) => void;
+  onContentHash?: (index: number, attachment: ChatUploadAttachment, contentSha256: string) => void;
+}
+
 export const CHAT_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
 const UPLOAD_CONCURRENCY = 3;
 const COMPANION_BLOB_MAX_BYTES = 100 * 1024 * 1024;
@@ -102,21 +109,45 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         return Buffer.concat(chunks);
       },
     },
-    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void, onUploaded?: (attachment: ChatUploadAttachment, block: ChatContentBlock) => void): Promise<ChatContentBlock[]> {
+    async upload(roomId: string, source: string, attachments: ChatUploadAttachment[], actorId: string, assertCurrent?: () => void | Promise<void>, onFileOmitted?: () => void, onUploaded?: (attachment: ChatUploadAttachment, block: ChatContentBlock) => void, uploadOptions?: ChatMediaUploadOptions): Promise<ChatContentBlock[]> {
       const assertCacheCurrent = ports.captureCacheValidity();
       const checkUpload = async () => { check(); await assertCurrent?.(); check(); };
       const results: Array<PromiseSettledResult<ChatContentBlock | null>> = new Array(attachments.length);
+      const contentHashes = new Map<number, string>();
       let next = 0;
       const worker = async () => {
         while (next < attachments.length) {
           const index = next++;
-          results[index] = await uploadOne(attachments[index]!).then(
+          const attachment = attachments[index]!;
+          const reused = uploadOptions?.reusedBlocks?.get(index);
+          results[index] = await (reused ? reuseOne(attachment, reused) : uploadOne(attachment, index)).then(
             value => ({ status: 'fulfilled' as const, value }), reason => ({ status: 'rejected' as const, reason }));
         }
       };
       await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, attachments.length) }, worker));
       const failed = results.find(result => result.status === 'rejected');
       if (failed) {
+        if (uploadOptions?.onPartialUploaded || uploadOptions?.onPartialFailed) {
+          await checkUpload();
+          for (const attachment of attachments) {
+            attachment.assertCurrent?.();
+          }
+          if (uploadOptions.onPartialFailed) {
+            const errors: unknown[] = [];
+            for (const result of results) {
+              if (result.status === 'rejected') errors.push(result.reason);
+            }
+            uploadOptions.onPartialFailed(errors);
+          }
+          if (uploadOptions.onPartialUploaded) {
+            for (let index = 0; index < results.length; index += 1) {
+              const result = results[index]!;
+              if (result.status === 'fulfilled' && result.value) {
+                uploadOptions.onPartialUploaded(index, attachments[index]!, result.value, contentHashes.get(index));
+              }
+            }
+          }
+        }
         if (failed.reason instanceof Error) {
           let deadline = 0;
           for (const result of results) {
@@ -136,7 +167,13 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
       }
       return blocks;
 
-      async function uploadOne(attachment: ChatUploadAttachment): Promise<ChatContentBlock | null> {
+      async function reuseOne(attachment: ChatUploadAttachment, block: ChatContentBlock): Promise<ChatContentBlock> {
+        await checkUpload();
+        attachment.assertCurrent?.();
+        return block;
+      }
+
+      async function uploadOne(attachment: ChatUploadAttachment, index: number): Promise<ChatContentBlock | null> {
         let stage = 'read';
         const started = Date.now();
         const checkFile = async () => { await checkUpload(); attachment.assertCurrent?.(); };
@@ -151,6 +188,11 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
             : attachment.path ? await fs.readFile(attachment.path) : null;
           await checkFile();
           if (!bytes || !bytes.length || bytes.length > CHAT_MEDIA_MAX_BYTES) throw new Error('ATTACHMENT_UNAVAILABLE');
+          if (uploadOptions?.onPartialUploaded || uploadOptions?.onContentHash) {
+            const contentSha256 = createHash('sha256').update(bytes).digest('hex');
+            contentHashes.set(index, contentSha256);
+            uploadOptions.onContentHash?.(index, attachment, contentSha256);
+          }
           const key = createHash('sha256').update(source).update(attachment.id).update(bytes).digest('hex');
           const isReplyMp4 = attachment.sourceUrl && attachment.readBytes
             && path.extname(attachment.name).toLowerCase() === '.mp4' && sniffMediaMime(bytes) === 'video/mp4';

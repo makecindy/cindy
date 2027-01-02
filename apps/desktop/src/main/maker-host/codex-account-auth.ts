@@ -175,6 +175,7 @@ export function createCodexAccountAuth(ports: {
   broadcastCodexAccountAuthStarted(providerId: string): void;
   isProvider?(providerId: string): boolean;
   accountHome?(providerId: string): string | undefined;
+  loginProxyEnv?(accountHome: string): Promise<Record<string, string>>;
 }) {
 const { broadcastCodexAccountAuthReady, broadcastCodexAccountAuthStarted } = ports;
 function isCodexAccountProvider(providerId?: string | null): boolean {
@@ -354,11 +355,13 @@ async function loginCodexAccount(
       'cli_auth_credentials_store = "file"\n',
       { mode: 0o600 },
     );
+    const proxyEnv = await ports.loginProxyEnv?.(home);
     if (!current()) return { ok: false, reason: 'login_cancelled' };
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       proc = spawn(binary.binaryPath!, codexLoginArgs(options?.mode), {
         env: {
           ...process.env,
+          ...proxyEnv,
           CODEX_HOME: staging,
           ...(process.platform === 'linux' && cloudManagementExecution()
             ? { BROWSER: '/bin/true' }

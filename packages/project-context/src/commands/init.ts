@@ -7,6 +7,7 @@ import { discoverModules, defaultCoversForPath } from '../discovery.js';
 import { createSkeletonBody, makeFrontmatter, writeKnowledgeFile } from '../knowledge.js';
 import { rebuildManifestFromDisk, writeManifest } from '../manifest.js';
 import { writeToc } from '../toc.js';
+import { lockHeldHint, releaseLock, tryAcquireLock } from '../lock.js';
 
 export interface InitOptions {
   bootstrap?: boolean;
@@ -32,7 +33,9 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
   fs.mkdirSync(paths.contextDir, { recursive: true });
   const lockHandle = tryAcquireLock(paths.lockPath);
   if (lockHandle === null) {
-    throw new Error('init: another instance is running (lock held).');
+    throw new Error(
+      `init: another instance is running (lock held).\n  ${lockHeldHint(paths.lockPath)}`,
+    );
   }
 
   const created: string[] = [];
@@ -149,28 +152,4 @@ export async function runInit(options: InitOptions = {}): Promise<InitResult> {
   }
 
   return { created, skipped, orphans, pruned, configCreated, bootstrapAttempted };
-}
-
-function tryAcquireLock(lockPath: string): number | null {
-  try {
-    return fs.openSync(lockPath, 'wx');
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return null;
-    throw err;
-  }
-}
-
-function releaseLock(lockPath: string, handle: number | null): void {
-  if (handle == null) return;
-  try {
-    fs.closeSync(handle);
-  } catch {
-    void 0;
-  }
-  try {
-    fs.unlinkSync(lockPath);
-  } catch {
-    void 0;
-  }
 }

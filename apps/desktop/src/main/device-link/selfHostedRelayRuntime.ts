@@ -51,6 +51,7 @@ import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
+  parseSelfHostedRelayCommand,
   RELAY_DEPLOY_STEPS,
   RELAY_UNINSTALL_STEPS,
   relayBaseUrlForAddress,
@@ -286,7 +287,7 @@ export function getState(): SelfHostedRelayState {
   const authenticated = authManager.getAuthState().isAuthenticated;
   const config = readRelayConfig();
   const held = hostRoute?.view() ?? null;
-  return projectSelfHostedRelayState({
+  const projected = projectSelfHostedRelayState({
     config,
     relay,
     origin: activeRelayOrigin(),
@@ -316,6 +317,7 @@ export function getState(): SelfHostedRelayState {
     },
     now,
   });
+  return hostClientMode ? { ...projected, unsupported: true } : projected;
 }
 
 function generateOwnerSecrets(): RelaySecrets {
@@ -677,7 +679,7 @@ export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'re
 }
 
 function ensureHost(): Promise<void> {
-  if (!relayAlive(relayLife) || requireReady()) return Promise.resolve();
+  if (hostClientMode || !relayAlive(relayLife) || requireReady()) return Promise.resolve();
   const config = readRelayConfig();
   if (!config.host.enabled) return Promise.resolve();
   if (!hostStarting) {
@@ -2113,7 +2115,7 @@ async function applyAgentNet(enabled: boolean): Promise<CommandResult> {
   await writeAgentNetSetting('agentNetEnabled', enabled, assertOwner); assertOwner();
   if (readDeviceLinkSettings().agentNetRemoved) { await writeAgentNetSetting('agentNetRemoved', false, assertOwner); assertOwner(); }
   try {
-    if (readRelayConfig().host.enabled) {
+    if (!hostClientMode && readRelayConfig().host.enabled) {
       await startHost(readRelayConfig()); assertOwner();
       if (!host) throw new Error('AGENT_NET_HOST_START_FAILED');
     }
@@ -2121,7 +2123,7 @@ async function applyAgentNet(enabled: boolean): Promise<CommandResult> {
     if (error instanceof RelayOperationExpired) throw error;
     const reason = hostError ?? 'START_FAILED';
     await writeAgentNetSetting('agentNetEnabled', previous, assertOwner); assertOwner();
-    if (readRelayConfig().host.enabled) { await startHost(readRelayConfig()); assertOwner(); }
+    if (!hostClientMode && readRelayConfig().host.enabled) { await startHost(readRelayConfig()); assertOwner(); }
     restartDeviceLinkForRelayChange();
     return { state: getState(), error: reason };
   }
@@ -2376,8 +2378,14 @@ function relayOperations(): RelayOperations {
 }
 
 const relayActions = createRelayActions(relayOperations());
+const HOST_CLIENT_ALLOWED_RELAY_COMMANDS: ReadonlySet<string> = new Set([
+  'state', 'reset-unreadable-agent-net-credentials', 'set-agent-net-encryption', 'set-agent-net',
+  'peer-agent-net', 'peer-app-update', 'self-app-update', 'refresh-account-relays',
+]);
+let hostClientMode = false;
 
-export function registerSelfHostedRelayIpc(): () => Promise<void> {
+export function registerSelfHostedRelayIpc(options: { hostClientMode?: boolean } = {}): () => Promise<void> {
+  hostClientMode = options.hostClientMode === true;
   const life: RelayLife = { open: true };
   if (relayLife) relayLife.open = false;
   relayLife = life;
@@ -2400,6 +2408,10 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
   };
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {
     const scope = activeOwnerScopeKey(), epoch = ownerEpoch;
+    const assertHostClientAllowed = (commandType: SelfHostedRelayCommand['type']) => {
+      if (hostClientMode && !HOST_CLIENT_ALLOWED_RELAY_COMMANDS.has(commandType))
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'Self-hosted relay is not supported in background service mode');
+    };
     const local = () => runRelayCommand(raw, {
       remote: () => !!getDeviceLinkInvokeContext(),
       capture() {
@@ -2413,14 +2425,23 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
           if (epoch !== ownerEpoch || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new RelayOperationExpired();
         };
       },
-      execute: command => dispatchRelayCommand(relayActions, command),
+      execute: command => {
+        assertHostClientAllowed(command.type);
+        return dispatchRelayCommand(relayActions, command);
+      },
       changed: emitChanged,
     });
     try {
       if (!hostRoute || getDeviceLinkInvokeContext()) return await local();
       assertTrustedAppRendererEvent(event);
       assertOpen();
-      return await hostRoute.command(raw, event, local);
+      if (hostClientMode) {
+        const parsed = parseSelfHostedRelayCommand(raw);
+        if (!parsed) throwIpcError('INVALID_PARAMS', 'Invalid self-hosted relay command');
+        assertHostClientAllowed(parsed.type);
+      }
+      const result = await hostRoute.command(raw, event, local);
+      return hostClientMode ? { ...result, state: { ...result.state, unsupported: true } } : result;
     } catch (error) {
       if (error instanceof RelayOperationExpired) throwIpcError('OWNER_CHANGED', 'Relay settings account changed');
       throw error;
@@ -2519,7 +2540,7 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
   return () => {
     const current = relayAlive(life);
     life.open = false;
-    if (relayLife === life) relayLife = null;
+    if (relayLife === life) { relayLife = null; hostClientMode = false; }
     stopRemovalWatch();
     stopRefusalWatch();
     stopVaultWatch();

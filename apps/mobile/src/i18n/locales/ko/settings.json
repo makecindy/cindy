@@ -885,5 +885,34 @@
       "unknownOutcome": "확인 전에 연결이 끊어졌습니다. 최신 상태를 확인하도록 목록을 새로고침했습니다.",
       "actionFailed": "MCP 서버를 업데이트하지 못했습니다. 다시 시도하세요."
     }
+  },
+  "voiceKeyboard": {
+    "label": "음성 키보드",
+    "screenTitle": "음성 키보드",
+    "openAccessibility": "음성 키보드 설정 열기",
+    "statusAdded": "추가됨",
+    "statusNotAdded": "추가 안 됨",
+    "statusSetup": "설정 필요",
+    "unavailable": "내부 TestFlight 전용",
+    "step1Title": "1단계 · 시스템 키보드 추가",
+    "systemStatusLabel": "시스템 키보드",
+    "step1Line1": "아래 ‘iOS 설정 열기’를 탭한 뒤 ‘키보드’로 이동",
+    "step1Line2": "‘Cindy’와 ‘전체 접근 허용’을 켜기",
+    "openSettings": "iOS 설정 열기",
+    "step1Footer": "‘전체 접근 허용’은 Cindy 앱과 음성 녹음 및 다듬기 결과를 동기화하는 데만 사용되며, 다른 입력은 기록하지 않습니다.",
+    "step2Title": "2단계 · 음성 채널 켜기",
+    "channelStatusLabel": "음성 채널",
+    "channelArmed": "켜짐 · {{minutes}}분 남음",
+    "channelIdle": "꺼짐",
+    "enableChannel": "음성 채널 켜기",
+    "extendChannel": "15분 연장",
+    "disableChannel": "음성 채널 끄기",
+    "armFailed": "음성 채널을 켤 수 없습니다. iOS 설정에서 Cindy의 마이크 권한을 허용한 뒤 다시 시도하세요.",
+    "openSettingsForMic": "iOS 설정에서 마이크 허용",
+    "step2Footer": "iOS에서는 Cindy 앱에서 백그라운드 음성 채널을 먼저 켜야 합니다. 한 번 켜면 15분 동안 모든 앱에서 사용할 수 있습니다.",
+    "tryTitle": "3단계 · 바로 사용해 보기",
+    "tryPlaceholder": "여기를 탭하고 지구본 키를 길게 눌러 ‘Cindy’로 전환한 뒤 말해 보세요…",
+    "tryFooter": "길게 눌러 말하면 자동 다듬기, 탭하면 핸즈프리, 오른쪽으로 밀면 실시간 번역으로 전환됩니다.",
+    "clearDraft": "지우기"
   }
 }

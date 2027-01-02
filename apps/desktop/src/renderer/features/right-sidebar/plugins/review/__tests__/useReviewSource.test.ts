@@ -179,9 +179,9 @@ describe('useReviewSource', () => {
     ]));
     expect(result.current.isPartial).toBe(true);
     expect(result.current.partialReasons).toEqual(['outside-workspace']);
-    expect(mocks.useReviewGitState).toHaveBeenCalledWith(null, false, null, null);
-    expect(mocks.useReviewCommitDiff).toHaveBeenCalledWith(null, null, false, null, null);
-    expect(mocks.useReviewBranchDiff).toHaveBeenCalledWith(null, null, false, false, null, null);
+    expect(mocks.useReviewGitState).toHaveBeenCalledWith(null, false, null, null, true, null);
+    expect(mocks.useReviewCommitDiff).toHaveBeenCalledWith(null, null, false, null, null, true, null);
+    expect(mocks.useReviewBranchDiff).toHaveBeenCalledWith(null, null, false, false, null, null, null);
   });
 
   it('fails closed for remote historical snapshots without calling the local IPC', async () => {

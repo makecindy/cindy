@@ -117,6 +117,8 @@ If the task is already waiting for the network to return, Cindy rechecks any unc
 
 ## How do I send a queued message after Codex disconnects?
 
+If the account service is only temporarily unreachable, a message in an existing task that is already waiting to retry stays on its original source and is sent automatically once the connection returns. It does not switch to another source on its own.
+
 If Cindy cannot verify the original Codex subscription account, your message stays in the queue. To keep using that account, open **Settings → Model Providers → OpenAI** on the computer running the task. Check that the original account is signed in, then return to the task and select **Retry**.
 
 To continue with a different source, choose another provider, computer supplying the model, or engine in the same task and select **Retry**. Once the switch takes effect, Cindy uses the new source for your queued message. Changing only the model or reasoning effort still requires the original account. You don’t need to send the same message again.

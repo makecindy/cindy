@@ -134,4 +134,120 @@ describe('device sharing settings', () => {
     expect(api.join).toHaveBeenCalledWith('invite');
     expect(screen.queryByText(/private-detail/)).toBeNull();
   });
+
+  it('keeps shares usable while a later refresh fails and clears the warning once it recovers', async () => {
+    const snapshot = { owned: [{ shareId: 'one', guestSubject: 'Guest', policy: { directories: ['/first'], maxPermissionMode: 'plan', worktree: 'disabled' } }],
+      received: [{ shareId: 'two', deviceName: 'Shared Mac', online: true }], platform: 'darwin' };
+    const list = vi.fn().mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('private-detail')).mockResolvedValue(snapshot);
+    vi.stubGlobal('electronAPI', { deviceShare: { list } });
+    render(<DeviceSharePanel />);
+    await screen.findByText('Shared Mac');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    expect(screen.getByText('Guest')).toBeTruthy();
+    expect(screen.getByText('Shared Mac')).toBeTruthy();
+    for (const name of ['deviceShare.join', 'deviceShare.invite', 'deviceShare.edit', 'deviceShare.revoke', 'deviceShare.refresh']) {
+      expect((screen.getByText(name) as HTMLButtonElement).disabled).toBe(false);
+    }
+    await act(async () => { screen.getByText('deviceShare.refresh').click(); });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Shared Mac')).toBeTruthy();
+  });
+
+  it('keeps received devices and warns when only their directory cannot be read', async () => {
+    const received = [{ shareId: 'two', deviceName: 'Shared Mac', online: true }];
+    const list = vi.fn().mockResolvedValueOnce({ owned: [], received, platform: 'darwin' })
+      .mockResolvedValueOnce({ owned: [], received: [], platform: 'darwin', unread: { received: true } })
+      .mockResolvedValue({ owned: [], received: [], platform: 'darwin' });
+    vi.stubGlobal('electronAPI', { deviceShare: { list } });
+    render(<DeviceSharePanel />);
+    await screen.findByText('Shared Mac');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.getByText('Shared Mac')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.queryByText('Shared Mac')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('stops showing the old permissions when revoking fails and the following refresh fails too', async () => {
+    const policy = { directories: ['/first'], maxPermissionMode: 'plan', worktree: 'disabled' };
+    const list = vi.fn().mockResolvedValueOnce({ owned: [{ shareId: 'one', guestSubject: 'Guest', policy },
+      { shareId: 'two', guestSubject: 'Other', policy: { ...policy, directories: ['/second'] } }], received: [], platform: 'darwin' })
+      .mockRejectedValueOnce(new Error('private-detail'))
+      .mockResolvedValue({ owned: [{ shareId: 'one', guestSubject: 'Guest' }], received: [], platform: 'darwin' });
+    const revoke = vi.fn().mockRejectedValueOnce(new Error('private-detail')).mockResolvedValue(undefined);
+    vi.stubGlobal('electronAPI', { deviceShare: { list, revoke } });
+    render(<DeviceSharePanel />);
+    fireEvent.click((await screen.findAllByText('deviceShare.revoke'))[0]);
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Guest')).toBeTruthy();
+    expect(screen.queryByText(/\/first/)).toBeNull();
+    expect(screen.getByText(/\/second/)).toBeTruthy();
+    expect(screen.getAllByText('deviceShare.edit').map(button => (button as HTMLButtonElement).disabled)).toEqual([true, false]);
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    await act(async () => { screen.getByText('deviceShare.refresh').click(); });
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    fireEvent.click(screen.getByText('deviceShare.revoke'));
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([0, 1])('closes only the edit form of the share whose revocation failed (editing row %i)', async editing => {
+    const policy = (path: string) => ({ directories: [path], maxPermissionMode: 'plan', worktree: 'disabled' });
+    const list = vi.fn().mockResolvedValueOnce({ owned: [{ shareId: 'one', policy: policy('/first') },
+      { shareId: 'two', policy: policy('/second') }], received: [], platform: 'darwin' }).mockRejectedValue(new Error('private-detail'));
+    vi.stubGlobal('electronAPI', { deviceShare: { list, revoke: vi.fn().mockRejectedValue(new Error('private-detail')) } });
+    render(<DeviceSharePanel />);
+    fireEvent.click((await screen.findAllByText('deviceShare.edit'))[editing]);
+    fireEvent.click(screen.getAllByText('deviceShare.revoke')[0]);
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    expect(screen.queryByDisplayValue('/first')).toBeNull();
+    expect(screen.queryAllByDisplayValue('/second')).toHaveLength(editing);
+    expect(screen.queryAllByText('common.save')).toHaveLength(editing);
+  });
+
+  it('does not show old permissions from a read that started before a failed revocation', async () => {
+    const owned = [{ shareId: 'one', policy: { directories: ['/first'], maxPermissionMode: 'plan', worktree: 'disabled' } }];
+    const late = Promise.withResolvers<unknown>();
+    const revoking = Promise.withResolvers<void>();
+    const list = vi.fn().mockResolvedValueOnce({ owned, received: [], platform: 'darwin' }).mockReturnValueOnce(late.promise)
+      .mockRejectedValue(new Error('private-detail'));
+    vi.stubGlobal('electronAPI', { deviceShare: { list, revoke: vi.fn(() => revoking.promise) } });
+    render(<DeviceSharePanel />);
+    fireEvent.click(await screen.findByText('deviceShare.revoke'));
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => { revoking.reject(new Error('private-detail')); });
+    await act(async () => { late.resolve({ owned, received: [], platform: 'darwin' }); });
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(/\/first/)).toBeNull();
+  });
+
+  it('keeps every permission and does not read again when joining fails', async () => {
+    const list = vi.fn().mockResolvedValue({ owned: [{ shareId: 'one', guestSubject: 'Guest',
+      policy: { directories: ['/first'], maxPermissionMode: 'plan', worktree: 'disabled' } }], received: [], platform: 'darwin' });
+    vi.stubGlobal('electronAPI', { deviceShare: { list, join: vi.fn().mockRejectedValue(new Error('private-detail')) } });
+    render(<DeviceSharePanel />);
+    await screen.findByText(/\/first/);
+    fireEvent.click(screen.getByText('deviceShare.join'));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'invite' } });
+    await act(async () => { screen.getByText('deviceShare.accept').click(); });
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    expect(screen.getByText(/\/first/)).toBeTruthy();
+    expect(list).toHaveBeenCalledOnce();
+  });
+
+  it('does not bring a revoked share back when the following refresh fails', async () => {
+    const list = vi.fn().mockResolvedValueOnce({ owned: [{ shareId: 'one', guestSubject: 'Guest' }], received: [], platform: 'darwin' })
+      .mockRejectedValue(new Error('private-detail'));
+    vi.stubGlobal('electronAPI', { deviceShare: { list, revoke: vi.fn().mockResolvedValue(undefined) } });
+    render(<DeviceSharePanel />);
+    fireEvent.click(await screen.findByText('deviceShare.revoke'));
+    await act(async () => { screen.getByText('revoke-now').click(); });
+    expect(screen.getByRole('alert').textContent).toBe('deviceShare.unavailable');
+    expect(screen.queryByText('Guest')).toBeNull();
+  });
 });

@@ -1,4 +1,5 @@
 import { shouldExplainUnreadableAcpMedia } from '@cindy/maker-shared/message-presentation';
+import { IM_SESSION_SOURCES } from '@cindy/maker-shared/session-list';
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import type { TFunction } from 'i18next';
@@ -32,6 +33,7 @@ import {
   isRemoteCompactEncryptedContentError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON,
+  TURN_OUTCOME_UNKNOWN_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
@@ -89,6 +91,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
     'chat.errorBanner.claudeSubscriptionOpusPlanMismatch',
   [GATEWAY_PROXY_TOKEN_INVALID_REASON]: 'chat.errorBanner.gatewayProxyTokenInvalidNoRetry',
   [PROVIDER_SAFETY_REFUSAL_REASON]: 'chat.errorBanner.providerSafetyRefusal',
+  [TURN_OUTCOME_UNKNOWN_REASON]: 'chat.errorBanner.turnOutcomeUnknown',
 };
 
 export function localizeSafetyRefusal(t: TFunction, message: string, provider?: string | null): string {
@@ -127,7 +130,11 @@ function isModelToolsUnsupported(message: string): boolean {
   return !!explanation && /^(?:model\s+)?\S+ does not support tools[.!]?$/i.test(explanation);
 }
 
-export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+export function errorReasonI18nKey(
+  reason: string | null | undefined,
+  message: string,
+  sessionSource?: string | null,
+): string | undefined {
   if (reason?.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED:agent:')) return 'chat.errorBanner.turnPolicyUnsupported';
   if (message === 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable'
     || message === 'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable') {
@@ -136,7 +143,11 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
   if (isAcpSpeedUnavailableError(message)) return 'chat.errorBanner.acpSpeedUnavailable';
   if (isAcpInlineMediaLimit(message, reason)) return 'chat.errorBanner.acpInlineMediaLimit';
-  if (shouldExplainUnreadableAcpMedia(message, reason)) return 'chat.errorBanner.acpUnreadableMedia';
+  if (shouldExplainUnreadableAcpMedia(message, reason)) {
+    return sessionSource && IM_SESSION_SOURCES.has(sessionSource)
+      ? 'chat.errorBanner.acpUnreadableMediaNewTask'
+      : 'chat.errorBanner.acpUnreadableMedia';
+  }
   if (isAcpTransientExecutorStepErrorMessage(message, reason)) return 'chat.errorBanner.acpExecutorStepInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';

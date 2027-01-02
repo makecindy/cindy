@@ -11,6 +11,7 @@ import {
   type ImChatSettingsView,
 } from '../../../shared/imChatSettings.js';
 import { activeOwnerScopeKey } from '../../appSessionState.js';
+import { readEffectiveBotModelChain } from '../../maker-host/bot-model-chain-settings-store.js';
 import { createLogger } from '../../logger.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
@@ -66,6 +67,7 @@ export function registerImChatSettingsIpc(): void {
       const options = rawOptions !== null && typeof rawOptions === 'object' ? (rawOptions as Record<string, unknown>) : {};
       const connectionId = parseConnectionId(options.connectionId);
       return listImChatSettingsForUi(channel, {
+        readCompanionRoute: async config => (await readEffectiveBotModelChain(config))[0] ?? null,
         refresh: options.refresh === true,
         summary: options.summary === true,
         ...(connectionId ? { connectionId } : {}),

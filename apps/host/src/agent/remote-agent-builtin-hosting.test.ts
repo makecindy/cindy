@@ -221,6 +221,66 @@ test('marks a provider restricted when it has a model allow-list or budget rules
   assert.equal(restricted({ ...OPEN_RULE, memberTokenLimit: { enabled: false } }), false);
 });
 
+const CAP = { basis: 'member-input-output-30d', enabled: true, maxTokens: 100 } as const;
+const PAUSED = { code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' };
+
+function capped(usedTokens: number | null, rule: Partial<ReturnType<HostRemoteModelAccess['read']>> = { ownerTokenLimit: CAP }) {
+  const recorded: Array<[string, unknown]> = [];
+  const access = harness({
+    isRemoteProviderInvocationAllowed: () => true,
+    modelAccess: () => modelAccess({ read: providerId => (providerId === 'provider-a' ? { ...OPEN_RULE, ...rule } : OPEN_RULE) }),
+    partyUsage: {
+      recordDevice: (deviceId, usage) => { recorded.push([deviceId, usage]); },
+      tokenSnapshot() {
+        if (usedTokens === null) throw new Error('EIO: /private/profile/provider-usage-by-party.json');
+        return { available: true, windowStart: '2026-12-02', windowEnd: '2026-12-31', nextWindowAt: 1, models: [{ model: 'model-a', tokens: usedTokens }] };
+      },
+    },
+  }).hosting;
+  return { hosting: access, recorded, start: (providerId: string | null) => access.providerAccess.resolve('claude-code', 'model-a', providerId, OWNER) };
+}
+
+test('refuses other computers once the 30-day cap is used up, and only for that provider', async () => {
+  const below = capped(99);
+  assert.equal(await below.start('provider-a'), 'provider-a');
+  assert.equal(below.hosting.providerAccess.isAllowed('provider-a', OWNER, 'model-a'), true);
+
+  const reached = capped(100);
+  await assert.rejects(reached.start('provider-a'), PAUSED);
+  assert.throws(() => reached.hosting.providerAccess.isAllowed('provider-a', OWNER, 'model-a'), PAUSED);
+  assert.equal(await reached.start('provider-closed'), 'provider-closed');
+  assert.equal(await reached.start(null), 'provider-closed');
+  assert.equal(reached.hosting.providerAccess.isAllowed('provider-a', OWNER, 'model-a', undefined, 'text-result'), true);
+});
+
+test('a cap that is off or absent never refuses', async () => {
+  for (const rule of [{ ownerTokenLimit: { ...CAP, enabled: false } }, { ownerTokenLimit: null }, {}]) {
+    assert.equal(await capped(1_000, rule).start('provider-a'), 'provider-a');
+    assert.equal(await capped(null, rule).start('provider-a'), 'provider-a');
+  }
+});
+
+test('refuses when the cap or the recorded usage cannot be read, without naming local files', async () => {
+  const damagedCap = capped(0, { ownerTokenLimit: null, ownerTokenLimitUnreadable: true });
+  await assert.rejects(damagedCap.start('provider-a'), { code: 'PRECONDITION_FAILED', message: /Owner token limit could not be read/ });
+  assert.throws(() => damagedCap.hosting.providerAccess.isAllowed('provider-a', OWNER, 'model-a'), { code: 'PRECONDITION_FAILED' });
+
+  const unreadableUsage = capped(null);
+  const withoutPath = (error: Error & { code?: string }) => error.code === 'PRECONDITION_FAILED' && !error.message.includes('/private/');
+  await assert.rejects(unreadableUsage.start('provider-a'), withoutPath);
+  assert.throws(() => unreadableUsage.hosting.providerAccess.isAllowed('provider-a', OWNER, 'model-a'), withoutPath);
+
+  const uncounted = harness({ modelAccess: () => modelAccess({ read: () => ({ ...OPEN_RULE, ownerTokenLimit: CAP }) }) }).hosting;
+  await assert.rejects(uncounted.providerAccess.resolve('claude-code', 'model-a', 'provider-a', OWNER), { code: 'PRECONDITION_FAILED' });
+});
+
+test('hands the usage of other computers to the recorder', () => {
+  const { hosting, recorded } = capped(0);
+  const usage = { kind: 'claude-code' as const, providerId: 'provider-a', memberKey: 'local', samples: [] };
+  hosting.recordOwnerUsage!(OWNER, usage);
+  assert.deepEqual(recorded, [[OWNER, usage]]);
+});
+
 test('purges hosted Claude transcripts, Claude artifacts, Pi subagent runs and group Fast bindings', async () => {
   const { hosting, purged } = harness({ forgetGroupFastPolicy: async ids => { purged.push(['fast-bindings', ids]); } });
   await hosting.purgeHostedTranscripts(['host-session-1'], ['native-1']);
@@ -390,5 +450,41 @@ for (const method of ['send', 'steer'] as const) {
     reserve = async () => 20;
     await task.call(method);
     assert.deepEqual(task.reached, [method, method]);
+  });
+}
+
+for (const method of ['send', 'steer'] as const) {
+  test(`another computer's ${method} is told about the 30-day cap first and about the reserve once the cap allows it`, async t => {
+    let usedTokens: number | null = 0;
+    type Hold = 'belowReserve' | 'quotaUnreadable' | false;
+    let hold: Hold = false;
+    let reserveReads = 0;
+    const task = await remoteChat({
+      modelAccess: () => modelAccess({ read: () => ({ ...OPEN_RULE, ownerTokenLimit: CAP }) }),
+      partyUsage: { recordDevice() {}, tokenSnapshot() {
+        if (usedTokens === null) throw new Error('EIO');
+        return { available: true, windowStart: '2026-12-02', windowEnd: '2026-12-31', nextWindowAt: 1, models: [{ model: 'model-a', tokens: usedTokens }] };
+      } },
+      readInheritedReserve: () => 20,
+      readBoundSubscriptionBelowReserve: async () => { reserveReads += 1; return hold; },
+    });
+    t.after(() => task.close());
+    const refusals: Array<[used: number | null, hold: Hold, reason: RegExp, reserveReads: number]> = [
+      [100, 'belowReserve', /REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED/, 0],
+      [100, 'quotaUnreadable', /REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED/, 0],
+      [null, 'belowReserve', /Provider usage could not be read/, 0],
+      [99, 'belowReserve', /MODEL_SELECTION_UNAVAILABLE.*belowReserve/, 1],
+      [99, 'quotaUnreadable', /MODEL_SELECTION_UNAVAILABLE.*quotaUnreadable/, 1],
+      [100, false, /REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED/, 0],
+    ];
+    for (const [used, held, reason, reads] of refusals) {
+      [usedTokens, hold, reserveReads] = [used, held, 0];
+      await assert.rejects(task.call(method), reason);
+      assert.equal(reserveReads, reads, `${used} ${held}`);
+    }
+    assert.deepEqual(task.reached, []);
+    [usedTokens, hold] = [99, false];
+    await task.call(method);
+    assert.deepEqual(task.reached, [method]);
   });
 }

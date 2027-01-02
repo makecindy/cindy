@@ -476,13 +476,15 @@ export function ProviderShareManagePage({
           role="status"
           className="mt-4 shrink-0 rounded-lg bg-[var(--surface-chip)] px-3 py-2.5 text-12 leading-[1.5] text-[var(--text-secondary)]"
         >
-          {gate === 'remote-off'
-            ? t('providerShare.manage.gateRemoteControl')
-            : gate === 'invocation-off'
-              ? t('providerShare.manage.gateInvocation')
-              : loadFailed
-                ? t(deviceId && loadErrorKey ? loadErrorKey : 'providerShare.manage.loadFailed')
-                : t('providerShare.manage.notReady')}
+          {state?.unsupported
+            ? t('hostClient.shareOut')
+            : gate === 'remote-off'
+              ? t('providerShare.manage.gateRemoteControl')
+              : gate === 'invocation-off'
+                ? t('providerShare.manage.gateInvocation')
+                : loadFailed
+                  ? t(deviceId && loadErrorKey ? loadErrorKey : 'providerShare.manage.loadFailed')
+                  : t('providerShare.manage.notReady')}
         </p>
       )}
 

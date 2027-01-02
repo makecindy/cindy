@@ -163,6 +163,14 @@
       "value": "Waiting for delivery confirmation"
     },
     {
+      "name": "feedback_stop_not_delivered",
+      "value": "Couldn’t send stop to that computer. The task may still be running."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "This request has expired or was handled on another device"
+    },
+    {
       "name": "feedback_send_not_received",
       "value": "The computer hasn’t received the original message"
     },

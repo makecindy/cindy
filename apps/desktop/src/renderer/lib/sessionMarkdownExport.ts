@@ -8,6 +8,7 @@ import { splitHostCapabilityDirective } from '@/cindy-brain/hostCapabilityInvoca
 import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTitle';
 import type { Message, Session } from '@/lib/ccAgent.types';
 import { parseUserContent } from '@/lib/imageRef';
+import { closeUnclosedCodeFences } from '@/lib/markdownCodeFences';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { sessionMessageDisplayText } from '@/lib/sessionMessageText';
 import { get as getSession } from '@/lib/sessionService';
@@ -57,8 +58,6 @@ import { sanitizeMarkdownExportFileName } from '../../shared/sessionMarkdownFile
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 
 const CINDY_MAKE_CARD_MARKER = '__cindyMakeCard';
-const OPEN_FENCE_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/;
-const CLOSE_FENCE_RE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/;
 const LEADING_IM_GROUP_CONTEXT_RE =
   /^<group_chat_context>\r?\n[\s\S]*?\r?\n<\/group_chat_context>(?:\r?\n|$)/;
 const LEADING_IM_REPLY_CONTEXT_RE =
@@ -82,32 +81,6 @@ const DEFAULT_EXPORT_LABELS: Record<string, string> = {
 const defaultTranslate = (key: string): string => DEFAULT_EXPORT_LABELS[key] ?? key;
 
 export type SessionMarkdownExportResult = 'ok' | 'canceled' | 'empty' | 'aborted';
-
-export function closeUnclosedCodeFences(text: string): string {
-  let openFence: { char: '`' | '~'; length: number } | null = null;
-  for (const line of text.split(/\r?\n/)) {
-    if (!openFence) {
-      const match = OPEN_FENCE_RE.exec(line);
-      if (!match) continue;
-      const marker = match[1];
-      const info = match[2];
-      if (marker[0] === '`' && info.includes('`')) continue;
-      openFence = { char: marker[0] as '`' | '~', length: marker.length };
-      continue;
-    }
-    const closeMatch = CLOSE_FENCE_RE.exec(line);
-    if (
-      closeMatch &&
-      closeMatch[1][0] === openFence.char &&
-      closeMatch[1].length >= openFence.length
-    ) {
-      openFence = null;
-    }
-  }
-  if (!openFence) return text;
-  const closing = openFence.char.repeat(openFence.length);
-  return text.endsWith('\n') ? `${text}${closing}` : `${text}\n${closing}`;
-}
 
 function stripLeadingImContextBlocks(text: string): string {
   let current = text;

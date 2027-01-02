@@ -29,6 +29,7 @@ import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { workingDirEquals } from '../../../desktop/src/shared/workingDir.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
+import { isHostGroupAssigned } from '../agent/wave4/providerGroup/groupAssignedCore.js';
 import {
   createProviderShareSessionStarterCore,
   type ProviderShareSessionStarterDeps,
@@ -42,7 +43,7 @@ export const HOST_SHARE_SESSION_STARTER_NOTES = {
   dormant: 'Host 共享对话启动器休眠装配：零生产导入者，不注册通道，不修改 main.ts、runtime.ts 与任何开关。',
   entry: '沿用 startDeviceAgentSession 入口与 startRemoteAgentSession 流程，可被分组 guardStarter 外包；非 share:<id> 原样转交既有同账号设备启动器，未注入分享出站时 share:<id> 直接拒绝不回退。',
   memberKey: '统一使用 providerGroupMemberKey(deviceId, providerId)；有分组绑定时必须与绑定 memberKey 一致，不一致直接拒绝，不猜也不回退。',
-  safety: '共享对话禁用本机凭据收集（skipCredentials: true）、关闭 nativeHistoryBackup、不传 runtimeSelectionDeviceId，并固定 groupAssigned: true 与凭据确认；未信任分享源不继承本机记忆，信任后仅对普通项目开放当前项目记忆（projectOnly）并硬隔离账号级与跨项目记忆。',
+  safety: '共享对话禁用本机凭据收集（skipCredentials: true）、关闭 nativeHistoryBackup、不传 runtimeSelectionDeviceId，并要求凭据确认；在属主另派的电脑上固定 groupAssigned: true，在属主那台上只有本机分组已经选定成员时才带，否则由属主自己的分组决定去处；未信任分享源不继承本机记忆，信任后仅对普通项目开放当前项目记忆（projectOnly）并硬隔离账号级与跨项目记忆。',
   renewal: '通过共享出站租借传输并接入池子占用态（member.occupiesSlot）：活跃期间续租，池子释放空闲连接或换成员后停止续租，下次发送重新核对同一执行电脑授权。',
 } as const;
 
@@ -178,11 +179,12 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
         );
       }
       opts.ghostRosterSnapshot ??= deps.ghostRoster?.({ workingDir: opts.workingDir }) ?? '';
+      const groupAssigned = !transport.runsOnOwner || isHostGroupAssigned(deps.readProviderGroupBinding?.(transport.sessionId));
       return startRemoteAgentSession(agentKind, opts, {
         readProviderGroupBinding: deps.readProviderGroupBinding,
-        groupAssigned: true,
+        ...(groupAssigned ? { groupAssigned: true } : {}),
         nativeHistoryBackup: false,
-        sendDiagnosticHop: 'local-to-executor',
+        sendDiagnosticHop: transport.runsOnOwner ? 'local-to-host' : 'local-to-executor',
         startupSignal,
         assertStartupCurrent: requireMemoryCurrent,
         reconnectAuthorization,

@@ -974,7 +974,7 @@ describe('Anthropic 权威模型清单注入', () => {
 });
 
 describe('gateway cross-harness defaults', () => {
-  it('preserves Gateway model defaults across capability changes for every served engine', () => {
+  it('preserves Gateway model defaults and uses account-scoped image capabilities for every served engine', () => {
     setActiveCatalog(BUNDLED_CATALOG);
     const candidates = [
       ['deepseek/deepseek-v4-pro', ['text']],
@@ -1003,9 +1003,11 @@ describe('gateway cross-harness defaults', () => {
     }
     expect(xdModels('pi').every((model) => model.piApi === 'openai-completions')).toBe(true);
     for (const agent of ['pi', 'claude-code', 'codex'] as const) {
-      expect(xdModels(agent).find((model) => model.id === 'deepseek/deepseek-v4-flash'))
-        .toMatchObject({ supportsImageInput: true, modalities: { input: ['text', 'image'] } });
+      expect(deriveAvailableModels(getActiveCatalog(), agent).find((model) => model.id === 'deepseek/deepseek-v4-flash'))
+        .toMatchObject({ supportsImageInput: true });
     }
+    expect(resolvePiRuntimeModelDescriptor(getActiveCatalog(), 'xd', 'deepseek/deepseek-v4-flash'))
+      .toMatchObject({ supportsImageInput: true });
     expect(resolvePiRuntimeModelDescriptor(getActiveCatalog(), 'xd', 'deepseek/deepseek-v4-pro'))
       .toMatchObject({ supportsImageInput: false });
     setXdGatewayModels(
@@ -1016,8 +1018,12 @@ describe('gateway cross-harness defaults', () => {
       })),
     );
     expect(enabled().sort()).toEqual(candidates.map(([id]) => id).sort());
-    expect(xdModels('pi').find((model) => model.id === 'deepseek/deepseek-v4-flash'))
-      .toMatchObject({ supportsImageInput: true, modalities: { input: ['text', 'image'] } });
+    for (const agent of ['pi', 'claude-code', 'codex'] as const) {
+      expect(deriveAvailableModels(getActiveCatalog(), agent).find((model) => model.id === 'deepseek/deepseek-v4-flash'))
+        .toMatchObject({ supportsImageInput: false });
+    }
+    expect(resolvePiRuntimeModelDescriptor(getActiveCatalog(), 'xd', 'deepseek/deepseek-v4-flash'))
+      .toMatchObject({ supportsImageInput: false });
     setXdGatewayModels(live.map((model, index) => ({
       ...model, agents: [...model.agents], defaultEnabled: index !== 0,
     })));

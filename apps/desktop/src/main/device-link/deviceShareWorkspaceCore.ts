@@ -6,9 +6,13 @@ import path from 'node:path';
 import { DEVICE_SHARE_SHELL_MAX_SECONDS, type DeviceSharePolicy } from '../../shared/deviceShare.js';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
 import { resolveInstalledPowerShell } from '../remote-agent/windowsPowerShell.js';
+import { admitThroughSharedGate } from '../maker-host/shared-command-gate.js';
+import { explicitToolchainThreads, localCommandThreadCapEnv } from '../maker-host/toolchain-thread-cap.js';
+import { trackTaskExecutionProcess } from '../process-monitor/codex-process-registry.js';
 import { gitPathOutput } from '../worktree/gitPathOutput.js';
 import { ensureManagedWorktreeExcluded } from '../worktree/managedWorktreeExclude.js';
 import type { DeviceShareAction, DeviceShareWorkspace } from './deviceShareCore.js';
+import { isInsideCanonicalRoot } from './deviceSharePathCore.js';
 
 function unavailable(): never { throw new Error('DEVICE_SHARE_WORKSPACE_UNAVAILABLE'); }
 
@@ -34,12 +38,14 @@ function inside(root: string, value: string) {
   return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
 }
 
-export function isolatedArguments(root: string, cwd: string, readonly: boolean, program: string, args: string[]) {
+export function isolatedArguments(root: string, cwd: string, readonly: boolean, program: string, args: string[],
+  limits: Record<string, string> = {}) {
   if (!inside(root, cwd)) unavailable();
   return ['--die-with-parent', '--new-session', '--unshare-all', '--cap-drop', 'ALL', '--clearenv',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib',
     '--symlink', 'usr/lib64', '/lib64', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'LANG', 'C.UTF-8',
+    ...Object.entries(limits).flatMap(([name, value]) => ['--setenv', name, value]),
     readonly ? '--ro-bind' : '--bind', root, root, '--chdir', cwd, '--', program, ...args];
 }
 
@@ -47,12 +53,13 @@ async function execute(cwd: string, root: string, program: string, args: string[
   const linux = process.platform === 'linux';
   const file = action && action.kind !== 'shell' ? action : undefined;
   const seconds = action?.kind === 'shell' ? action.timeout : undefined;
+  const limits = action?.kind === 'shell' ? { ...localCommandThreadCapEnv(), ...explicitToolchainThreads() } : {};
   let input: string | undefined;
   if (linux) {
     if (!root || await directory(root) !== root) unavailable();
     if (file) input = JSON.stringify({ root, action: file });
     const readonly = !!file && ['read', 'stat', 'list'].includes(file.kind);
-    args = isolatedArguments(root, cwd, readonly, program, args);
+    args = isolatedArguments(root, cwd, readonly, program, args, limits);
     program = '/usr/bin/bwrap';
   }
   signal.throwIfAborted();
@@ -63,11 +70,13 @@ async function execute(cwd: string, root: string, program: string, args: string[
     'CARGO_HOME', 'RUSTUP_HOME', 'DOTNET_ROOT', 'VSINSTALLDIR', 'VCINSTALLDIR', 'INCLUDE', 'LIB', 'LIBPATH', 'SDKROOT', 'DEVELOPER_DIR']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  Object.assign(env, limits);
   return new Promise<{ code: number | null; output: string; timedOut?: true }>((resolve, reject) => {
     const options = { cwd, env, windowsHide: true, detached: process.platform !== 'win32' };
     const child = input === undefined
       ? spawn(program, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
       : spawn(program, args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
+    if (action?.kind === 'shell') trackTaskExecutionProcess(child, 'acp', 'device-share');
     let interrupted = false;
     let termination: Promise<boolean> | undefined;
     const abort = () => {
@@ -321,6 +330,7 @@ async function nativeFile(cwd: string, action: Exclude<DeviceShareAction, { kind
 
 export const deviceShareWorkspace: DeviceShareWorkspace = {
   isolatesShellDescendants: process.platform === 'linux',
+  admit: (scopeId, command, signal) => admitThroughSharedGate(scopeId)({ command, signal, giveUpAfterMs: 0 }),
   async release(root, workspaceId, signal) {
     if (!/^[a-f0-9]{64}$/.test(workspaceId) || await directory(root) !== root) unavailable();
     const target = path.join(root, MANAGED_WORKTREE_DIR_NAME, workspaceId);
@@ -338,7 +348,7 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     const cwd = await directory(projectRoot ?? value);
     if (projectRoot && (!path.isAbsolute(value) || !inside(cwd, value))) unavailable();
     const task = projectRoot ? await directory(value) : cwd;
-    if (projectRoot && (cwd !== projectRoot || !inside(cwd, task) || !policy.directories.includes(cwd))) unavailable();
+    if (projectRoot && (cwd !== projectRoot || !isInsideCanonicalRoot(cwd, task) || !policy.directories.includes(cwd))) unavailable();
     if (!projectRoot && process.platform === 'linux' && (cwd !== value || !policy.directories.includes(value))) unavailable();
     if (!worktreeId) return { cwd: task };
     if (!/^[a-f0-9]{64}$/.test(worktreeId)) unavailable();
@@ -365,7 +375,7 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     if (result.code !== 0) unavailable();
     const nested = await directory(path.join(worktreeProjectRoot, relative));
     if (await directory(target) !== target || await directory(worktreeProjectRoot) !== worktreeProjectRoot
-      || !inside(worktreeProjectRoot, nested)) unavailable();
+      || !isInsideCanonicalRoot(worktreeProjectRoot, nested)) unavailable();
     return { cwd: nested, worktreeProjectRoot };
   },
   async run(value, action, root, signal, restrictReads = false) {
@@ -374,7 +384,7 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     if (action.kind === 'shell') {
       const win = process.platform === 'win32';
       const shellDir = action.cwd ? await directory(action.cwd) : cwd;
-      if (!inside(cwd, shellDir)) unavailable();
+      if (!isInsideCanonicalRoot(cwd, shellDir)) unavailable();
       const program = win ? await resolveInstalledPowerShell() : '/bin/sh';
       if (!program) unavailable();
       const result = await execute(shellDir, root, program,
@@ -391,11 +401,11 @@ export const deviceShareWorkspace: DeviceShareWorkspace = {
     if (process.platform !== 'win32' && process.platform !== 'darwin') unavailable();
     if (restrictReads) {
       if (action.kind !== 'read' && action.kind !== 'list' && action.kind !== 'stat') unavailable();
-      if (await directory(root) !== root || !inside(root, cwd)) unavailable();
+      if (await directory(root) !== root || !isInsideCanonicalRoot(root, cwd)) unavailable();
       const target = path.resolve(cwd, action.path);
       if (!inside(root, target)) unavailable();
       const resolved = await realpath(target);
-      if (!inside(root, resolved)) unavailable();
+      if (!isInsideCanonicalRoot(root, resolved)) unavailable();
       signal.throwIfAborted();
       return { text: await nativeFile(cwd, { ...action, path: resolved }, signal) };
     }

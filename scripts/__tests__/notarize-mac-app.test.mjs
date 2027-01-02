@@ -277,7 +277,7 @@ test('notarizeMacApp: Accepted 后才删除 zip 并 staple', () => {
       '--output-format',
       'json',
     ],
-    options: { encoding: 'utf8', timeout: 1800000 },
+    options: { encoding: 'utf8', timeout: 90 * 60_000, maxBuffer: 32 * 1024 * 1024 },
   });
   assert.match(harness.output.join('\n'), /Apple notarization status: Accepted/);
   assert.doesNotMatch(harness.output.join('\n'), new RegExp(IDENTITY.applePassword));

@@ -3,14 +3,15 @@ import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
-import { requestOrgImConnect } from '@/components/settings/orgImConnectIntent';
+import { clearOrgImConnectIntent, requestOrgImConnect } from '@/components/settings/orgImConnectIntent';
 import { useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
+import { isTabGroupId } from '../../../shared/layoutTree';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
 import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -967,7 +968,7 @@ function MainLayoutContent() {
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: import('../../../shared/dataOwnerPush').DataOwnerPushStamp }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -1090,10 +1091,26 @@ function MainLayoutContent() {
         return;
       }
       if (payload.type === 'settings-navigation') {
-        if (payload.orgImConnect === 'wecom' || payload.orgImConnect === 'dingtalk') {
-          requestOrgImConnect(payload.orgImConnect);
-        }
-        void openSettingsNavigation(payload.target, navigate).catch(() => toast.error(t('settings.navigation.unavailable')));
+        if (!isDataOwnerPushCurrent(payload.ownerStamp)) return;
+        const owner = getDataOwnerGeneration();
+        const requestedAt = Date.now();
+        const orgImConnect =
+          payload.orgImConnect === 'wecom' || payload.orgImConnect === 'dingtalk'
+            ? payload.orgImConnect
+            : null;
+        let intentRequested = false;
+        void openSettingsNavigation(payload.target, (route) => {
+          if (getDataOwnerGeneration() !== owner) return;
+          if (orgImConnect) {
+            requestOrgImConnect(orgImConnect, requestedAt, owner);
+            intentRequested = true;
+          }
+          navigate(route);
+        }).catch(() => {
+          if (orgImConnect && intentRequested) clearOrgImConnectIntent(orgImConnect, owner);
+          if (getDataOwnerGeneration() !== owner) return;
+          toast.error(t('settings.navigation.unavailable'));
+        });
         return;
       }
       if (payload.type === 'device-management') {
@@ -2156,11 +2173,13 @@ function MainLayoutContent() {
 
   const rightSidebarActiveTabRef = useRef<DisplayedSidebarTab | null>(null);
   const lastInteractionInRsbRef = useRef(false);
+  const lastInteractionGroupRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const handler = (e: Event) => {
       if (e.type === 'pointerdown') terminalFocusGenerationRef.current += 1;
       const target = e.target instanceof Element ? e.target : null;
       lastInteractionInRsbRef.current = Boolean(target?.closest(RSB_TERRITORY_SELECTOR));
+      lastInteractionGroupRef.current = target?.closest<HTMLElement>('[data-tab-group]') ?? null;
     };
     window.addEventListener('pointerdown', handler, true);
     window.addEventListener('wheel', handler, { capture: true, passive: true });
@@ -2173,8 +2192,22 @@ function MainLayoutContent() {
   useAppShortcut('close-tab-or-window', () => {
     const sessionId = rightSidebarSessionId;
     const activeEl = document.activeElement;
+    const focusIsOnElement = activeEl && activeEl !== document.body;
+    const group = focusIsOnElement
+      ? activeEl.closest<HTMLElement>('[data-tab-group]')
+      : lastInteractionGroupRef.current;
+    const focusedGroup = group?.isConnected && !group.closest('[inert]') ? group : null;
+    const groupId = focusedGroup?.dataset.tabGroup;
+    const onCloseError = (err: unknown) => {
+      applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
+    };
+    if (focusedGroup && isTabGroupId(groupId)) {
+      const tabId = focusedGroup.querySelector<HTMLElement>('[data-displayed-sidebar-tab]')
+        ?.dataset.displayedSidebarTab ?? null;
+      if (closeDisplayedSidebarTab({ sessionId, tabId }, sessionId, onCloseError, groupId)) return true;
+    }
     const userInRsb =
-      activeEl && activeEl !== document.body
+      focusIsOnElement
         ? Boolean(activeEl.closest(RSB_TERRITORY_SELECTOR))
         : lastInteractionInRsbRef.current;
     if (
@@ -2183,9 +2216,7 @@ function MainLayoutContent() {
       !isRightSidebarCollapsed &&
       !rightSidebarForceCollapsed &&
       userInRsb &&
-      closeDisplayedSidebarTab(rightSidebarActiveTabRef.current, sessionId, (err) => {
-        applicationMenuLog.warn('close sidebar tab via shortcut failed', err);
-      })
+      closeDisplayedSidebarTab(rightSidebarActiveTabRef.current, sessionId, onCloseError)
     ) {
       return true;
     }

@@ -43,8 +43,9 @@ import { sendLogs } from './logSink';
 import { resolveLogUploadTarget } from './logUploadTarget';
 import {
   clearCrashAutoUploadOverride,
+  isCrashAutoUploadCustomized,
   isCrashAutoUploadEnabled,
-  readCrashAutoUploadDisplayState,
+  isLogUploadSettingsReadable,
   refreshLogUploadSettingsFromDisk,
   setCrashAutoUploadEnabled,
 } from './logUploadSettingsStore';
@@ -146,7 +147,12 @@ const gateDeps: ConsentGateDeps = {
     }
     return readAnalyticsSettings().privacyConsentAccepted;
   },
-  readCrashAutoUploadEnabled: () => isCrashAutoUploadEnabled(),
+  readCrashAutoUploadEnabled: () => {
+    if (!isLogUploadSettingsReadable()) {
+      throw new Error('log-upload settings record is present but unreadable');
+    }
+    return isCrashAutoUploadEnabled();
+  },
 };
 
 const MANUAL_CONSENT_FILE = 'manual-log-upload-consent.json';
@@ -392,12 +398,11 @@ async function logUploadSettingsPayload(): Promise<LogUploadSettingsPayload> {
     : null;
   const manualConsent = privacyConsent === false ? await readManualConsent() : null;
   const channelDefault = readAutoDiagnosticsDefaultForDisplay();
-  const crashAutoUpload = readCrashAutoUploadDisplayState(channelDefault);
   return {
     targetConfigured,
     privacyConsentAccepted,
-    crashAutoUploadEnabled: crashAutoUpload.enabled,
-    crashAutoUploadCustomized: crashAutoUpload.customized,
+    crashAutoUploadEnabled: isCrashAutoUploadEnabled(channelDefault),
+    crashAutoUploadCustomized: isCrashAutoUploadCustomized(),
     autoDiagnosticsDefaultEnabled: channelDefault.enabled,
     autoDiagnosticsDefaultSource: channelDefault.source,
     manualUploadAvailable: targetConfigured &&

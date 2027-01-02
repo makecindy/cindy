@@ -1,4 +1,5 @@
 import { AppServerClient, AppServerRequestTimeoutError, AppServerResponseError } from './app-server/client.js';
+import { TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -55,6 +56,8 @@ import {
   type SendOptions,
   type StartSessionOptions,
   type TurnPermissionPolicy,
+  REPORT_UNKNOWN_TURN_OUTCOME,
+  TurnOutcomeUnknownError,
 } from '../base-agent.js';
 import type { AuthAdapter } from '../../interfaces/auth-adapter.js';
 import { ACCOUNT_PROVIDER_ID, CODEX_AUTH_ADAPTER_ENTRY_INPUTS, CODEX_AUTH_ADAPTER_INPUTS_BY_PATH } from './__tests__/authAdapterEntryInputs.js';
@@ -9084,6 +9087,68 @@ describe('CodexAgent fast mode service tier', () => {
       expect.objectContaining({ inputTokens: 20, outputTokens: 10, priceVariant: 'standard' }),
     ]);
     await handle.close();
+  });
+
+  it.each([
+    { name: 'written and timed out', written: true, unknown: true },
+    { name: 'explicitly refused', written: false, unknown: false },
+    { name: 'never requested', written: true, requested: false, unknown: false },
+    { name: 'stopped by signal', written: true, stop: 'signal', unknown: false },
+    { name: 'stopped by abort', written: true, stop: 'abort', unknown: false },
+    { name: 'force-retired after the write', written: true, retire: 'force', unknown: true },
+    { name: 'force-retired before the write', written: false, retire: 'force', unknown: false },
+    { name: 'transport lost after the write', written: true, retire: 'transport', unknown: true },
+    { name: 'started, then timed out', written: true, started: true, unknown: true },
+    { name: 'started, then force-retired', written: true, started: true, retire: 'force', unknown: true },
+    { name: 'started, then transport lost', written: true, started: true, retire: 'transport', unknown: true },
+    { name: 'timed out, then force-retired', written: true, late: 'force', unknown: true },
+    { name: 'timed out, then transport lost', written: true, late: 'transport', unknown: true },
+    { name: 'started and timed out, then force-retired', written: true, started: true, late: 'force', unknown: true },
+    { name: 'started and timed out, then transport lost', written: true, started: true, late: 'transport', unknown: true },
+  ])('reports the outcome of turn/start once: $name', async ({ written, requested = true, started, stop, retire, late, unknown }) => {
+    const agent = new CodexAgent(createDeps());
+    const start = deferred<unknown>();
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? start.promise : undefined);
+    const handle = await agent.startSession({ sessionId: 'session-turn-outcome', model: 'gpt-5.4', workingDir: '/repo' });
+    const events: AgentEvent[] = [];
+    const streamEnded = (async () => { for await (const event of handle.events()) events.push(event); })();
+    const stopper = new AbortController();
+    const sent = handle.send({ type: 'user', content: 'work' }, {
+      signal: stopper.signal, throwOnStartFailure: true, ...(requested ? { [REPORT_UNKNOWN_TURN_OUTCOME]: true as const } : {}),
+    }).then(() => undefined, (error: unknown) => error);
+    const call = () => host.request.mock.calls.find(([method]) => method === Method.TurnStart);
+    await waitForExpectation(() => expect(call()).toBeDefined());
+    const delivery = (call()![2] as { delivery?: { awaitingReply: boolean } }).delivery;
+    expect(delivery).toEqual(requested ? { awaitingReply: false } : undefined);
+    if (delivery) delivery.awaitingReply = written;
+    if (stop === 'signal') stopper.abort();
+    if (stop === 'abort') await handle.abort();
+    const loseHost = (kind?: string) => {
+      if (kind === 'force') host.getThreadHandlers()!.hostForcedRetire!({ reason: 'host exited' });
+      if (kind === 'transport') host.getThreadHandlers()!.error!({
+        threadId: 'start-thread-id', turnId: '', willRetry: false, scope: 'transport', error: { message: 'host exited' },
+      });
+    };
+    if (started) host.getThreadHandlers()!.turnStarted!({ threadId: 'start-thread-id', turn: { id: 'turn-lost', status: 'inProgress' } } as never);
+    loseHost(retire);
+    start.reject(new Error('codex app-server turn/start timed out after 60000ms: 429 usage limit, network error'));
+    const failure = await sent;
+    loseHost(late);
+    expect(handle.isTurnRunning!()).toBe(false);
+    await handle.close();
+    await streamEnded;
+
+    const errors = events.filter(event => event.type === 'error');
+    if (!unknown) {
+      expect(failure).not.toBeInstanceOf(TurnOutcomeUnknownError);
+      for (const event of errors) expect(event.data).not.toHaveProperty('reason', TURN_OUTCOME_UNKNOWN_REASON);
+      return;
+    }
+    expect(failure).toBeInstanceOf(TurnOutcomeUnknownError);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.data).toMatchObject({
+      isTerminal: true, message: TURN_OUTCOME_UNKNOWN_MESSAGE, reason: TURN_OUTCOME_UNKNOWN_REASON,
+    });
   });
 
   it('calibrates the accepted tier before replaying buffered usage notifications', async () => {
@@ -33217,7 +33282,11 @@ describe('CodexAgent turn lifecycle', () => {
     }
   });
 
-  it('preserves structured Codex error info when failed turn only reports it on turn/completed', async () => {
+  it.each([
+    { message: 'context window exceeded', codexErrorInfo: 'contextWindowExceeded' },
+    { message: 'HTTP 400 Bad Request', codexErrorInfo: 'badRequest',
+      additionalDetails: '{"error":{"code":"context_length_exceeded","message":"PRIVATE_DETAIL"}}' },
+  ] as const)('preserves structured Codex error info when failed turn only reports it on turn/completed ($codexErrorInfo)', async error => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
     const handle = await agent.startSession({
@@ -33236,23 +33305,23 @@ describe('CodexAgent turn lifecycle', () => {
       turn: {
         id: 'turn-1',
         status: 'failed',
-        error: {
-          message: 'context window exceeded',
-          codexErrorInfo: 'contextWindowExceeded',
-        },
+        error,
       },
     });
 
-    expect(await nextEvent(iterator)).toMatchObject({
+    const failure = await nextEvent(iterator);
+    expect(failure).toMatchObject({
       type: 'error',
       data: {
-        message: 'context window exceeded',
-        codexErrorInfo: 'contextWindowExceeded',
+        message: error.message,
+        codexErrorInfo: error.codexErrorInfo,
         reason: 'context-overflow',
         isTerminal: true,
       },
     });
-    expect(await nextEvent(iterator)).toMatchObject({ type: 'done' });
+    const done = await nextEvent(iterator);
+    expect(done).toMatchObject({ type: 'done' });
+    expect(JSON.stringify([failure, done])).not.toContain('PRIVATE_DETAIL');
     await handle.close();
   });
   it('does NOT emit a fallback error for an interrupted turn without error message', async () => {
@@ -44662,6 +44731,7 @@ describe('CodexAgent compaction storm escalation', () => {
     turnId: string,
     seq: number,
     command: string,
+    status: 'completed' | 'failed' = 'completed',
   ): void {
     handlers.itemStarted?.({
       threadId: 'start-thread-id',
@@ -44673,7 +44743,7 @@ describe('CodexAgent compaction storm escalation', () => {
       turnId,
       item: {
         id: `cmd-${seq}`, type: 'commandExecution', command, cwd: '/repo',
-        status: 'completed', aggregatedOutput: 'segment done', exitCode: 0,
+        status, aggregatedOutput: 'segment done', exitCode: status === 'completed' ? 0 : 1,
       },
     } as never);
   }
@@ -44799,6 +44869,53 @@ describe('CodexAgent compaction storm escalation', () => {
       host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
     ).toBe(false);
     await handle.close();
+  });
+
+  it('连续压缩完成之间没有有效用量时保留本段进展，但不豁免后续停滞', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-progress-before-valid-usage',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      const turnId = 'turn-1';
+      const seen = collectEvents(handle);
+      await handle.send({ type: 'user', content: 'go' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: turnId } } as never);
+
+      const window = 200_000;
+      const pushCompactionBurst = (seq: number, command?: string, status?: 'completed' | 'failed') => {
+        const pre = 150_000 + seq * 100;
+        pushUsageTokens(handlers, turnId, pre, { window, outputTokens: 64 });
+        if (command) pushCompletedCommand(handlers, turnId, seq * 2, command, status);
+        pushCompactionBoundary(handlers, turnId, seq * 2);
+        pushUsageSnapshot(handlers, turnId, pre, usageTotal, { window, outputTokens: 64 });
+        if (command) pushCompletedCommand(handlers, turnId, seq * 2 + 1, command, status);
+        pushUsageTokens(handlers, turnId, 0, { window });
+        pushCompactionBoundary(handlers, turnId, seq * 2 + 1);
+        pushUsageTokens(handlers, turnId, pre + 100, { window });
+      };
+
+      for (const seq of [0, 1, 2]) pushCompactionBurst(seq, `cat sample-${seq}.txt`);
+      await flushEvents();
+      const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+      expect(findStormError(seen)).toBeUndefined();
+      expect(interrupts()).toHaveLength(0);
+      expect(seen.filter((event) => event.type === 'compact_boundary')).toHaveLength(6);
+
+      pushCompactionBurst(3, 'cat sample-2.txt');
+      pushCompactionBurst(4, 'cat missing.txt', 'failed');
+      pushCompactionBurst(5);
+      await flushEvents();
+      expect(findStormError(seen)?.data).toMatchObject({ isTerminal: true });
+      expect(interrupts()).toHaveLength(1);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('长轮次分段音频处理回放: 窗口内略涨且每段不同工具完成时不中断', async () => {

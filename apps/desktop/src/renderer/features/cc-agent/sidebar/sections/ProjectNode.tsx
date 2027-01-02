@@ -535,7 +535,7 @@ const ProjectHeader = memo(function ProjectHeader({
                   e.preventDefault();
                   void commitRename();
                 }
-                if (e.key === 'Escape') {
+                if (e.key === 'Escape' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
                   e.preventDefault();
                   if (renamePhaseRef.current === 'editing') updateRenamePhase('idle');
                 }

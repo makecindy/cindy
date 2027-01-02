@@ -105,7 +105,7 @@ export function isContextOverflowErrorMessage(message: string): boolean {
   return CONTEXT_OVERFLOW_RE.test(message) || CONTEXT_OVERFLOW_SHORT_CODE_RE.test(message) || llamaContextSizeRejection(message) !== undefined;
 }
 
-const REQUEST_BODY_TOO_LARGE_STATUS_RE = /^(?:HTTP\s+)?413[\s:]+(.+)$/is;
+const REQUEST_BODY_TOO_LARGE_STATUS_PREFIX_RE = /^(?:HTTP\s+)?413[\s:]+/i;
 export const REQUEST_BODY_TOO_LARGE_PHRASE_RE =
   /^(?:(?:request(?: body| entity)?|payload) too large|the upstream request is too large|(?:failed to buffer the request body:\s*)?length limit exceeded|upstream rejected this request as too large|request text exceeds the local 32 mib request budget(?: after image recovery)?)\.?$/i;
 
@@ -190,8 +190,9 @@ export function isRecoveredRequestBodyTooLargeErrorMessage(message: string): boo
 export function isRequestBodyTooLargeRejection(raw: string): boolean {
   const text = raw.trim();
   if (isPiRequestBodyLimitDetail(text)) return true;
-  const body = REQUEST_BODY_TOO_LARGE_STATUS_RE.exec(text)?.[1];
-  if (!body) return false;
+  const status = REQUEST_BODY_TOO_LARGE_STATUS_PREFIX_RE.exec(text);
+  if (!status) return false;
+  const body = text.slice(status[0].length);
   if (/^request_too_large\b/i.test(body) || REQUEST_BODY_TOO_LARGE_PHRASE_RE.test(body)) {
     return true;
   }

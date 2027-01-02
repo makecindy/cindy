@@ -15,10 +15,11 @@
   "imPersonalChannel:get": "58fa309d12b16d38",
   "imPersonalChannel:set-companion": "ed84c2de9c350809",
   "imPersonalChannel:set-project": "6d32480b901648f4",
-  "maker:hook-control:cancel-pending-bind": "4c3f63f16693ced7",
-  "maker:hook-control:provider-bind-cancel": "66046e8feae8f0bc",
-  "maker:hook-control:provider-bind-select": "46fe3c6f7b2381a8",
-  "maker:hook-control:provider-bind-start": "3982745a8cd3d77b",
+  "maker:hook-control:cancel-pending-bind": "9d944b2526087145",
+  "maker:hook-control:provider-bind-cancel": "f5b8f61eadbc641c",
+  "maker:hook-control:provider-bind-confirm": "8ba3dd21587aca89",
+  "maker:hook-control:provider-bind-select": "63675c37abe83cd0",
+  "maker:hook-control:provider-bind-start": "dbac143dbec4f8e5",
   "maker:hook-control:telegram-groups-list": "28fc039f7ce95dbf",
   "telegramBot:check-session-auth": "6d1d7ea35cd63978"
 }

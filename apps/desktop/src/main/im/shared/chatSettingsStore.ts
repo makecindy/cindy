@@ -13,6 +13,8 @@ import {
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
 import {
+  isImDefaultEffort,
+  type ImDefaultEffort,
   isImDefaultPermissionMode,
   type ImDefaultPermissionMode,
 } from '../../../shared/imDefaultSettings.js';
@@ -31,6 +33,7 @@ export interface StoredImChatSettings {
   name: string | null;
   projectDir: string | null;
   route: ImChatRoute | null;
+  inheritedEffort?: ImDefaultEffort;
   permissionMode: ImDefaultPermissionMode | null;
   members: boolean | null;
   memberPermission?: 'all';
@@ -47,11 +50,13 @@ interface StoredBot {
 interface StoredDocument {
   version: typeof VERSION;
   bots: Record<string, StoredBot>;
+  damaged?: true;
 }
 
 export interface ImChatSettingsUpdate {
   projectDir?: string | null;
   route?: ImChatRoute | null;
+  inheritedEffort?: ImDefaultEffort;
   permissionMode?: ImDefaultPermissionMode | null;
   members?: boolean | null;
   memberPermission?: ImChatMemberPermission | null;
@@ -80,6 +85,7 @@ function hasContent(entry: StoredImChatSettings): boolean {
   return Boolean(
     entry.projectDir
     || entry.route
+    || entry.inheritedEffort
     || entry.permissionMode
     || entry.members !== null
     || entry.memberPermission
@@ -97,6 +103,7 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     projectDir: typeof r.projectDir === 'string' && path.isAbsolute(r.projectDir)
       ? normalizeWorkingDirForStorage(r.projectDir) : null,
     route: r.route === undefined || r.route === null ? null : parseImChatRoute(r.route),
+    ...(r.route == null && isImDefaultEffort(r.inheritedEffort) ? { inheritedEffort: r.inheritedEffort } : {}),
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
     ...(r.receiveTopicVideos === true ? { receiveTopicVideos: true } : {}),
     members: typeof r.members === 'boolean' ? r.members : null,
@@ -107,10 +114,33 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
   return hasContent(entry) ? entry : null;
 }
 
+function isRecord(raw: unknown): raw is Record<string, unknown> {
+  return Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw);
+}
+
+function isIntactBot(channel: ImChatSettingsChannel, bot: unknown): boolean {
+  return isRecord(bot)
+    && (bot.seeded === undefined || typeof bot.seeded === 'boolean')
+    && isRecord(bot.groups)
+    && Object.entries(bot.groups).every(([chatId, entry]) => isImChatSettingsKey(channel, chatId)
+      && isRecord(entry)
+      && (entry.members === undefined || entry.members === null || typeof entry.members === 'boolean'));
+}
+
+function isIntactDocument(channel: ImChatSettingsChannel, raw: Record<string, unknown>): boolean {
+  return raw.version === VERSION
+    && raw.damaged === undefined
+    && isRecord(raw.bots)
+    && Object.entries(raw.bots).every(([botId, bot]) => BOT_ID_RE.test(botId) && isIntactBot(channel, bot));
+}
+
 function normalizeDocument(channel: ImChatSettingsChannel, raw: unknown): StoredDocument {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('IM_CHAT_SETTINGS_CORRUPT');
-  const bots = (raw as Record<string, unknown>).bots;
-  const doc = emptyDocument();
+  if (!isRecord(raw)) throw new Error('IM_CHAT_SETTINGS_CORRUPT');
+  const bots = raw.bots;
+  const doc: StoredDocument = {
+    ...emptyDocument(),
+    ...(isIntactDocument(channel, raw) ? {} : { damaged: true as const }),
+  };
   if (!bots || typeof bots !== 'object' || Array.isArray(bots)) return doc;
   for (const [botId, bot] of Object.entries(bots as Record<string, unknown>)) {
     if (!BOT_ID_RE.test(botId) || !bot || typeof bot !== 'object') continue;
@@ -135,6 +165,12 @@ function readDocumentStrict(channel: ImChatSettingsChannel, rootPath?: string): 
   const text = readAtomicFileSync(filePath(channel, rootPath));
   if (text === null) return emptyDocument();
   return normalizeDocument(channel, JSON.parse(text));
+}
+
+function readIntactDocument(channel: ImChatSettingsChannel, rootPath?: string): StoredDocument {
+  const doc = readDocumentStrict(channel, rootPath);
+  if (doc.damaged) throw new Error('IM_CHAT_SETTINGS_CORRUPT');
+  return doc;
 }
 
 const cache = new Map<ImChatSettingsChannel, { file: string; identity: string; doc: StoredDocument }>();
@@ -195,6 +231,16 @@ export function listImChatSettings(
   return Object.entries(groups).map(([chatId, settings]) => ({ chatId, settings: copyEntry(settings) }));
 }
 
+export function imChatMembersOffBotIds(channel: ImChatSettingsChannel, rootPath?: string): Map<string, string[]> {
+  const offByChat = new Map<string, string[]>();
+  for (const [botId, bot] of Object.entries(readIntactDocument(channel, rootPath).bots)) {
+    for (const [chatId, settings] of Object.entries(bot.groups)) {
+      if (settings.members === false) offByChat.set(chatId, [...offByChat.get(chatId) ?? [], botId]);
+    }
+  }
+  return offByChat;
+}
+
 export function isImChatMembersSeeded(channel: ImChatSettingsChannel, botId: string, rootPath?: string): boolean {
   if (!BOT_ID_RE.test(botId)) return false;
   return readDocument(channel, rootPath).bots[botId]?.seeded === true;
@@ -225,6 +271,7 @@ export function writeImChatSettings(
   name: string | null,
   rootPath?: string,
   assertWriter?: () => void,
+  membersOffFor: readonly string[] = [],
 ): StoredImChatSettings | null {
   if (!BOT_ID_RE.test(botId) || !isImChatSettingsKey(channel, chatId)) throw new Error('IM_CHAT_SETTINGS_INVALID');
   const doc = readDocumentStrict(channel, rootPath);
@@ -240,7 +287,9 @@ export function writeImChatSettings(
       : update.memberPermission === 'all'
         ? 'all' as const
         : undefined;
+  const inheritedEffort = update.route === undefined ? previous?.inheritedEffort : update.route === null ? update.inheritedEffort : undefined;
   const next: StoredImChatSettings = {
+    ...(inheritedEffort ? { inheritedEffort } : {}),
     name: (name?.trim() || previous?.name || null)?.slice(0, MAX_NAME_LENGTH) ?? null,
     projectDir: update.projectDir === undefined
       ? previous?.projectDir ?? null
@@ -263,8 +312,14 @@ export function writeImChatSettings(
   if (Object.keys(nextGroups).length > 0 || bot?.seeded) {
     bots[botId] = { groups: nextGroups, ...(bot?.seeded ? { seeded: true as const } : {}) };
   } else delete bots[botId];
+  for (const otherId of membersOffFor) {
+    if (otherId === botId || !BOT_ID_RE.test(otherId)) continue;
+    const other = bots[otherId];
+    const entry = normalizeEntry({ ...other?.groups[chatId], members: false });
+    if (entry) bots[otherId] = { ...other, groups: { ...other?.groups, [chatId]: entry } };
+  }
   assertWriter?.();
-  writeDocument(channel, { version: VERSION, bots }, rootPath);
+  writeDocument(channel, { ...doc, bots }, rootPath);
   return keep ? next : null;
 }
 
@@ -273,20 +328,22 @@ export function seedImChatMembers(
   botId: string,
   chats: ReadonlyArray<{ chatId: string; name: string | null }>,
   rootPath?: string,
+  assertWriter?: () => void,
 ): void {
   if (!BOT_ID_RE.test(botId)) return;
-  const doc = readDocumentStrict(channel, rootPath);
+  const doc = readIntactDocument(channel, rootPath);
   const bot = doc.bots[botId];
   if (bot?.seeded) return;
   const groups = { ...(bot?.groups ?? {}) };
   for (const chat of chats) {
-    if (!isImChatId(channel, chat.chatId) || Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) continue;
+    if (!isImChatId(channel, chat.chatId)) continue;
     const previous = groups[chat.chatId];
-    if (previous && previous.members !== null) continue;
+    if (previous ? previous.members !== null : Object.keys(groups).length >= MAX_IM_CHAT_SETTINGS) continue;
     groups[chat.chatId] = {
       name: previous?.name ?? (chat.name?.trim().slice(0, MAX_NAME_LENGTH) || null),
       projectDir: previous?.projectDir ?? null,
       route: previous?.route ?? null,
+      ...(previous?.inheritedEffort ? { inheritedEffort: previous.inheritedEffort } : {}),
       permissionMode: previous?.permissionMode ?? null,
       ...(previous?.receiveTopicVideos ? { receiveTopicVideos: true } : {}),
       members: true,
@@ -294,6 +351,7 @@ export function seedImChatMembers(
       memberLimit: previous?.memberLimit ?? null,
     };
   }
+  assertWriter?.();
   writeDocument(channel, { version: VERSION, bots: { ...doc.bots, [botId]: { groups, seeded: true } } }, rootPath);
 }
 

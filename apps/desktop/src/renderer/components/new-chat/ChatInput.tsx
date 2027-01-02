@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
 import { TaskPetInput } from '@/cindy-brain/ComposerPetSlot';
@@ -111,6 +112,7 @@ import {
 } from './composerAtCompletionRange';
 
 const NONE_TRIGGER: TriggerState = { kind: 'none' };
+const EMPTY_AT_STATE: AtPanelState = { kind: 'ready', items: [], truncated: false };
 let activePermissionShortcutToastId: string | null = null;
 
 import { cn } from '@/lib/utils';
@@ -156,6 +158,7 @@ import {
   clearDraft as clearComposerDraft,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
+  invalidateEditedComposerSuggestion,
   markComposerVoiceDictation,
   restoreRemoteOptimisticDraft,
   setComposerDraftImeComposing,
@@ -622,8 +625,15 @@ interface ChatInputProps {
   modelPickerOnly?: boolean;
   modelPickerRequest?: number;
   onModelPickerRequestConsumed?: (nonce: number) => void;
-  onModelPickerIdleClose?: () => void;
-  onModelPickerSelectionApplied?: (options?: { expectedSwitchRevision?: number }) => void | Promise<void>;
+  onModelPickerIdleClose?: (info?: {
+    hasPendingSelection?: boolean;
+    requestNonce?: number;
+  }) => void;
+  onModelPickerSelectionApplied?: (options: {
+    requestNonce: number;
+    expectedSwitchRevision?: number;
+    directSelectionApplied?: boolean;
+  }) => void | Promise<void>;
   onSend: (
     message: string,
     model: string,
@@ -702,7 +712,8 @@ interface ChatInputProps {
   manualCompacting?: boolean;
   isStreaming?: boolean;
   isAgentBusy?: boolean;
-  onStop?: () => void;
+  isSendStarting?: boolean;
+  onStop?: (trigger: TurnStopTrigger) => void;
   onBeforeVoiceInputStart?: () => boolean | Promise<boolean>;
   onStartVoiceConversation?: () => void;
   voiceConversationDisabled?: boolean;
@@ -1038,6 +1049,7 @@ export function ChatInput({
   manualCompacting = false,
   isStreaming = false,
   isAgentBusy,
+  isSendStarting = false,
   onStop,
   onBeforeVoiceInputStart,
   onStartVoiceConversation,
@@ -1308,16 +1320,19 @@ export function ChatInput({
     });
   }, [credentialFailureKey, deviceLinkDeviceId, sessionId, t]);
   const showStopButton = isAgentBusy ?? isStreaming;
+  const canStop = showStopButton || isSendStarting;
   const { confirm: confirmDialog } = useConfirmDialog();
 
   const voiceInputHandleUndoKeyDownRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
   const onStopRef = useRef(onStop);
   onStopRef.current = onStop;
   const handleStop = useCallback(() => {
-    onStop?.();
+    onStop?.('stop-button');
   }, [onStop]);
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
+  const canStopRef = useRef(canStop);
+  canStopRef.current = canStop;
   const visibleQueue = pendingQueue?.filter((item) => !isHiddenPendingQueueClientId(item.clientId)) ?? [];
   const visibleQueueHead = visibleQueue[0];
   const visibleQueueHeld = queueHoldPerMessage
@@ -2506,9 +2521,9 @@ export function ChatInput({
             onQueueEditCancelRef.current();
             return true;
           }
-          if (showStopButtonRef.current && onStopRef.current) {
+          if (canStopRef.current && onStopRef.current) {
             event.preventDefault();
-            onStopRef.current();
+            onStopRef.current('escape-key');
             return true;
           }
           return false;
@@ -2732,6 +2747,7 @@ export function ChatInput({
         return;
       }
       if (transaction.docChanged && composerDocIsEmpty(ed.state.doc)) clearComposerVoiceDictation(sk);
+      if (transaction.docChanged) invalidateEditedComposerSuggestion(sk, transaction.before, ed.state.doc);
       const dataOwnerAtSchedule = editorDataOwnerRef.current;
       draftSaveSchedulerRef.current?.schedule(() => {
         if (storageKeyForDraftRef.current !== sk) return;
@@ -3205,6 +3221,11 @@ export function ChatInput({
       onStartFeedback: voiceInputSettings.playInteractionSound ? playVoiceInputStartCue : undefined,
     });
   }, [onBeforeVoiceInputStart, voiceInput.start, voiceInputSettings.playInteractionSound]);
+
+  const handleVoiceInputButtonStart = useCallback((): boolean => {
+    if (editor && !editor.isDestroyed && editor.isEditable && !editor.isFocused) editor.view.focus();
+    return handleVoiceInputStart();
+  }, [editor, handleVoiceInputStart]);
 
   const playVoiceInputEndCueNow = useCallback(() => {
     if (!voiceInputSettings.playInteractionSound) return;
@@ -4661,6 +4682,13 @@ export function ChatInput({
   );
 
   const [atState, setAtState] = useState<AtPanelState>({ kind: 'loading' });
+  const latestAtStateRef = useRef(atState);
+  const updateAtState = useCallback((next: AtPanelState | ((prev: AtPanelState) => AtPanelState)) => {
+    const resolved = typeof next === 'function' ? next(latestAtStateRef.current) : next;
+    if (resolved === latestAtStateRef.current) return;
+    latestAtStateRef.current = resolved;
+    setAtState(resolved);
+  }, []);
   const atScanSeqRef = useRef(0);
   const [atRequestSource] = useState(() => crypto.randomUUID());
   const atLastScanQueryRef = useRef('');
@@ -4677,22 +4705,25 @@ export function ChatInput({
 
   const runAtScan = useCallback(
     (query?: string, reservedSeq?: number) => {
+      const normalizedQuery = query?.trim() ?? '';
       if (isRemoteSession) {
         atScanSeqRef.current += 1;
-        setAtState({ kind: 'ready', items: [], truncated: false });
+        atLastScanQueryRef.current = normalizedQuery;
+        updateAtState(EMPTY_AT_STATE);
         return;
       }
       const remoteDeviceId =
         deviceLinkDeviceId ?? (sessionId ? getSessionDeviceId(sessionId) : undefined);
       if (isSharedTaskPeer(remoteDeviceId)) {
         atScanSeqRef.current += 1;
-        setAtState({ kind: 'ready', items: [], truncated: false });
+        atLastScanQueryRef.current = normalizedQuery;
+        updateAtState(EMPTY_AT_STATE);
         return;
       }
-      const normalizedQuery = query?.trim() ?? '';
       if (remoteDeviceId && !workingDir?.trim() && !normalizedQuery) {
         atScanSeqRef.current += 1;
-        setAtState({ kind: 'ready', items: [], truncated: false });
+        atLastScanQueryRef.current = normalizedQuery;
+        updateAtState(EMPTY_AT_STATE);
         return;
       }
       const seq = reservedSeq ?? ++atScanSeqRef.current;
@@ -4704,11 +4735,12 @@ export function ChatInput({
         ? peekCachedAtBaseScan(workingDir ?? '', paletteAgentKind, remoteDeviceId, includeLocalContext, scanOwner)
         : null;
       atLastScanQueryRef.current = normalizedQuery;
-      setAtState((prev) => {
+      updateAtState((prev) => {
         if (prev.kind === 'ready' && normalizedQuery) {
-          return { ...prev, searching: true };
+          return prev.searching ? prev : { ...prev, searching: true };
         }
         if (cachedBase) {
+          if (prev.kind === 'ready' && prev.searching && prev.items === cachedBase.items) return prev;
           return {
             kind: 'ready',
             items: cachedBase.items,
@@ -4717,7 +4749,7 @@ export function ChatInput({
             searching: true,
           };
         }
-        return { kind: 'loading' };
+        return prev.kind === 'loading' ? prev : { kind: 'loading' };
       });
       scanAtResources(
         workingDir ?? '',
@@ -4733,7 +4765,7 @@ export function ChatInput({
           unnamedLabel: t('ccAgent.common.unnamedSession'),
           onPartial: (partial) => {
             if (atScanSeqRef.current !== seq || !partial.success) return;
-            setAtState((prev) => ({
+            updateAtState((prev) => ({
               kind: 'ready',
               items:
                 preservePreviousItems && prev.kind === 'ready'
@@ -4749,9 +4781,9 @@ export function ChatInput({
           if (atScanSeqRef.current !== seq) return;
           if (!res.success) {
             if (!cachedBase) {
-              setAtState({ kind: 'error', message: res.error ?? 'scan failed' });
+              updateAtState({ kind: 'error', message: res.error ?? 'scan failed' });
             } else {
-              setAtState({
+              updateAtState({
                 kind: 'ready',
                 items: cachedBase.items,
                 warning: cachedBase.error,
@@ -4763,7 +4795,7 @@ export function ChatInput({
           if (!normalizedQuery) {
             rememberAtBaseScan(workingDir ?? '', paletteAgentKind, remoteDeviceId, includeLocalContext, res, scanOwner);
           }
-          setAtState({
+          updateAtState({
             kind: 'ready',
             items: res.items,
             warning: res.error,
@@ -4773,10 +4805,10 @@ export function ChatInput({
         .catch((err: unknown) => {
           if (atScanSeqRef.current !== seq) return;
           const m = err instanceof Error ? err.message : String(err);
-          setAtState({ kind: 'error', message: m });
+          updateAtState({ kind: 'error', message: m });
         });
     },
-    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, atRequestSource, t],
+    [workingDir, paletteAgentKind, isRemoteSession, sessionId, deviceLinkDeviceId, atRequestSource, t, updateAtState],
   );
 
   const syntheticAtQuery = useMemo(
@@ -4999,25 +5031,23 @@ export function ChatInput({
     : slashFocus;
   const inlineFrom = inlineSkill ? trigger.from : null;
   const inlineQuery = inlineSkill ? trigger.query : null;
-  useEffect(() => setInlineFocus(null), [inlineFrom, inlineQuery]);
+  useEffect(() => {
+    if (inlineFocus !== null) setInlineFocus(null);
+  }, [inlineFrom, inlineQuery]);
   const [atFocus, setAtFocus] = useState(0);
 
-  useEffect(() => {
-    setSlashFocus((current) =>
-      current >= filteredCommands.length ||
-      (filteredCommands[current] && isSlashCommandUnavailable(filteredCommands[current]))
-        ? firstAvailableSlashCommandIndex(filteredCommands)
-        : current,
-    );
-  }, [filteredCommands]);
-  useEffect(() => {
-    if (
-      atFocus >= filteredAt.length ||
-      (filteredAt[atFocus] && isComposerSuggestionEntryDisabled(filteredAt[atFocus]))
-    ) {
-      setAtFocus(firstEnabledSuggestionIndex(filteredAt));
-    }
-  }, [filteredAt, atFocus]);
+  const validSlashFocus =
+    slashFocus >= filteredCommands.length ||
+    (filteredCommands[slashFocus] && isSlashCommandUnavailable(filteredCommands[slashFocus]))
+      ? firstAvailableSlashCommandIndex(filteredCommands)
+      : slashFocus;
+  if (validSlashFocus !== slashFocus) setSlashFocus(validSlashFocus);
+  const validAtFocus =
+    atFocus >= filteredAt.length ||
+    (filteredAt[atFocus] && isComposerSuggestionEntryDisabled(filteredAt[atFocus]))
+      ? firstEnabledSuggestionIndex(filteredAt)
+      : atFocus;
+  if (validAtFocus !== atFocus) setAtFocus(validAtFocus);
   useEffect(() => {
     if (atQueryScanTimerRef.current !== null) {
       window.clearTimeout(atQueryScanTimerRef.current);
@@ -5028,7 +5058,7 @@ export function ChatInput({
     if (normalizedQuery === atLastScanQueryRef.current) return;
     atLastScanQueryRef.current = normalizedQuery;
     const seq = ++atScanSeqRef.current;
-    setAtState((prev) => (prev.kind === 'ready' ? { ...prev, searching: true } : prev));
+    updateAtState((prev) => (prev.kind === 'ready' && !prev.searching ? { ...prev, searching: true } : prev));
     atQueryScanTimerRef.current = window.setTimeout(
       () => {
         atQueryScanTimerRef.current = null;
@@ -5048,14 +5078,14 @@ export function ChatInput({
   const [suppressedAtAt, setSuppressedAtAt] = useState<number | null>(null);
   useEffect(() => {
     if (trigger.kind === 'none') {
-      setSuppressedSlashAt(null);
-      setSuppressedAtAt(null);
+      if (suppressedSlashAt !== null) setSuppressedSlashAt(null);
+      if (suppressedAtAt !== null) setSuppressedAtAt(null);
       return;
     }
-    if (trigger.kind === 'slash' && suppressedSlashAt !== trigger.from) {
+    if (trigger.kind === 'slash' && suppressedSlashAt !== null && suppressedSlashAt !== trigger.from) {
       setSuppressedSlashAt(null);
     }
-    if (trigger.kind === 'at' && suppressedAtAt !== trigger.from) {
+    if (trigger.kind === 'at' && suppressedAtAt !== null && suppressedAtAt !== trigger.from) {
       setSuppressedAtAt(null);
     }
   }, [trigger, suppressedSlashAt, suppressedAtAt]);
@@ -7329,10 +7359,12 @@ export function ChatInput({
       expectedRevision?: number,
       effort?: Effort,
       fastMode?: boolean | 'ultrafast',
+      onSelectionApplied?: () => void,
     ) => void | boolean | Promise<void | boolean>;
     byModel: (
       modelId: string,
       expectedRevision?: number,
+      onSelectionApplied?: () => void,
     ) => void | boolean | Promise<void | boolean>;
   }>({ byProvider: () => {}, byModel: () => {} });
   const performAgentSwitch = useCallback(
@@ -7347,6 +7379,7 @@ export function ChatInput({
         agentDeviceId?: string | null;
         thinking?: boolean;
         onSwitchStaged?: (revision: number) => void;
+        onSelectionApplied?: () => void;
       },
     ): Promise<boolean> => {
       if (!sessionId || settingsLocked) return false;
@@ -7582,8 +7615,13 @@ export function ChatInput({
                 result.sameEngineRevision,
                 newEffort,
                 targetFast,
+                overrides?.onSelectionApplied,
               )
-            : await sameEngineReselectRef.current.byModel(newModelId, result.sameEngineRevision);
+            : await sameEngineReselectRef.current.byModel(
+                newModelId,
+                result.sameEngineRevision,
+                overrides?.onSelectionApplied,
+              );
           if (applied === false) return false;
           makerChatStore.clearAgentSwitchIntent(sourceSessionId);
           return true;
@@ -7614,6 +7652,7 @@ export function ChatInput({
         if (!result.engineReady) {
           toast.error(t('newChat.chatInput.agentSwitch.engineNotReady'), { duration: 4000 });
         }
+        overrides?.onSelectionApplied?.();
         return true;
       } catch (err) {
         toast.error(
@@ -7659,19 +7698,9 @@ export function ChatInput({
   const performAgentSwitchRef = useRef(performAgentSwitch);
   performAgentSwitchRef.current = performAgentSwitch;
 
-  const intentTargetAgent = agentSwitchIntent?.target ?? null;
-  const sessionEngineFilter = useMemo(() => {
-    if (!unifiedModelPanelEnabled) return undefined;
-    if (!sessionId || !vendorKey || remoteHostId || !sessionAgentSwitchSupported) return undefined;
-    const currentAgent = runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey);
-    if (!currentAgent) return undefined;
-    return {
-      currentAgent,
-      runtimeAgent: runtimeAgentKind ?? undefined,
-      ...(intentTargetAgent && intentTargetAgent !== currentAgent
-        ? { pendingTarget: intentTargetAgent }
-        : {}),
-      onCrossEngineSelect: async ({
+  const performCrossEngineSelect = useCallback(
+    async (
+      {
         providerId,
         modelId,
         targetAgent,
@@ -7685,32 +7714,55 @@ export function ChatInput({
         effort: Effort | '';
         fast?: boolean | 'ultrafast';
         favoriteUid?: string | null;
-      }): Promise<boolean> => {
-        const applied = await performAgentSwitchRef.current(
-          targetAgent,
-          modelId,
-          providerId,
-          effort || fast !== undefined
-            ? {
-                ...(effort ? { effort } : {}),
-                ...(fast !== undefined ? { fastMode: fast } : {}),
-              }
-            : undefined,
-        );
-        if (applied) {
-          setSessionFavoriteAnchor(
-            favoriteUid
-              ? {
-                  uid: favoriteUid,
-                  wireModelId: modelId,
-                  engine: agentKindToVendor(targetAgent),
-                  providerId,
-                }
-              : null,
-          );
-        }
-        return applied;
       },
+      onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
+    ): Promise<boolean> => {
+      const overrides = effort || fast !== undefined || onSwitchStaged || onSelectionApplied
+        ? {
+            ...(effort ? { effort } : {}),
+            ...(fast !== undefined ? { fastMode: fast } : {}),
+            ...(onSwitchStaged ? { onSwitchStaged } : {}),
+            ...(onSelectionApplied ? { onSelectionApplied } : {}),
+          }
+        : undefined;
+      const applied = await performAgentSwitchRef.current(
+        targetAgent,
+        modelId,
+        providerId,
+        overrides,
+      );
+      if (applied) {
+        setSessionFavoriteAnchor(
+          favoriteUid
+            ? {
+                uid: favoriteUid,
+                wireModelId: modelId,
+                engine: agentKindToVendor(targetAgent),
+                providerId,
+              }
+            : null,
+        );
+      }
+      return applied;
+    },
+    [setSessionFavoriteAnchor],
+  );
+
+  const intentTargetAgent = agentSwitchIntent?.target ?? null;
+  const sessionEngineFilter = useMemo(() => {
+    if (!unifiedModelPanelEnabled) return undefined;
+    if (!sessionId || !vendorKey || remoteHostId || !sessionAgentSwitchSupported) return undefined;
+    const currentAgent = runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey);
+    if (!currentAgent) return undefined;
+    return {
+      currentAgent,
+      runtimeAgent: runtimeAgentKind ?? undefined,
+      ...(intentTargetAgent && intentTargetAgent !== currentAgent
+        ? { pendingTarget: intentTargetAgent }
+        : {}),
+      onCrossEngineSelect: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
+        performCrossEngineSelect(args),
     };
   }, [
     unifiedModelPanelEnabled,
@@ -7720,7 +7772,7 @@ export function ChatInput({
     remoteHostId,
     runtimeAgentKind,
     sessionAgentSwitchSupported,
-    setSessionFavoriteAnchor,
+    performCrossEngineSelect,
   ]);
 
   const sessionRemoteAgentOptions = useMemo<RemoteAgentSelectorOptions | undefined>(() => {
@@ -7892,14 +7944,18 @@ export function ChatInput({
       newModelId: string,
       expectedAgentSwitchRevision?: number,
       onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
     ) => {
       if (settingsLocked) return false;
       if (sessionId && sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind &&
           expectedAgentSwitchRevision === undefined) {
         const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId));
-        return onSwitchStaged
+        return onSwitchStaged || onSelectionApplied
           ? performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
-            intent ? intent.providerId : effectiveSourceId ?? null, { onSwitchStaged })
+            intent ? intent.providerId : effectiveSourceId ?? null, {
+              ...(onSwitchStaged ? { onSwitchStaged } : {}),
+              ...(onSelectionApplied ? { onSelectionApplied } : {}),
+            })
           : performAgentSwitch(intent?.target ?? runtimeAgentKind, newModelId,
             intent ? intent.providerId : effectiveSourceId ?? null);
       }
@@ -7929,6 +7985,7 @@ export function ChatInput({
         return await performAgentSwitch(intent.target, newModelId, null, {
           ...(intent.effort ? { effort: intent.effort as Effort } : {}),
           ...(onSwitchStaged ? { onSwitchStaged } : {}),
+          ...(onSelectionApplied ? { onSelectionApplied } : {}),
         });
       }
       let rollbackModelAfterPersistFailure: { model: string; seq: number } | null = null;
@@ -8032,6 +8089,7 @@ export function ChatInput({
             if (remoteDeferred && isSourceSessionCurrent()) {
               toast.success(t('newChat.chatInput.credentialSwitchDeferred'), { duration: 4000 });
             }
+            if (!remoteDeferred) onSelectionApplied?.();
           } else {
             const switchSeqBySession = localRuntimeSwitchSeqBySessionRef.current;
             const rollbackSeq = (switchSeqBySession.get(sessionId) ?? 0) + 1;
@@ -8097,6 +8155,7 @@ export function ChatInput({
             if (!deferredUntilTurnEnd && modelFastSupported(newModelId, effectiveSourceId)) {
               makerChatStore.mirrorSessionFields(sessionId, { fastMode: restoredFast });
             }
+            if (!deferredUntilTurnEnd) onSelectionApplied?.();
           }
           onModelDidChange?.(newModelId);
           onEffortDidChange?.(newEffort, sessionId, sourceRemoteDeviceId);
@@ -8176,11 +8235,12 @@ export function ChatInput({
       newModelId: string,
       expectedAgentSwitchRevision?: number,
       onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
     ): Promise<void | boolean> => {
       const remoteDeviceId = sessionId
         ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId))
         : undefined;
-      const select = () => performModelChange(newModelId, expectedAgentSwitchRevision, onSwitchStaged);
+      const select = () => performModelChange(newModelId, expectedAgentSwitchRevision, onSwitchStaged, onSelectionApplied);
       if (!sessionId) return select();
       if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
       if (sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind && expectedAgentSwitchRevision === undefined) {
@@ -8440,6 +8500,7 @@ export function ChatInput({
       expectedAgentSwitchRevision?: number,
       reconciledFast?: boolean | 'ultrafast',
       onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
     ) => {
       if (settingsLocked) return false;
       if (sessionId && sessionAgentSwitchSupported && !remoteHostId && runtimeAgentKind &&
@@ -8450,6 +8511,7 @@ export function ChatInput({
             effort: reconciledEffort,
             fastMode: reconciledFast,
             ...(onSwitchStaged ? { onSwitchStaged } : {}),
+            ...(onSelectionApplied ? { onSelectionApplied } : {}),
           });
       }
       const sourceSessionId = sessionId;
@@ -8488,6 +8550,7 @@ export function ChatInput({
             ...(nextEffort ? { effort: nextEffort as Effort } : {}),
             ...(reconciledFast !== undefined ? { fastMode: reconciledFast } : {}),
             ...(onSwitchStaged ? { onSwitchStaged } : {}),
+            ...(onSelectionApplied ? { onSelectionApplied } : {}),
           },
         );
       }
@@ -8594,6 +8657,7 @@ export function ChatInput({
         if (remoteDeferred && isSourceSessionCurrent()) {
           toast.success(t('newChat.chatInput.credentialSwitchDeferred'), { duration: 4000 });
         }
+        if (!remoteDeferred) onSelectionApplied?.();
         return;
       }
 
@@ -8689,6 +8753,7 @@ export function ChatInput({
           if (!deferredUntilTurnEnd && modelFastSupported(modelId, newProviderId)) {
             makerChatStore.mirrorSessionFields(sessionId, { fastMode: restoredFast });
           }
+          if (!deferredUntilTurnEnd) onSelectionApplied?.();
         }
         onModelDidChange?.(modelId);
         onEffortDidChange?.(eff, sessionId);
@@ -8794,6 +8859,7 @@ export function ChatInput({
       expectedAgentSwitchRevision?: number,
       reconciledFast?: boolean | 'ultrafast',
       onSwitchStaged?: (revision: number) => void,
+      onSelectionApplied?: () => void,
     ): Promise<void | boolean> => {
       const remoteDeviceId = sessionId
         ? (deviceLinkDeviceId ?? getSessionDeviceId(sessionId))
@@ -8805,6 +8871,7 @@ export function ChatInput({
         expectedAgentSwitchRevision,
         reconciledFast,
         onSwitchStaged,
+        onSelectionApplied,
       );
       if (!sessionId) return select();
       if (!remoteDeviceId) return effortChangeCoordinatorRef.current.enqueue(sessionId, select);
@@ -8817,9 +8884,18 @@ export function ChatInput({
   );
 
   sameEngineReselectRef.current = {
-    byProvider: (providerId, modelId, expectedRevision, effort, fastMode) =>
-      performProviderChange(providerId, modelId, effort, expectedRevision, fastMode),
-    byModel: (modelId, expectedRevision) => performModelChange(modelId, expectedRevision),
+    byProvider: (providerId, modelId, expectedRevision, effort, fastMode, onSelectionApplied) =>
+      performProviderChange(
+        providerId,
+        modelId,
+        effort,
+        expectedRevision,
+        fastMode,
+        undefined,
+        onSelectionApplied,
+      ),
+    byModel: (modelId, expectedRevision, onSelectionApplied) =>
+      performModelChange(modelId, expectedRevision, undefined, onSelectionApplied),
   };
 
   useEffect(() => {
@@ -9146,11 +9222,11 @@ export function ChatInput({
   const sendButtonDisabled = commonSendDisabled || modeBlocked(defaultDeliveryMode);
   const mainSlotIsStop =
     !queueEditActive &&
-    showStopButton &&
+    canStop &&
     (sendDispatchInFlight || (!canSend && !voiceBusyOnCurrentComposer));
   const showSecondaryStop =
     !queueEditActive &&
-    showStopButton &&
+    canStop &&
     (canSend || voiceBusyOnCurrentComposer) &&
     !sendDispatchInFlight;
   const mainSlotIsVoice = Boolean(
@@ -9200,42 +9276,183 @@ export function ChatInput({
   const planModeIndicatorDisabled =
     runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || waitingForRemoteModels || voiceBusyOnCurrentComposer;
 
-  const notifyModelPickerSelectionApplied = useCallback((expectedSwitchRevision?: number) => {
-    if (!modelPickerOnly || !onModelPickerSelectionApplied) return;
-    void Promise.resolve(onModelPickerSelectionApplied(
-      expectedSwitchRevision === undefined ? undefined : { expectedSwitchRevision },
-    )).catch((error) => {
-      log.warn('model picker recovery failed:', error instanceof Error ? error.message : String(error));
+  const activeModelPickerRequestRef = useRef<{ sessionId: string | null; nonce: number } | null>(null);
+  const inFlightModelPickerSelectionsRef = useRef(0);
+  useEffect(() => {
+    const targetSessionId = sessionId ?? null;
+    if (activeModelPickerRequestRef.current?.sessionId !== targetSessionId) {
+      activeModelPickerRequestRef.current = null;
+    }
+    if (modelPickerRequest) {
+      activeModelPickerRequestRef.current = { sessionId: targetSessionId, nonce: modelPickerRequest };
+    }
+  }, [sessionId, modelPickerRequest]);
+
+  const handleModelPickerIdleClose = useCallback(() => {
+    const closedRequest = activeModelPickerRequestRef.current;
+    const requestNonce = closedRequest?.sessionId === (sessionId ?? null)
+      ? closedRequest.nonce
+      : undefined;
+    activeModelPickerRequestRef.current = null;
+    onModelPickerIdleClose?.({
+      hasPendingSelection: inFlightModelPickerSelectionsRef.current > 0,
+      ...(requestNonce === undefined ? {} : { requestNonce }),
     });
-  }, [modelPickerOnly, onModelPickerSelectionApplied]);
-  const handleModelPickerModelChange = useCallback(async (newModelId: string) => {
-    let expectedSwitchRevision: number | undefined;
-    const applied = await handleModelChange(newModelId, undefined, (revision) => {
-      expectedSwitchRevision = revision;
-    });
-    if (applied !== false) notifyModelPickerSelectionApplied(expectedSwitchRevision);
-    return applied;
-  }, [handleModelChange, notifyModelPickerSelectionApplied]);
-  const handleModelPickerProviderChange = useCallback(async (
-    newProviderId: string | null,
-    reconciledModelId?: string,
-    reconciledEffort?: Effort,
-    reconciledFast?: boolean | 'ultrafast',
+  }, [onModelPickerIdleClose, sessionId]);
+
+  const notifyModelPickerSelectionApplied = useCallback((
+    requestNonce: number,
+    expectedSwitchRevision?: number,
+    directSelectionApplied?: boolean,
   ) => {
+    if (!onModelPickerSelectionApplied) return;
+    void Promise.resolve(onModelPickerSelectionApplied({
+      requestNonce,
+      ...(expectedSwitchRevision === undefined ? {} : { expectedSwitchRevision }),
+      ...(directSelectionApplied ? { directSelectionApplied: true } : {}),
+    })).catch((error) => {
+      log.warn('model picker recovery failed', error);
+    });
+  }, [onModelPickerSelectionApplied]);
+
+  const runModelPickerSelection = useCallback(async <T,>(
+    apply: (callbacks?: {
+      onSwitchStaged: (revision: number) => void;
+      onSelectionApplied: () => void;
+    }) => T | Promise<T>,
+  ): Promise<T> => {
+    const activeRequest = activeModelPickerRequestRef.current;
+    const targetSessionId = sessionId ?? null;
+    const requestNonce = onModelPickerSelectionApplied
+      && activeRequest
+      && activeRequest.sessionId === targetSessionId
+      ? activeRequest.nonce
+      : undefined;
+    if (requestNonce === undefined) {
+      return apply(undefined);
+    }
     let expectedSwitchRevision: number | undefined;
-    const applied = await handleProviderChange(
-      newProviderId,
-      reconciledModelId,
-      reconciledEffort,
-      undefined,
-      reconciledFast,
-      (revision) => {
-        expectedSwitchRevision = revision;
-      },
-    );
-    if (applied !== false) notifyModelPickerSelectionApplied(expectedSwitchRevision);
-    return applied;
-  }, [handleProviderChange, notifyModelPickerSelectionApplied]);
+    let directSelectionApplied = false;
+    inFlightModelPickerSelectionsRef.current += 1;
+    try {
+      const applied = await apply({
+        onSwitchStaged: (revision) => {
+          expectedSwitchRevision = revision;
+        },
+        onSelectionApplied: () => {
+          directSelectionApplied = true;
+        },
+      });
+      if (applied !== false) {
+        if (activeModelPickerRequestRef.current?.nonce === requestNonce) {
+          activeModelPickerRequestRef.current = null;
+        }
+        notifyModelPickerSelectionApplied(requestNonce, expectedSwitchRevision, directSelectionApplied);
+      }
+      return applied;
+    } finally {
+      inFlightModelPickerSelectionsRef.current -= 1;
+    }
+  }, [notifyModelPickerSelectionApplied, onModelPickerSelectionApplied, sessionId]);
+
+  const handleModelPickerModelChange = useCallback(
+    (newModelId: string) =>
+      runModelPickerSelection((callbacks) =>
+        callbacks
+          ? handleModelChange(newModelId, undefined, callbacks.onSwitchStaged, callbacks.onSelectionApplied)
+          : handleModelChange(newModelId),
+      ),
+    [handleModelChange, runModelPickerSelection],
+  );
+  const handleModelPickerProviderChange = useCallback(
+    (
+      providerId: string | null,
+      modelId?: string,
+      effort?: Effort,
+      fast?: boolean | 'ultrafast',
+    ) =>
+      runModelPickerSelection((callbacks) =>
+        callbacks
+          ? handleProviderChange(providerId, modelId, effort, undefined, fast, callbacks.onSwitchStaged, callbacks.onSelectionApplied)
+          : handleProviderChange(providerId, modelId, effort, undefined, fast),
+      ),
+    [handleProviderChange, runModelPickerSelection],
+  );
+  const handleModelPickerProviderConfigure = useCallback(
+    (
+      providerId: string | null,
+      modelId?: string,
+      effort?: Effort,
+      fast?: boolean | 'ultrafast',
+    ) => handleProviderChange(providerId, modelId, effort, undefined, fast),
+    [handleProviderChange],
+  );
+  const modelPickerSessionEngineFilter = useMemo(() => {
+    if (!sessionEngineFilter) return undefined;
+    return {
+      ...sessionEngineFilter,
+      onCrossEngineSelect: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
+        runModelPickerSelection((callbacks) => performCrossEngineSelect(args, callbacks?.onSwitchStaged, callbacks?.onSelectionApplied)),
+      onCrossEngineConfigure: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
+        performCrossEngineSelect(args),
+    };
+  }, [performCrossEngineSelect, runModelPickerSelection, sessionEngineFilter]);
+  const handleModelPickerAgentSwitch = useCallback<typeof performAgentSwitch>(
+    (targetAgent, targetModel, targetProviderId, overrides) =>
+      runModelPickerSelection((callbacks) =>
+        callbacks
+          ? performAgentSwitch(targetAgent, targetModel, targetProviderId, {
+              ...overrides,
+              onSwitchStaged: (revision) => {
+                overrides?.onSwitchStaged?.(revision);
+                callbacks.onSwitchStaged(revision);
+              },
+              onSelectionApplied: () => {
+                overrides?.onSelectionApplied?.();
+                callbacks.onSelectionApplied();
+              },
+            })
+          : performAgentSwitch(targetAgent, targetModel, targetProviderId, overrides),
+      ),
+    [performAgentSwitch, runModelPickerSelection],
+  );
+  const modelPickerPluginEngines = useMemo(() => {
+    if (!pluginEngines) return undefined;
+    return {
+      ...pluginEngines,
+      onSelect: (selection: Parameters<typeof pluginEngines.onSelect>[0]) =>
+        runModelPickerSelection(async (callbacks) =>
+          (await (callbacks
+            ? pluginEngines.onSelect(selection, callbacks)
+            : pluginEngines.onSelect(selection))) !== false,
+        ),
+      onSelectConfigure: (selection: Parameters<typeof pluginEngines.onSelect>[0]) =>
+        pluginEngines.onSelect(selection),
+    };
+  }, [pluginEngines, runModelPickerSelection]);
+  const modelPickerPluginEngineSession = useMemo(() => {
+    if (!pluginEngineSession) return undefined;
+    return {
+      ...pluginEngineSession,
+      onSelectModel: (
+        modelId: Parameters<typeof pluginEngineSession.onSelectModel>[0],
+        effort?: Parameters<typeof pluginEngineSession.onSelectModel>[1],
+        fastMode?: Parameters<typeof pluginEngineSession.onSelectModel>[2],
+      ) =>
+        runModelPickerSelection((callbacks) =>
+          callbacks
+            ? pluginEngineSession.onSelectModel(modelId, effort, fastMode, {
+                onSelectionApplied: callbacks.onSelectionApplied,
+              })
+            : pluginEngineSession.onSelectModel(modelId, effort, fastMode),
+        ),
+      onSelectModelConfigure: (
+        modelId: Parameters<typeof pluginEngineSession.onSelectModel>[0],
+        effort?: Parameters<typeof pluginEngineSession.onSelectModel>[1],
+        fastMode?: Parameters<typeof pluginEngineSession.onSelectModel>[2],
+      ) => pluginEngineSession.onSelectModel(modelId, effort, fastMode),
+    };
+  }, [pluginEngineSession, runModelPickerSelection]);
   const modelSelector = !hideRuntimeControls && !sessionModelLoading && (
     <ModelSelector
       purpose="chat"
@@ -9249,11 +9466,12 @@ export function ChatInput({
           : undefined
       }
       onOpenRequestConsumed={onModelPickerRequestConsumed}
-      onPickerIdleClose={onModelPickerIdleClose}
+      onPickerIdleClose={handleModelPickerIdleClose}
       sshCodex={sshCodexCatalog}
       modelId={activeModel}
       effort={activeEffort}
-      onModelChange={modelPickerOnly ? handleModelPickerModelChange : handleModelChange}
+      onModelChange={handleModelPickerModelChange}
+      onModelConfigure={handleModelChange}
       onEffortChange={handleEffortChange}
       showEffortShortcut={deviceLinkDeviceId !== undefined && !noConnectedSource}
       fastMode={composerSelection.display.fastMode}
@@ -9345,7 +9563,7 @@ export function ChatInput({
           }
         : {})}
       unifiedAgents={effectiveUnifiedAgents}
-      sessionEngineFilter={sessionEngineFilter}
+      sessionEngineFilter={modelPickerSessionEngineFilter}
       onUnifiedSelect={
         !sessionId && unifiedPanelActive && onUnifiedDraftSelect
           ? handleUnifiedDraftSelect
@@ -9354,9 +9572,9 @@ export function ChatInput({
       {...(!sessionId && unifiedPanelActive && pluginModels ? { pluginModels } : {})}
       {...(unifiedPanelActive && modelGroups ? { modelGroups } : {})}
       readModelGroupDevices={unifiedPanelActive ? readModelGroupDevices : undefined}
-      {...(unifiedPanelActive && pluginEngines && (!sessionId || sessionAgentSwitchSupported)
-        ? { pluginEngines } : {})}
-      {...(pluginEngineSession && !agentSwitchIntent ? { pluginEngineSession } : {})}
+      {...(unifiedPanelActive && modelPickerPluginEngines && (!sessionId || sessionAgentSwitchSupported)
+        ? { pluginEngines: modelPickerPluginEngines } : {})}
+      {...(modelPickerPluginEngineSession && !agentSwitchIntent ? { pluginEngineSession: modelPickerPluginEngineSession } : {})}
       {...(sharedGuest && sharedRemoteModelDisplay?.modelName && !pluginEngineSession && !agentSwitchIntent
         ? {
             resolvedTriggerSource: {
@@ -9383,7 +9601,7 @@ export function ChatInput({
         sessionAgentSwitchSupported
           ? {
               currentVendor: vendorKey,
-              onSwitch: performAgentSwitch,
+              onSwitch: handleModelPickerAgentSwitch,
             }
           : undefined
       }
@@ -9418,10 +9636,8 @@ export function ChatInput({
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
-      onProviderChange={modelPickerOnly
-        ? (providerId, modelId, effort, fast) => handleModelPickerProviderChange(providerId, modelId, effort, fast)
-        : (providerId, modelId, effort, fast) => handleProviderChange(providerId, modelId, effort, undefined, fast)
-      }
+      onProviderChange={handleModelPickerProviderChange}
+      onProviderConfigure={handleModelPickerProviderConfigure}
       onNavigateToProviders={handleNavigateToProviders}
       onReconnectSource={handleReconnectSource}
       switching={remoteSwitchInFlight}
@@ -10182,7 +10398,7 @@ export function ChatInput({
                         (voiceInput.isBusy && !voiceBusyOnCurrentComposer)
                       }
                       shortcutLabel={voiceInputShortcutLabel}
-                      onStart={handleVoiceInputStart}
+                      onStart={handleVoiceInputButtonStart}
                       onHoldChange={setVoiceButtonHolding}
                       emptyComposer={voiceHintEmpty}
                       onStop={handleVoiceInputPlainStop}

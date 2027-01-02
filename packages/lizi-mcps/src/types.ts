@@ -656,6 +656,7 @@ export interface ComputerDriverPermissionState {
 }
 
 export interface ComputerMcpCallContext {
+  windowReadId?: string;
   sessionId?: string;
   hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
   assertCurrent?: () => void;
@@ -673,6 +674,7 @@ export interface ComputerMcpDeps {
     args: Record<string, unknown>,
     context?: ComputerMcpCallContext,
   ): Promise<unknown>;
+  checksSecureFocusOnDispatch?: true;
   isSecureTarget?(target: { pid: number; point?: { x: number; y: number } }): Promise<boolean>;
   describeDesktop?(): Promise<{ screen_locked?: boolean }>;
   logger?: LiziMcpLogger;

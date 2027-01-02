@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { admissionDiagnosticCode, type AdmissionCheck, type AdmissionDiagnosticCode } from '@cindy/maker-core/handover-gate';
+import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
 
 type StartupCheck = AdmissionCheck | 'service-account' | 'service-registration-stat' |
   'service-registration-identity' | 'service-registration-content' | 'service-package-metadata' |
@@ -15,6 +17,19 @@ export type StartupDiagnostic = (check: StartupCheck, code?: AdmissionDiagnostic
 
 type Branch = 'discovery' | 'managed' | 'unattended' | 'adopted' | 'linux-cutover' |
   'profile-selection' | 'embedded';
+
+const KEPT_STARTUP_RECORDS = 40;
+
+export function startupRecordFile(appData: string, region: string) {
+  return path.join(appData, `.cindy-startup-checks-${region}.log`);
+}
+
+export function keepStartupRecord(file: string, line: string, now = new Date()) {
+  try {
+    const kept = (readAtomicFileSync(file) ?? '').split('\n').filter(Boolean).slice(1 - KEPT_STARTUP_RECORDS);
+    atomicWriteFileSync(file, [...kept, `${now.toISOString()} ${line.trimEnd()}`, ''].join('\n'));
+  } catch { }
+}
 
 export function createProfileStartupDiagnostics(write: (line: string) => void) {
   const id = randomUUID();

@@ -1,6 +1,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import util from 'node:util';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { BoundedLogWriter } from './bounded-log-writer.js';
 import { CcDebugRawTailer } from './cc-debug-raw-tailer.js';
 
@@ -37,6 +39,35 @@ const AGENT_LOG_EXT = '.ndjson';
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 const KEEP_RECENT_BYTES = 2 * 1024 * 1024;
+export const MAX_MAIN_LOG_BYTES_PER_DAY = 32 * 1024 * 1024;
+const NODE_PROC_WARNING_PREFIX = /^\(node:\d+\)\s/;
+const NODE_PROC_WARNING_KIND = /^\(node:\d+\)\s+(?:\[[^\]]+\]\s+)?([A-Za-z][\w]*)/;
+const WARN_FOLD_WINDOW_MS = 60_000;
+const WARN_FOLD_MAX_KEYS = 64;
+const MAIN_LOG_RESERVE_PREFIX = '.main-log-reserve-';
+const MAIN_LOG_RESERVE_INSTANCE_UNKNOWN = '0';
+const PROCESS_START_IDENTITY_TOLERANCE_MS = 2_000;
+let mainLogDayByteLimit = MAX_MAIN_LOG_BYTES_PER_DAY;
+let mainLogBudgetDateKey = '';
+let mainLogBudgetBytes = 0;
+let mainLogBudgetDiskBytes = 0;
+let mainLogAdmitReserveBytes = 0;
+let mainForeignReserve: Record<string, number> = {};
+const mainLogBudgetNoticeDates = new Set<string>();
+let mainLogReserveFileName = '';
+let mainLogReserveInstance = '';
+let mainLogReservePublished = '';
+const warnFolds = new Map<string, { nextAt: number; suppressed: number }>();
+
+export const __testing = {
+  setMainLogDayByteLimit(limit: number): void {
+    mainLogDayByteLimit = limit;
+  },
+  processStartIdentityKey(pid: number): string {
+    const probe = probeProcessStartIdentity(pid);
+    return probe.status === 'found' ? probe.key : MAIN_LOG_RESERVE_INSTANCE_UNKNOWN;
+  },
+};
 
 type AgentSource = 'maker' | 'proxy' | 'cc-debug';
 interface AgentLogRecord {
@@ -125,6 +156,7 @@ const sessionSlots = new Map<string, DailySlot>();
 const sessionStreams = new Set<fs.WriteStream>();
 let logsSealed = false;
 let sessionCleanup: Promise<void> | undefined;
+const dailyCleanups = new Set<Promise<void>>();
 let logRootDir = '';
 let userDataLogsPointerDir = '';
 const CURRENT_MAIN_LOG_POINTER = 'current.log';
@@ -369,6 +401,11 @@ export function initLogger(opts?: InitOptions): void {
       : '';
     mainSlot.dir = logDir;
     agentSlot.dir = logDir;
+    const ownStart = probeProcessStartIdentity(process.pid);
+    mainLogReserveInstance = ownStart.status === 'found' ? ownStart.key : MAIN_LOG_RESERVE_INSTANCE_UNKNOWN;
+    mainLogReserveFileName = `${MAIN_LOG_RESERVE_PREFIX}${process.pid}-${mainLogReserveInstance}-${Math.random().toString(36).slice(2, 10)}`;
+    mainLogReservePublished = '';
+    mainForeignReserve = {};
     const bootNow = new Date();
     ensureDailySlot(mainSlot, bootNow);
     ensureDailySlot(agentSlot, bootNow);
@@ -382,25 +419,11 @@ export function initLogger(opts?: InitOptions): void {
   }
 
   const fallback = createLogger('console');
-  const OVERFLOW_WARNING = /^\(node:\d+\)\s+(?:\[\w+\]\s+)?TimeoutOverflowWarning:/;
-  let nextOverflowWarningAt = 0;
-  let suppressedOverflows = 0;
-  const NODE_PROC_WARNING_PREFIX = /^\(node:\d+\)\s/;
   console.log = (...args: unknown[]) => fallback.info(...args);
   console.info = (...args: unknown[]) => fallback.info(...args);
   console.warn = (...args: unknown[]) => fallback.warn(...args);
   console.error = (...args: unknown[]) => {
     if (typeof args[0] === 'string' && NODE_PROC_WARNING_PREFIX.test(args[0])) {
-      if (OVERFLOW_WARNING.test(args[0])) {
-        const now = performance.now();
-        if (now < nextOverflowWarningAt) {
-          suppressedOverflows++;
-          return;
-        }
-        nextOverflowWarningAt = now + 60_000;
-        if (suppressedOverflows) args.push(`suppressed=${suppressedOverflows}`);
-        suppressedOverflows = 0;
-      }
       fallback.warn(...args);
       return;
     }
@@ -528,6 +551,16 @@ async function cleanupOldDailyLogs(dir: string, prefix: string, ext: string): Pr
   try { files = await fs.promises.readdir(dir); } catch { return; }
   const cutoff = Date.now() - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   for (const f of files) {
+    if (logsSealed) return;
+    if (f.startsWith(MAIN_LOG_RESERVE_PREFIX)) {
+      if (!f.endsWith('.tmp')) {
+        const owner = parseMainLogReserveOwner(f);
+        if (!owner || !reservationOwnerAlive(owner.pid, owner.instance)) {
+          try { await fs.promises.unlink(path.join(dir, f)); } catch { }
+        }
+      }
+      continue;
+    }
     if (!f.startsWith(prefix) || !f.endsWith(ext)) continue;
     const dateStr = f.slice(prefix.length, f.length - ext.length);
     const t = Date.parse(`${dateStr}T00:00:00`);
@@ -601,23 +634,32 @@ function retainFatalMainEntriesOnFailure(
       retained.push({ dateKey, line, isFatal: true });
     }
   }
+  const retainedEntries: PendingMainWrite[] = [];
   for (const entry of mainPendingQueue) {
     if (retained.length >= MAX_BACKOFF_FATAL_QUEUE) break;
     if (entry.isFatal && entry.dateKey === dateKey) {
       retained.push(entry);
+      retainedEntries.push(entry);
     }
+  }
+  for (const entry of mainPendingQueue) {
+    if (!retainedEntries.includes(entry)) releaseMainLogBytes(entry.dateKey, Buffer.byteLength(entry.line));
   }
   mainPendingQueue.length = 0;
   mainPendingQueue.push(...retained);
+  refreshForeignMainLogReserve();
+  publishActiveMainLogReservation();
 }
 
 function retainFailedRetiredFatals(failedFlights: readonly InFlightMainWrite[]): void {
   for (const flight of failedFlights) {
     for (const line of flight.fatalLines) {
-      if (mainFailedRetiredFatals.length >= MAX_BACKOFF_FATAL_QUEUE) return;
+      if (mainFailedRetiredFatals.length >= MAX_BACKOFF_FATAL_QUEUE) break;
       mainFailedRetiredFatals.push({ dateKey: flight.dateKey, line, isFatal: true });
     }
   }
+  refreshForeignMainLogReserve();
+  publishActiveMainLogReservation();
 }
 
 function scheduleMainPump(): void {
@@ -643,20 +685,28 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
   let count = 0;
   let payload = '';
   let hasSentinel = false;
+  let payloadBytes = 0;
+  let fatalBytes = 0;
   const fatalLines: string[] = [];
   while (count < mainPendingQueue.length && mainPendingQueue[count].dateKey === oldDateKey) {
     const entry = mainPendingQueue[count];
     payload += entry.line;
+    payloadBytes += Buffer.byteLength(entry.line);
     if (entry.isSentinel) hasSentinel = true;
-    if (entry.isFatal) fatalLines.push(entry.line);
+    if (entry.isFatal) { fatalLines.push(entry.line); fatalBytes += Buffer.byteLength(entry.line); }
     count++;
   }
   if (count === 0) return;
   mainPendingQueue.splice(0, count);
   if (!canPumpMainStream(oldStream)) {
-    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel) && fatalLines.length > 0) {
-      retainFailedRetiredFatals([{ stream: oldStream, dateKey: oldDateKey, payload, hasSentinel, fatalLines }]);
+    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel)) {
+      releaseMainLogBytes(oldDateKey, payloadBytes - fatalBytes);
+      if (fatalLines.length > 0) {
+        retainFailedRetiredFatals([{ stream: oldStream, dateKey: oldDateKey, payload, hasSentinel, fatalLines }]);
+      }
     }
+    refreshForeignMainLogReserve();
+    publishActiveMainLogReservation();
     return;
   }
   const flight: InFlightMainWrite = {
@@ -670,30 +720,46 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
   try {
     oldStream.write(payload, (err?: Error | null) => {
       const wasTracked = removeMainInFlight(flight);
-      if (err && wasTracked && !mainSyncMode) {
-        const remaining = removeMainInFlightsForStream(oldStream);
-        retainFailedRetiredFatals([flight, ...remaining]);
+      if (err) {
+        if (wasTracked && !mainSyncMode) {
+          const remaining = removeMainInFlightsForStream(oldStream);
+          retainFailedRetiredFatals([flight, ...remaining]);
+        }
       }
+      recomputeMainLogDayBudget(oldDateKey, oldStream);
     });
   } catch {
     removeMainInFlight(flight);
-    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel) && fatalLines.length > 0) {
-      retainFailedRetiredFatals([flight]);
+    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel)) {
+      releaseMainLogBytes(oldDateKey, payloadBytes - fatalBytes);
+      if (fatalLines.length > 0) {
+        retainFailedRetiredFatals([flight]);
+      }
     }
+    refreshForeignMainLogReserve();
+    publishActiveMainLogReservation();
   }
 }
 
 function dropStaleMainQueueEntries(keepDateKey: string): void {
   let writeIdx = 0;
+  let released = false;
   for (let i = 0; i < mainPendingQueue.length; i++) {
     const entry = mainPendingQueue[i];
     if (entry.dateKey === keepDateKey) {
       mainPendingQueue[writeIdx++] = entry;
     } else if (entry.isFatal && mainFailedRetiredFatals.length < MAX_BACKOFF_FATAL_QUEUE) {
       mainFailedRetiredFatals.push(entry);
+    } else {
+      releaseMainLogBytes(entry.dateKey, Buffer.byteLength(entry.line));
+      released = true;
     }
   }
   mainPendingQueue.length = writeIdx;
+  if (released) {
+    refreshForeignMainLogReserve();
+    publishActiveMainLogReservation();
+  }
 }
 
 function pumpMainQueue(): void {
@@ -710,10 +776,13 @@ function pumpMainQueue(): void {
   const targetDateKey = mainSlot.dateKey;
   let staleCount = 0;
   while (staleCount < mainPendingQueue.length && mainPendingQueue[staleCount].dateKey !== targetDateKey) {
+    releaseMainLogBytes(mainPendingQueue[staleCount].dateKey, Buffer.byteLength(mainPendingQueue[staleCount].line));
     staleCount++;
   }
   if (staleCount > 0) {
     mainPendingQueue.splice(0, staleCount);
+    refreshForeignMainLogReserve();
+    publishActiveMainLogReservation();
   }
   if (mainPendingQueue.length === 0) return;
 
@@ -750,8 +819,10 @@ function pumpMainQueue(): void {
             retainFailedRetiredFatals(failed);
           }
         }
+        recomputeMainLogDayBudget(flight.dateKey, stream);
         return;
       }
+      recomputeMainLogDayBudget(flight.dateKey, stream);
       if (hasSentinel && mainSlot.dateKey === targetDateKey) {
         mainSlot.sentinelWritten = true;
       }
@@ -879,6 +950,14 @@ export function flushMainLogSync(options?: FlushMainLogSyncOptions): void {
     } catch {
     }
   }
+
+  if (mainSlot.dir && mainLogBudgetDateKey) {
+    const disk = mainLogDayDiskBytes(mainLogBudgetDateKey, mainSlot.dateKey === mainLogBudgetDateKey ? mainSlot.stream : null);
+    mainLogBudgetDiskBytes = disk;
+    mainLogBudgetBytes = disk + mainLogDayReservedBytes(mainLogBudgetDateKey);
+  }
+  mainForeignReserve = {};
+  publishMainLogReservation({});
 }
 
 function writeRecordFormatSentinel(slot: DailySlot): void {
@@ -886,6 +965,7 @@ function writeRecordFormatSentinel(slot: DailySlot): void {
   const line = formatRecordSentinelLine();
   if (slot === mainSlot) {
     mainPendingQueue.unshift({ dateKey: slot.dateKey, line, isSentinel: true });
+    chargeMainLogBytes(Buffer.byteLength(line));
     scheduleMainPump();
     return;
   }
@@ -990,7 +1070,8 @@ function ensureDailySlot(slot: DailySlot, now: Date): void {
     reportSlotFailure(slot, 'open', err);
   }
   if (slot === mainSlot && !slot.sentinelWritten) writeRecordFormatSentinel(slot);
-  void cleanupOldDailyLogs(slot.dir, slot.prefix, slot.ext);
+  const cleanup = cleanupOldDailyLogs(slot.dir, slot.prefix, slot.ext).finally(() => { dailyCleanups.delete(cleanup); });
+  dailyCleanups.add(cleanup);
 }
 
 function sessionAgentSlot(sessionId: string): DailySlot | null {
@@ -1017,9 +1098,10 @@ function sessionAgentSlot(sessionId: string): DailySlot | null {
 }
 
 export async function sealLogsForExit(): Promise<void> {
+  publishMainLogReservation({});
   logsSealed = true;
   sessionSlots.clear();
-  await Promise.all([sessionCleanup, ...[...sessionStreams].map(stream => new Promise<void>(resolve => {
+  await Promise.all([sessionCleanup, ...dailyCleanups, ...[...sessionStreams].map(stream => new Promise<void>(resolve => {
     stream.once('close', resolve);
     stream.end();
   }))]);
@@ -1047,26 +1129,475 @@ async function cleanupOldSessions(rootDir: string): Promise<void> {
   }
 }
 
+function hasStructuredContext(args: unknown[]): boolean {
+  if (args.length < 2) return false;
+  return args.some((arg) => typeof arg === 'object' && arg !== null);
+}
+
+function foldRepeatedWarnLine(scope: string, msg: string, foldable: boolean): string | null {
+  const nodeKind = NODE_PROC_WARNING_PREFIX.test(msg) ? NODE_PROC_WARNING_KIND.exec(msg)?.[1] : undefined;
+  if (!nodeKind && !foldable) return msg;
+  const key = nodeKind ? `node:${nodeKind}` : `${scope}\u0000${msg}`;
+  const now = performance.now();
+  const fold = warnFolds.get(key);
+  if (fold && now < fold.nextAt) {
+    fold.suppressed++;
+    return null;
+  }
+  if (!fold) {
+    if (warnFolds.size >= WARN_FOLD_MAX_KEYS) warnFolds.clear();
+    warnFolds.set(key, { nextAt: now + WARN_FOLD_WINDOW_MS, suppressed: 0 });
+    return msg;
+  }
+  fold.nextAt = now + WARN_FOLD_WINDOW_MS;
+  const suppressed = fold.suppressed;
+  fold.suppressed = 0;
+  return suppressed > 0 ? `${msg} suppressed=${suppressed}` : msg;
+}
+
+function mainLogDayReservedBytes(dateKey: string): number {
+  let bytes = 0;
+  for (const entry of mainPendingQueue) {
+    if (entry.dateKey === dateKey) bytes += Buffer.byteLength(entry.line);
+  }
+  for (const flight of mainInFlights) {
+    if (flight.dateKey === dateKey) bytes += Buffer.byteLength(flight.payload);
+  }
+  for (const entry of mainFailedRetiredFatals) {
+    if (entry.dateKey === dateKey) bytes += Buffer.byteLength(entry.line);
+  }
+  return bytes;
+}
+
+function openStreamSizeBytes(stream: fs.WriteStream | null | undefined): number {
+  const fd = (stream as { fd?: unknown } | null | undefined)?.fd;
+  if (typeof fd !== 'number') return -1;
+  try { return fs.fstatSync(fd).size; } catch { return -1; }
+}
+
+function mainLogDayDiskBytes(dateKey: string, stream?: fs.WriteStream | null): number {
+  if (!mainSlot.dir || !dateKey) return 0;
+  const openBytes = openStreamSizeBytes(stream);
+  if (openBytes >= 0) return openBytes;
+  try { return fs.statSync(dailyLogPath(mainSlot, dateKey)).size; } catch { return 0; }
+}
+
+function mainLogDayUsedBytes(dateKey: string, stream?: fs.WriteStream | null): number {
+  return mainLogDayDiskBytes(dateKey, stream) + mainLogDayReservedBytes(dateKey);
+}
+
+function mainLogReservedMapByDate(): Record<string, number> {
+  const map: Record<string, number> = {};
+  const add = (dateKey: string, bytes: number): void => {
+    if (!dateKey || bytes <= 0) return;
+    map[dateKey] = (map[dateKey] ?? 0) + bytes;
+  };
+  for (const entry of mainPendingQueue) add(entry.dateKey, Buffer.byteLength(entry.line));
+  for (const flight of mainInFlights) add(flight.dateKey, Buffer.byteLength(flight.payload));
+  for (const entry of mainFailedRetiredFatals) add(entry.dateKey, Buffer.byteLength(entry.line));
+  return map;
+}
+
+function roundMainLogReserveBytes(bytes: number): number {
+  if (bytes <= 0) return 0;
+  const chunk = mainLogDayByteLimit >= 1024 * 1024 ? 4096 : 1;
+  return Math.ceil(bytes / chunk) * chunk;
+}
+
+function publishMainLogReservation(source?: Record<string, number>): boolean {
+  if (logsSealed || !mainSlot.dir || !mainLogReserveFileName) return true;
+  const incoming = source ?? mainLogReservedMapByDate();
+  const ordered: Record<string, number> = {};
+  for (const key of Object.keys(incoming).sort()) {
+    const bytes = incoming[key];
+    if (!Number.isFinite(bytes) || bytes <= 0) continue;
+    const value = key === mainLogBudgetDateKey ? roundMainLogReserveBytes(bytes) : Math.ceil(bytes);
+    if (value > 0) ordered[key] = value;
+  }
+  const payload = Object.keys(ordered).length === 0 ? '' : JSON.stringify(ordered);
+  if (payload === mainLogReservePublished) return true;
+  const filePath = path.join(mainSlot.dir, mainLogReserveFileName);
+  try {
+    if (!payload) {
+      try { fs.unlinkSync(filePath); } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+      }
+    } else {
+      const tmpPath = `${filePath}.tmp`;
+      fs.writeFileSync(tmpPath, payload, 'utf8');
+      fs.renameSync(tmpPath, filePath);
+    }
+    mainLogReservePublished = payload;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function refreshForeignMainLogReserve(): void {
+  if (!mainLogBudgetDateKey) {
+    mainForeignReserve = {};
+    return;
+  }
+  const foreign: Record<string, number> = {};
+  for (const [key, bytes] of Object.entries(mainLogReservedMapByDate())) {
+    if (key !== mainLogBudgetDateKey) foreign[key] = bytes;
+  }
+  mainForeignReserve = foreign;
+}
+
+function publishActiveMainLogReservation(): boolean {
+  if (!mainSlot.dir || !mainLogReserveFileName || !mainLogBudgetDateKey) return true;
+  const pending = Math.max(0, mainLogBudgetBytes - mainLogBudgetDiskBytes) + mainLogAdmitReserveBytes;
+  const map: Record<string, number> = { ...mainForeignReserve };
+  if (pending > 0) map[mainLogBudgetDateKey] = pending;
+  else delete map[mainLogBudgetDateKey];
+  return publishMainLogReservation(map);
+}
+
+function parseMainLogReserveOwner(name: string): { pid: number; instance: string } | null {
+  if (!name.startsWith(MAIN_LOG_RESERVE_PREFIX) || name.endsWith('.tmp')) return null;
+  const parts = name.slice(MAIN_LOG_RESERVE_PREFIX.length).split('-');
+  if (parts.length !== 3 || !/^\d+$/.test(parts[0])) return null;
+  const pid = Number(parts[0]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const instance = parts[1];
+  if (instance !== MAIN_LOG_RESERVE_INSTANCE_UNKNOWN && !/^[lm]\d+$/.test(instance)) return null;
+  return { pid, instance };
+}
+
+function processLooksAlive(pid: number): boolean {
+  if (pid === process.pid) return true;
+  try { process.kill(pid, 0); return true; } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+type ProcessStartIdentity =
+  | { status: 'found'; key: string }
+  | { status: 'missing' }
+  | { status: 'unavailable' };
+
+type NativeCall = (...args: unknown[]) => number | bigint;
+interface NativeLibrary {
+  func(signature: string): NativeCall;
+}
+interface KoffiBinding {
+  load(name: string): NativeLibrary;
+  errno(value?: number): number;
+}
+interface WindowsStartApi {
+  openProcess: NativeCall;
+  closeHandle: NativeCall;
+  getLastError: NativeCall;
+  setLastError: NativeCall;
+  getProcessTimes: NativeCall;
+}
+interface DarwinLibprocApi {
+  procPidinfo: (...args: unknown[]) => number;
+  errno(value?: number): number;
+}
+
+const WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const WINDOWS_ERROR_INVALID_PARAMETER = 87;
+const WINDOWS_TO_UNIX_EPOCH_TICKS = 116444736000000000n;
+const MAX_WINDOWS_PID = 0xffffffff;
+const DARWIN_PROC_PIDTBSDINFO = 3;
+const DARWIN_PROC_BSDINFO_SIZE = 136;
+const DARWIN_PROC_BSDINFO_PID_OFFSET = 12;
+const DARWIN_PROC_BSDINFO_START_SEC_OFFSET = 120;
+const DARWIN_PROC_BSDINFO_START_USEC_OFFSET = 128;
+const DARWIN_ESRCH = 3;
+
+let koffiBinding: KoffiBinding | null | undefined;
+let windowsStartApi: WindowsStartApi | null | undefined;
+let darwinLibprocApi: DarwinLibprocApi | null | undefined;
+
+function loadKoffi(): KoffiBinding | null {
+  if (koffiBinding !== undefined) return koffiBinding;
+  koffiBinding = null;
+  try {
+    const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+    koffiBinding = createRequire(filename)('koffi') as KoffiBinding;
+  } catch {
+    koffiBinding = null;
+  }
+  return koffiBinding;
+}
+
+function loadWindowsStartApi(): WindowsStartApi | null {
+  if (windowsStartApi !== undefined) return windowsStartApi;
+  windowsStartApi = null;
+  if (process.platform !== 'win32') return windowsStartApi;
+  const ffi = loadKoffi();
+  if (!ffi) return windowsStartApi;
+  try {
+    const kernel32 = ffi.load('kernel32.dll');
+    windowsStartApi = {
+      openProcess: kernel32.func('uintptr_t OpenProcess(uint32_t, int, uint32_t)'),
+      closeHandle: kernel32.func('int CloseHandle(uintptr_t)'),
+      getLastError: kernel32.func('uint32_t GetLastError()'),
+      setLastError: kernel32.func('void SetLastError(uint32_t)'),
+      getProcessTimes: kernel32.func('int GetProcessTimes(uintptr_t, void *, void *, void *, void *)'),
+    };
+  } catch {
+    windowsStartApi = null;
+  }
+  return windowsStartApi;
+}
+
+function loadDarwinLibprocApi(): DarwinLibprocApi | null {
+  if (darwinLibprocApi !== undefined) return darwinLibprocApi;
+  darwinLibprocApi = null;
+  if (process.platform !== 'darwin') return darwinLibprocApi;
+  const ffi = loadKoffi();
+  if (!ffi) return darwinLibprocApi;
+  try {
+    const lib = ffi.load('/usr/lib/libproc.dylib');
+    darwinLibprocApi = {
+      procPidinfo: lib.func('int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize)') as (...args: unknown[]) => number,
+      errno: (value?: number) => (value === undefined ? ffi.errno() : ffi.errno(value)),
+    };
+  } catch {
+    darwinLibprocApi = null;
+  }
+  return darwinLibprocApi;
+}
+
+function parseLinuxStartTicks(raw: string): string | null {
+  const close = raw.lastIndexOf(')');
+  if (close < 0) return null;
+  const ticks = raw.slice(close + 2).trim().split(/\s+/)[19];
+  return ticks && /^\d+$/.test(ticks) ? `l${ticks}` : null;
+}
+
+function probeLinuxProcessStart(pid: number): ProcessStartIdentity {
+  try {
+    const key = parseLinuxStartTicks(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+    return key ? { status: 'found', key } : { status: 'unavailable' };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ESRCH' ? { status: 'missing' } : { status: 'unavailable' };
+  }
+}
+
+function probeWindowsProcessStart(pid: number): ProcessStartIdentity {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_WINDOWS_PID) return { status: 'missing' };
+  const api = loadWindowsStartApi();
+  if (!api) return { status: 'unavailable' };
+  try {
+    api.setLastError(0);
+    const handle = api.openProcess(WINDOWS_PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (!handle || BigInt(handle) === 0n) {
+      return Number(api.getLastError()) === WINDOWS_ERROR_INVALID_PARAMETER
+        ? { status: 'missing' }
+        : { status: 'unavailable' };
+    }
+    try {
+      const creation = Buffer.alloc(8);
+      const exit = Buffer.alloc(8);
+      const kernel = Buffer.alloc(8);
+      const user = Buffer.alloc(8);
+      if (!api.getProcessTimes(handle, creation, exit, kernel, user)) return { status: 'unavailable' };
+      if (exit.readBigUInt64LE(0) !== 0n) return { status: 'missing' };
+      const ticks = creation.readBigUInt64LE(0);
+      if (ticks <= WINDOWS_TO_UNIX_EPOCH_TICKS) return { status: 'unavailable' };
+      const ms = Number((ticks - WINDOWS_TO_UNIX_EPOCH_TICKS) / 10_000n);
+      return Number.isSafeInteger(ms) && ms > 0 ? { status: 'found', key: `m${ms}` } : { status: 'unavailable' };
+    } finally {
+      api.closeHandle(handle);
+    }
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+function probeDarwinProcessStart(pid: number): ProcessStartIdentity {
+  const api = loadDarwinLibprocApi();
+  if (!api) return { status: 'unavailable' };
+  try {
+    const buffer = Buffer.alloc(DARWIN_PROC_BSDINFO_SIZE);
+    api.errno(0);
+    const size = api.procPidinfo(pid, DARWIN_PROC_PIDTBSDINFO, 0, buffer, DARWIN_PROC_BSDINFO_SIZE);
+    if (size < DARWIN_PROC_BSDINFO_SIZE || buffer.readUInt32LE(DARWIN_PROC_BSDINFO_PID_OFFSET) !== pid) {
+      return api.errno() === DARWIN_ESRCH ? { status: 'missing' } : { status: 'unavailable' };
+    }
+    const seconds = Number(buffer.readBigUInt64LE(DARWIN_PROC_BSDINFO_START_SEC_OFFSET));
+    const micros = Number(buffer.readBigUInt64LE(DARWIN_PROC_BSDINFO_START_USEC_OFFSET));
+    if (!Number.isFinite(seconds) || seconds <= 0 || !Number.isFinite(micros)) return { status: 'unavailable' };
+    return { status: 'found', key: `m${Math.round(seconds * 1000 + micros / 1000)}` };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+function probeProcessStartIdentity(pid: number): ProcessStartIdentity {
+  if (!processLooksAlive(pid)) return { status: 'missing' };
+  if (process.platform === 'linux') return probeLinuxProcessStart(pid);
+  if (process.platform === 'darwin') return probeDarwinProcessStart(pid);
+  if (process.platform === 'win32') return probeWindowsProcessStart(pid);
+  return { status: 'unavailable' };
+}
+
+function processStartIdentitiesMatch(recorded: string, current: string): boolean {
+  if (recorded === current) return true;
+  if (recorded[0] !== 'm' || current[0] !== 'm') return false;
+  const recordedMs = Number(recorded.slice(1));
+  const currentMs = Number(current.slice(1));
+  return Number.isFinite(recordedMs) && Number.isFinite(currentMs)
+    && Math.abs(recordedMs - currentMs) <= PROCESS_START_IDENTITY_TOLERANCE_MS;
+}
+
+function reservationOwnerAlive(pid: number, instance: string): boolean {
+  if (instance === MAIN_LOG_RESERVE_INSTANCE_UNKNOWN) return processLooksAlive(pid);
+  if (pid === process.pid) {
+    return mainLogReserveInstance === MAIN_LOG_RESERVE_INSTANCE_UNKNOWN
+      || processStartIdentitiesMatch(instance, mainLogReserveInstance);
+  }
+  const probe = probeProcessStartIdentity(pid);
+  if (probe.status === 'missing') return false;
+  if (probe.status === 'unavailable') return processLooksAlive(pid);
+  return processStartIdentitiesMatch(instance, probe.key);
+}
+
+function readPeerMainLogReservedBytes(dateKey: string): number | null {
+  if (!mainSlot.dir) return 0;
+  let names: string[];
+  try { names = fs.readdirSync(mainSlot.dir); } catch { return null; }
+  let total = 0;
+  for (const name of names) {
+    if (!name.startsWith(MAIN_LOG_RESERVE_PREFIX) || name === mainLogReserveFileName || name.endsWith('.tmp')) continue;
+    const filePath = path.join(mainSlot.dir, name);
+    const owner = parseMainLogReserveOwner(name);
+    if (!owner || !reservationOwnerAlive(owner.pid, owner.instance)) {
+      if (!logsSealed) try { fs.unlinkSync(filePath); } catch { }
+      continue;
+    }
+    let raw: string;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      total += mainLogDayByteLimit;
+      continue;
+    }
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { total += mainLogDayByteLimit; continue; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      total += mainLogDayByteLimit;
+      continue;
+    }
+    const value = (parsed as Record<string, unknown>)[dateKey];
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) total += Math.ceil(value);
+  }
+  return total;
+}
+
+function syncMainLogDayBudget(dateKey: string): void {
+  if (mainLogBudgetDateKey === dateKey) return;
+  mainLogBudgetDateKey = dateKey;
+  const disk = mainLogDayDiskBytes(dateKey, mainSlot.dateKey === dateKey ? mainSlot.stream : null);
+  mainLogBudgetDiskBytes = disk;
+  mainLogBudgetBytes = disk + mainLogDayReservedBytes(dateKey);
+  refreshForeignMainLogReserve();
+  publishMainLogReservation();
+}
+
+function recomputeMainLogDayBudget(dateKey: string, stream?: fs.WriteStream | null): void {
+  if (dateKey !== mainLogBudgetDateKey) {
+    if (mainLogBudgetDateKey) {
+      refreshForeignMainLogReserve();
+      publishActiveMainLogReservation();
+    }
+    return;
+  }
+  const disk = mainLogDayDiskBytes(dateKey, stream);
+  mainLogBudgetDiskBytes = disk;
+  mainLogBudgetBytes = disk + mainLogDayReservedBytes(dateKey);
+  publishActiveMainLogReservation();
+}
+
+function chargeMainLogBytes(bytes: number): void {
+  mainLogBudgetBytes += bytes;
+  publishActiveMainLogReservation();
+}
+
+function releaseMainLogBytes(dateKey: string, bytes: number): void {
+  if (dateKey !== mainLogBudgetDateKey) return;
+  mainLogBudgetBytes = Math.max(0, mainLogBudgetBytes - bytes);
+  publishActiveMainLogReservation();
+}
+
+function writeMainLogLimitNotice(now: Date, dateKey: string): void {
+  if (mainLogBudgetNoticeDates.has(dateKey)) return;
+  mainLogBudgetNoticeDates.add(dateKey);
+  const notice = `[${localTimestamp(now)}] [${LEVEL_TAG.warn}] [logger] main log day size limit (${mainLogDayByteLimit} bytes) reached; dropping non-fatal records\n`;
+  writeMainLine(notice, now, true);
+}
+
+function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
+  const dateKey = slotDay(mainSlot, now);
+  syncMainLogDayBudget(dateKey);
+  if (isFatal) return true;
+  const bytes = Buffer.byteLength(line);
+  if (mainLogBudgetBytes + bytes > mainLogDayByteLimit) {
+    writeMainLogLimitNotice(now, dateKey);
+    return false;
+  }
+  mainLogAdmitReserveBytes = bytes;
+  if (!publishActiveMainLogReservation()) {
+    mainLogAdmitReserveBytes = 0;
+    writeMainLogLimitNotice(now, dateKey);
+    return false;
+  }
+  const peerReserved = readPeerMainLogReservedBytes(dateKey);
+  const diskNow = mainLogDayDiskBytes(dateKey, mainSlot.dateKey === dateKey ? mainSlot.stream : null);
+  const freshUsed = mainLogBudgetBytes + Math.max(0, diskNow - mainLogBudgetDiskBytes);
+  if (peerReserved === null || freshUsed + peerReserved + bytes > mainLogDayByteLimit) {
+    mainLogBudgetDiskBytes = diskNow;
+    mainLogBudgetBytes = freshUsed;
+    mainLogAdmitReserveBytes = 0;
+    publishActiveMainLogReservation();
+    writeMainLogLimitNotice(now, dateKey);
+    return false;
+  }
+  return true;
+}
+
 function writeMainLine(line: string, now: Date, isFatal = false): void {
+  if (!mainSlot.dir) return;
+  mainLogAdmitReserveBytes = 0;
+  if (!admitMainLogLine(line, now, isFatal)) return;
+  const bytes = Buffer.byteLength(line);
   if (mainSyncMode) {
-    if (!mainSlot.dir) return;
     const key = slotDay(mainSlot, now);
     if (key !== mainSlot.dateKey) {
       mainSlot.dateKey = key;
       mainSlot.sentinelWritten = false;
       updateCurrentMainLogPointers(dailyLogPath(mainSlot, key));
     }
-    appendMainLinesSync(key, line, false);
+    mainLogAdmitReserveBytes = 0;
+    if (appendMainLinesSync(key, line, false)) {
+      recomputeMainLogDayBudget(key, mainSlot.dateKey === key ? mainSlot.stream : null);
+    } else {
+      publishActiveMainLogReservation();
+    }
     return;
   }
   ensureDailySlot(mainSlot, now);
   if (!mainSlot.stream) {
-    if (isFatal && mainSlot.dir && mainPendingQueue.length < MAX_BACKOFF_FATAL_QUEUE) {
+    if (isFatal && mainPendingQueue.length < MAX_BACKOFF_FATAL_QUEUE) {
       mainPendingQueue.push({ dateKey: mainSlot.dateKey || dateKeyLocal(now), line, isFatal: true });
+      chargeMainLogBytes(bytes);
+    } else {
+      mainLogAdmitReserveBytes = 0;
+      publishActiveMainLogReservation();
     }
     return;
   }
   mainPendingQueue.push({ dateKey: mainSlot.dateKey, line, isFatal });
+  mainLogAdmitReserveBytes = 0;
+  chargeMainLogBytes(bytes);
   scheduleMainPump();
 }
 
@@ -1123,6 +1654,12 @@ function emit(level: LogLevel, scope: string, args: unknown[]): void {
     msg = args.length === 0 ? '' : util.format(...(args as [unknown, ...unknown[]]));
   } catch {
     msg = args.map((a) => String(a)).join(' ');
+  }
+
+  if (level === 'warn' && !isAgentScope(scope) && mainSlot.dir) {
+    const folded = foldRepeatedWarnLine(scope, msg, !scope.startsWith('r:') && !hasStructuredContext(args));
+    if (folded === null) return;
+    msg = folded;
   }
 
   if (isAgentScope(scope)) {

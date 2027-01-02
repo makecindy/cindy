@@ -1,3 +1,6 @@
+import type { ProviderShareReceived } from '@cindy/device-link';
+import { PROVIDER_SHARE_AGENT_DEVICE_PREFIX, PROVIDER_SHARE_ID_PATTERN } from './providerShare.js';
+
 export const CONTROLLED_MODEL_CATALOG_CHANNEL = 'maker:model-catalog:read';
 export const CONTROLLED_MODEL_CATALOG_CHANGED = 'maker:model-catalog:changed';
 export const CONTROLLED_MODEL_CATALOG_RETRY_SHARE = 'retry-share-directory';
@@ -38,6 +41,20 @@ export interface ControlledModelFavoriteSource {
   memberId: string;
   providerId: string;
   owner: { region: 'cn' | 'global' };
+}
+
+export function sharedModelLocation(
+  share: Pick<ProviderShareReceived, 'shareId' | 'memberId' | 'providerId' | 'providerLabel' | 'owner'>,
+): Required<ControlledModelLocation> | null {
+  if (!PROVIDER_SHARE_ID_PATTERN.test(share.shareId)) return null;
+  return {
+    agentDeviceId: PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId,
+    name: `${share.providerLabel} · ${share.owner.displayName}`,
+    favoriteSource: {
+      shareId: share.shareId, memberId: share.memberId, providerId: share.providerId,
+      owner: { region: share.owner.region },
+    },
+  };
 }
 
 export function readControlledFavoriteSource(value: unknown, deviceId: string): ControlledModelFavoriteSource | undefined {

@@ -437,7 +437,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
           : { boundAccountId: accountId, currentAccountId: current?.accountId };
         const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId: boundAccountId });
         const verifyAccount = confirm && !!accountId;
-        const cancelDeferred = current?.status === 'active' && current.model === model &&
+        const cancelDeferred = current && current.status !== 'deleted' && current.model === model &&
           isSameAcpModelRoute({ ...current, accountId: currentAccountId }, {
             agentKind, providerId, agentDeviceId, accountId: verifyAccount ? undefined : accountId,
           }) && ports.cancelDeferredRouteChoice;

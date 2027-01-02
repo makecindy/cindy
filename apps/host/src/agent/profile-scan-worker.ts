@@ -33,7 +33,7 @@ function scanFolder(root: string, hostOwned: boolean, folder: string) {
       if (userFiles && isUserFile(root, path)) continue;
       const stat = lstatSync(path, { bigint: true });
       left--;
-      if (hostOwned && isFinderFile(name, stat)) continue;
+      if (isFinderFile(name, stat)) continue;
       if (!stat.isFile() && !stat.isDirectory()) { leave({ directory, name }); continue; }
       text += encodeFields(path, stat);
       if (lastChange(stat) > changedAt) changedAt = lastChange(stat);

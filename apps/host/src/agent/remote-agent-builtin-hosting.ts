@@ -2,6 +2,7 @@ import type { GenerateRemoteText } from '../../../desktop/src/main/utility-model
 import { isProviderSharePeer } from '@cindy/device-link';
 import type { Maker, StartSessionOptions } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
+import { createOwnerTokenLimit, type OwnerTokenLimitRule } from '../../../desktop/src/main/device-link/providerShareOwnerTokenLimitCore.js';
 import {
   requireHostShareReserve,
   resolveEffectiveHostShareReserve,
@@ -27,11 +28,13 @@ import {
   purgePiHostedSubagentRuns,
 } from '../../../desktop/src/main/remote-agent/host/transcripts.js';
 import type { PoolReserveHold } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
+import type { HostProviderPartyUsage } from './provider-party-usage.js';
 
 export interface HostRemoteModelAccess {
   allows(providerId: string, model: string): boolean;
-  read(providerId: string): {
+  read(providerId: string): OwnerTokenLimitRule & {
     models: readonly string[] | null;
     providerModels: readonly string[] | null;
     memberBudget?: { enabled: boolean; rules: readonly unknown[] } | null;
@@ -48,6 +51,7 @@ export interface HostBuiltinRemoteHostingPorts {
   readProviders(): Promise<readonly ProviderView[]>;
   isRemoteProviderInvocationAllowed(providerId: string): boolean;
   modelAccess(): HostRemoteModelAccess | null;
+  partyUsage?: Pick<HostProviderPartyUsage, 'recordDevice' | 'tokenSnapshot'>;
   piAgentHome(): string;
   settleContextWindowBudget?: HostedContextWindowBudgetResolver;
   readInheritedReserve(providerId: string): number;
@@ -90,7 +94,7 @@ export type HostBuiltinRemoteHosting = Required<Pick<RemoteAgentHostDeps,
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
->> & Pick<RemoteAgentHostDeps, 'fastPolicy' | 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator' | 'textAdmission' | 'textReservePercent'>;
+>> & Pick<RemoteAgentHostDeps, 'fastPolicy' | 'settleContextWindowBudget' | 'checkHostedReserve' | 'recordOwnerUsage' | 'getTextGenerator' | 'textAdmission' | 'textReservePercent'>;
 
 const DEFAULT_PURGE: NonNullable<HostBuiltinRemoteHostingPorts['purge']> = {
   claudeTranscripts: ids => purgeClaudeHostedTranscripts(ids),
@@ -124,9 +128,17 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
     try { return ports.modelAccess()?.allows(providerId, model) === true; }
     catch { return false; }
   };
+  const unreadable = () => throwIpcError('PRECONDITION_FAILED', 'Provider usage could not be read');
+  const ownerTokenLimit = createOwnerTokenLimit({
+    readRule: providerId => ports.modelAccess()?.read(providerId) ?? unreadable(),
+    readUsage(providerId) {
+      try { return ports.partyUsage!.tokenSnapshot(providerId); } catch { return unreadable(); }
+    },
+  });
   return {
     ...(ports.receiveGroupFastPolicy ? { fastPolicy: ports.receiveGroupFastPolicy } : {}),
     textAdmission: ports.textAdmission,
+    ...(ports.partyUsage ? { recordOwnerUsage: ports.partyUsage.recordDevice } : {}),
     getTextGenerator: () => ports.textAdmission ? ports.getOneShot?.()?.requestExplicitUtilityText : undefined,
     isAgentAvailable: kind => {
       try { return ports.getMaker()?.listAvailableAgents().includes(kind) === true; }
@@ -197,11 +209,14 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
           kind,
           model,
           providerId,
-          context,
+          { ...context, quotaAllows: ownerTokenLimit.allows, assertQuota: ownerTokenLimit.assertAllowed },
         );
       },
-      isAllowed: (providerId, controller, model) =>
-        providerOpenTo(controller, providerId) && modelAllowed(providerId, model ?? ''),
+      isAllowed(providerId, controller, model, _sessionId, purpose) {
+        if (!providerOpenTo(controller, providerId) || !modelAllowed(providerId, model ?? '')) return false;
+        if (purpose !== 'text-result') ownerTokenLimit.assertAllowed(providerId);
+        return true;
+      },
     },
     async purgeHostedTranscripts(hostSessionIds, nativeIds) {
       await purge.claudeTranscripts(hostSessionIds);

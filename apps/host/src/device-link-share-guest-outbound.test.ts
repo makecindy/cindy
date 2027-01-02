@@ -263,6 +263,71 @@ test('owner cold-start and link-recovery large uploads establish the link once, 
   assert.equal(h.remoteAgentInvokes().length, invokesBeforeRevoke);
 });
 
+async function encryptedNetworkGuest(t: Parameters<typeof shareOutboundLinkHarness>[0]) {
+  const h = await shareOutboundLinkHarness(t, async (_controller, request) => ({ echo: request.op }), { encryptedNetwork: true });
+  assert.deepEqual(h.host.state().agentNet, { enabled: true, active: true });
+  const link = h.host.createShareGuestOutboundLink();
+  const { options } = counted();
+  return {
+    h, link, options,
+    async hold(label: string) {
+      h.owner.holdNext = 1;
+      const reply = link.send(OWNER_PEER, call(label), options());
+      void reply.catch(() => undefined);
+      await until(() => h.owner.held.length === 1, 'owner holds ' + label);
+      return { reply, answer: () => h.owner.held.shift()!.release() };
+    },
+    async dropped(reply: Promise<unknown>) {
+      let settled = false;
+      void reply.catch(() => undefined).finally(() => { settled = true; });
+      await until(() => settled, 'the request in flight is dropped');
+      await assert.rejects(reply, /PERMISSION_DENIED/);
+    },
+    async openAgain(runId: string) {
+      for (const deadline = Date.now() + 10_000; ;) {
+        try { return await link.send(OWNER_PEER, open(runId), options()); } catch (error) {
+          if (Date.now() > deadline) throw error;
+          // real-wait: the host does not report the relay's own status, so retry until it is connected again.
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+      }
+    },
+  };
+}
+
+test('with the encrypted network on, a sharer is still reached over the relay, and only losing the relay drops a request in flight', { timeout: 60_000 }, async t => {
+  const { h, link, options, hold, dropped, openAgain } = await encryptedNetworkGuest(t);
+  assert.deepEqual(await link.send(OWNER_PEER, open(), options()), { ok: true, result: { echo: 'open' } });
+  assert.deepEqual(await h.host.invokeGuardedDeviceRead({ peer: OWNER_PEER, channel: 'maker:provider:list', args: [], flightKey: 'models',
+    revocationStamp: '', signal: new AbortController().signal, assertCurrent() {} }),
+  { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'maker:provider:list' } }, 'the sharer itself answers a model read');
+
+  const kept = await hold('c-kept');
+  h.dropEncryptedNetwork();
+  await until(() => h.host.state().status !== 'online', 'the encrypted network is lost');
+  await kept.answer();
+  assert.deepEqual(await kept.reply, { ok: true, result: { echo: 'call' } });
+
+  const lost = await hold('c-lost');
+  h.dropGuestSocket();
+  await dropped(lost.reply);
+  await lost.answer();
+  assert.equal((await openAgain('run-2')).ok, true);
+  assert.deepEqual(h.remoteAgentInvokes().map(name), ['open', 'c-kept', 'c-lost', 'open']);
+});
+
+test('switching the encrypted network off and on drops what is in flight to a sharer, and the next request uses the connection in place', { timeout: 60_000 }, async t => {
+  const { h, hold, dropped, openAgain } = await encryptedNetworkGuest(t);
+  await openAgain('run-1');
+  for (const enabled of [false, true]) {
+    const moved = await hold('c-' + enabled);
+    await h.host.setAgentNetEnabled(enabled);
+    await dropped(moved.reply);
+    await moved.answer();
+    assert.equal((await openAgain('run-' + enabled)).ok, true);
+  }
+});
+
 test('the share conversation send port stays dormant: nothing outside device-link uses it', () => {
   const root = path.resolve(import.meta.dirname, '../../..');
   const allowed = new Set([

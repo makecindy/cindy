@@ -398,3 +398,20 @@ it('drops stale account results and does not schedule more work after disposal',
   expect(f.accept).not.toHaveBeenCalled();
   expect(f.claim).toHaveBeenCalledOnce();
 });
+
+it('caps a far-future rate limit retry at the 32-bit timeout limit instead of arming a 1 ms spin', async () => {
+  const f = fixture(1);
+  const timer = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    f.gate.observe({ status: 429, retryAt: Date.now() + 30 * 86_400_000 });
+    const before = timer.mock.calls.length;
+    f.poller.tick();
+    const delays = timer.mock.calls.slice(before).map((call) => Number(call[1]));
+    expect(delays).toContain(2_147_483_647);
+    expect(delays.every((delay) => delay >= 2_147_483_647)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.probe).not.toHaveBeenCalled();
+  } finally {
+    timer.mockRestore();
+  }
+});

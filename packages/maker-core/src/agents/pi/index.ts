@@ -362,6 +362,8 @@ function isExplicitPiGatewayProviderId(providerId: string | null | undefined): b
 const PI_API_KEY_ENV = 'CINDY_PI_API_KEY';
 const PI_SESSION_ID_ENV = 'CINDY_PI_SESSION_ID';
 const PI_SESSION_TOKEN_ENV = 'CINDY_PI_SESSION_TOKEN';
+const PI_MODEL_REQUEST_RETENTION_SECRET_ENV = 'CINDY_PI_MODEL_REQUEST_RETENTION_SECRET';
+const PI_MODEL_REQUEST_RETENTION_SECRET_HEX_RE = /^[0-9a-f]{64}$/;
 const PI_MCP_BRIDGE_ENV = 'CINDY_PI_MCP_BRIDGE';
 const PI_SECRET_ENV_NAMES_ENV = 'CINDY_PI_SECRET_ENV_NAMES';
 const PI_MANAGED_RG_PATH_ENV = 'CINDY_PI_MANAGED_RG_PATH';
@@ -423,7 +425,10 @@ async function resolvePiControl(title: string, raw: unknown, context: PiInternal
     }
     if (expired()) throw new Error('Internal request expired');
     return JSON.stringify(result);
-  } catch {
+  } catch (error) {
+    if (!hook && !expired() && error instanceof Error && 'action' in error && error.action === 'block') {
+      return JSON.stringify({ blocked: true, error: 'Model request blocked by task plugin' });
+    }
     return JSON.stringify({ error: hook ? 'Tool hook failed' : 'Model request control failed' });
   }
 }
@@ -1755,6 +1760,7 @@ export class PiAgent extends BaseAgent {
   private readonly inFlightStartups = new Set<Promise<AgentSessionHandle>>();
   private readonly subagentRunners = new Map<string, PiSubagentRunnerProcess>();
   private readonly subagentRunnerExitErrors = new Map<string, string>();
+  private readonly subagentRunnerFailureWrites = new Set<Promise<void>>();
   private readonly inheritedNativeContextWindows = new Map<string, number>();
   private disposeStarted = false;
 
@@ -1780,12 +1786,13 @@ export class PiAgent extends BaseAgent {
       if (this.subagentRunners.get(request.runId) === runner) {
         this.subagentRunners.delete(request.runId);
       }
-      void recordPiSubagentRunnerFailure(request.runDir, message).catch((error) => {
+      const write = recordPiSubagentRunnerFailure(request.runDir, message).catch((error) => {
         this.deps.logger.warn('pi Subagent runner failure status could not be persisted', {
           runId: request.runId,
           message: error instanceof Error ? error.message : String(error),
         });
-      });
+      }).finally(() => { this.subagentRunnerFailureWrites.delete(write); });
+      this.subagentRunnerFailureWrites.add(write);
     };
     runner.once('error', (error) => {
       recordFailure(`Durable runner failed: ${error.message}`);
@@ -1908,6 +1915,7 @@ export class PiAgent extends BaseAgent {
     const runnerResults = await Promise.allSettled(
       runnerSnapshot.map(([runId, runner]) => this.requestSubagentRunnerExit(runner, runId)),
     );
+    await Promise.all(this.subagentRunnerFailureWrites);
     const startupSnapshot = Array.from(this.inFlightStartups);
     await Promise.allSettled(startupSnapshot);
 
@@ -3354,6 +3362,7 @@ export class PiAgent extends BaseAgent {
     };
     let activeToolsDisabled = false;
     let activeModelRequestControl: ModelRequestControl | undefined;
+    let latestModelControlSeq = 0;
     let textOnlyPolicyReady = false;
     let providerRequestSequence = 0;
     let providerRequestObservedAt: number | undefined;
@@ -4605,17 +4614,33 @@ export class PiAgent extends BaseAgent {
       controlModelRequest: async input => {
         const control = activeModelRequestControl;
         if (!control || internalExpired(subagent)) throw new Error('Model request control is unavailable');
+        const controlSeq = !subagent ? ++latestModelControlSeq : 0;
         const requestIdentity = !subagent && input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
         const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
         const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
-        const result = await control({ phase: input.phase,
-          ...(requestIdentity ? { requestIdentity } : {}),
-          providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
-          model: sourceModel?.id ?? input.model,
-          ...(input.request ? { request: input.request } : {}),
-          ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
-          ...(input.failure ? { failure: input.failure } : {}),
-        });
+        let result;
+        try {
+          result = await control({ phase: input.phase,
+            ...(requestIdentity ? { requestIdentity } : {}),
+            providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
+            model: sourceModel?.id ?? input.model,
+            ...(input.request ? { request: input.request } : {}),
+            ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
+            ...(input.failure ? { failure: input.failure } : {}),
+          });
+        } catch (error) {
+          if (control !== activeModelRequestControl || internalExpired(subagent)) {
+            throw new Error('Model request control expired');
+          }
+          if (!subagent && error instanceof Error && 'action' in error && error.action === 'block') {
+            if (requestIdentity !== undefined && ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
+            if (controlSeq === latestModelControlSeq) {
+              ctx.pendingDispatchedRequestLimits = undefined;
+              ctx.pluginBlockedTurn = true;
+            }
+          }
+          throw error;
+        }
         if (control !== activeModelRequestControl || internalExpired(subagent)) throw new Error('Model request control expired');
         if (!subagent && result.skip) {
           if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
@@ -5724,6 +5749,7 @@ export class PiAgent extends BaseAgent {
         PI_API_KEY_ENV,
         PI_SESSION_ID_ENV,
         PI_SESSION_TOKEN_ENV,
+        PI_MODEL_REQUEST_RETENTION_SECRET_ENV,
         ...(piPackageManagementToken ? [PI_PACKAGE_MANAGEMENT_ENV] : []),
         PI_BASH_PACKAGE_HOME_ENV,
         ...Object.keys(authEnv),
@@ -5792,6 +5818,7 @@ export class PiAgent extends BaseAgent {
           || normalizedKey === PI_TASK_SYSTEM_PROMPT_FILE_ENV.toLowerCase()
           || normalizedKey === PI_LEGACY_SUBAGENT_NODE_ENV.toLowerCase()
           || normalizedKey === PI_ELECTRON_RUN_AS_NODE_ENV.toLowerCase()
+          || normalizedKey === PI_MODEL_REQUEST_RETENTION_SECRET_ENV.toLowerCase()
         ) {
           delete spawnEnv[key];
         }
@@ -5825,6 +5852,12 @@ export class PiAgent extends BaseAgent {
         applyMacOsPkillGuardEnv(spawnEnv, { mode: 'path-only' });
       }
       durableSpawnEnv = spawnEnv;
+      const derivedRetentionSecret = !remote && !hosted && opts.sessionId
+        ? this.deps.derivePiModelRequestRetentionSecret?.(opts.sessionId)
+        : undefined;
+      const transportEnv = derivedRetentionSecret && PI_MODEL_REQUEST_RETENTION_SECRET_HEX_RE.test(derivedRetentionSecret)
+        ? { ...spawnEnv, [PI_MODEL_REQUEST_RETENTION_SECRET_ENV]: derivedRetentionSecret }
+        : spawnEnv;
       const initialHostProxyForward = nativeProviderById.get(initialProvider)?.hostProxyForward;
       companionEnvironment?.assertCurrent?.();
       startupNativeAuth?.assertCurrent();
@@ -5834,7 +5867,7 @@ export class PiAgent extends BaseAgent {
         {
           args,
           cwd: opts.workingDir,
-          env: spawnEnv,
+          env: transportEnv,
           sessionId: opts.sessionId,
           hostProxyForwards: initialHostProxyForward ? [initialHostProxyForward] : [],
         },
@@ -5941,6 +5974,11 @@ export class PiAgent extends BaseAgent {
                 nativeRecovery.publish('pi', event.type, {});
                 break;
               case 'compaction_end':
+                nativeRecovery.publish('pi', event.type, {
+                  aborted: event.aborted === true,
+                  success: !isFailedOrAbortedPiCompaction(event),
+                });
+                break;
               case 'agent_settled':
                 nativeRecovery.publish('pi', event.type, { aborted: event.aborted === true });
                 break;
@@ -9100,6 +9138,10 @@ export class PiAgent extends BaseAgent {
 
       isTurnRunning(): boolean {
         return ctx.isStreaming || (!closed && !piProcessExited && proc.isClosed);
+      },
+
+      isCompacting(): boolean {
+        return ctx.activeCompaction !== null;
       },
 
       async setPlanMode(enabled: boolean): Promise<void> {

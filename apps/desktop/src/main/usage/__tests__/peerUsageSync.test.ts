@@ -965,4 +965,83 @@ describe('incremental task metadata delta sync', () => {
     expect(retainedGen4.tasks).toEqual([]);
     expect(retainedGen4.tasksDelta).toEqual({ removedTaskIds: [] });
   });
+
+  it('drain waits for an in-flight cache write and blocks further writes afterwards', async () => {
+    let releaseWrite!: () => void;
+    let writeStarted!: () => void;
+    const writeEntered = new Promise<void>((resolve) => {
+      writeStarted = resolve;
+    });
+    let writeCalls = 0;
+    const h = harness({
+      invoke: async () => ({
+        ok: true as const,
+        result: await hostResponse(rowsFor(['2026-09-26']), '2026-09-26', null),
+      }),
+      listDevices: async () => ({ devices: [device({ deviceId: 'laptop' })] }),
+      writeCache: async (userId, contents) => {
+        writeCalls += 1;
+        writeStarted();
+        await new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+        h.written.set(userId, contents);
+        return true;
+      },
+    });
+    const sync = createPeerUsageSync(h.deps);
+
+    const syncing = sync.sync();
+    await writeEntered;
+
+    let drained = false;
+    const draining = sync.drain().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+
+    releaseWrite();
+    await draining;
+    await syncing;
+    expect(drained).toBe(true);
+    expect(writeCalls).toBe(1);
+    const snapshotAfterDrain = h.written.get('user-a');
+    expect(snapshotAfterDrain).toBeTruthy();
+
+    h.advance(61_000);
+    await sync.sync();
+    expect(writeCalls).toBe(1);
+    expect(h.written.get('user-a')).toBe(snapshotAfterDrain);
+  });
+
+  it('drain returns promptly during pending network sync and discards late responses without writing', async () => {
+    let resolveInvoke!: (value: { ok: true; result: unknown }) => void;
+    let invokeStarted!: () => void;
+    const invokeEntered = new Promise<void>((resolve) => {
+      invokeStarted = resolve;
+    });
+    const writeCache = vi.fn(async () => true);
+    const h = harness({
+      invoke: () =>
+        new Promise((resolve) => {
+          invokeStarted();
+          resolveInvoke = resolve;
+        }),
+      listDevices: async () => ({ devices: [device({ deviceId: 'laptop' })] }),
+      writeCache,
+    });
+    const sync = createPeerUsageSync(h.deps);
+
+    const syncing = sync.sync();
+    await invokeEntered;
+
+    await sync.drain();
+    resolveInvoke({
+      ok: true,
+      result: await hostResponse(rowsFor(['2026-09-26']), '2026-09-26', null),
+    });
+    await syncing;
+    expect(writeCache).not.toHaveBeenCalled();
+  });
 });

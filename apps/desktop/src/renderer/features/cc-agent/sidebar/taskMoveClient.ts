@@ -5,6 +5,7 @@ import type {
   TaskMigrationView,
   TaskMoveBinding,
 } from '@cindy/device-link';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { Session } from '@/lib/ccAgent.types';
 import { isDeviceLinkDirectoryStopped } from '@/features/device-link/deviceLinkDirectoryGuard';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -106,9 +107,7 @@ export async function openMovedTask(
   navigate('/cc-agent/' + encodeURIComponent(sessionId));
 }
 
-export type TaskMoveElsewhereBlockedReason = 'remote-agent';
-
-function isEligibleBaseForContinueElsewhere(session: Session): boolean {
+export function canContinueElsewhere(session: Session): boolean {
   return (
     ['desktop', 'shared'].includes(session.source ?? 'desktop') &&
     session.status === 'active' &&
@@ -119,14 +118,6 @@ function isEligibleBaseForContinueElsewhere(session: Session): boolean {
   );
 }
 
-export function canContinueElsewhere(session: Session): boolean {
-  return isEligibleBaseForContinueElsewhere(session) && !session.agentDeviceId;
-}
-
-export function continueElsewhereBlockedReason(
-  session: Session,
-): TaskMoveElsewhereBlockedReason | null {
-  return isEligibleBaseForContinueElsewhere(session) && Boolean(session.agentDeviceId)
-    ? 'remote-agent'
-    : null;
+export function canHoldTasks(device: Pick<DeviceLinkDeviceView, 'platform'>): boolean {
+  return !isMobilePlatform(device.platform) && device.platform !== 'web';
 }

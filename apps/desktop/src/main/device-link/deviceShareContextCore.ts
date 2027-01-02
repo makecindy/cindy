@@ -2,8 +2,10 @@ import { constants } from 'node:fs';
 import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { isInsideCanonicalRoot } from './deviceSharePathCore.js';
 
 const maxBytes = 32 * 1024;
+const maxSearchDepth = 64;
 export const sharedContextSchema = z.object({
   isGitRepo: z.boolean(), canRequestWrite: z.boolean(),
   documents: z.array(z.object({ source: z.string().max(4096), text: z.string().max(maxBytes) }).strict()).max(24),
@@ -15,8 +17,7 @@ async function direct(file: string) {
 }
 
 export async function readSharedProjectContext(root: string, cwd: string, signal: AbortSignal) {
-  const relative = path.relative(root, cwd);
-  if (path.isAbsolute(relative) || relative.split(path.sep).includes('..') ||
+  if (!isInsideCanonicalRoot(root, cwd) ||
     !(await direct(root))?.isDirectory() || !(await direct(cwd))?.isDirectory()) throw Error('DEVICE_SHARE_DENIED');
   const documents: { source: string; text: string }[] = [];
   let remaining = maxBytes;
@@ -41,19 +42,22 @@ export async function readSharedProjectContext(root: string, cwd: string, signal
   const dirs: string[] = [];
   let isGitRepo = false;
   let current = cwd;
-  for (let depth = 0; depth < 64; depth++) {
+  let depth = 0;
+  for (; depth < maxSearchDepth; depth++) {
     signal.throwIfAborted();
     if (dirs[0] !== root) dirs.unshift(current);
-    const git = await direct(path.join(current, '.git')).catch(() => undefined);
-    if (git?.isFile() || git?.isDirectory()) {
-      isGitRepo = true;
+    try {
+      const git = await direct(path.join(current, '.git'));
+      isGitRepo = !!(git?.isFile() || git?.isDirectory());
       break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') break;
     }
     const parent = path.dirname(current);
     if (parent === current || (current === root && process.platform === 'linux')) break;
     current = parent;
   }
-  if (!isGitRepo && dirs[0] !== root) throw Error('DEVICE_SHARE_DENIED');
+  if (depth === maxSearchDepth && dirs[0] !== root) throw Error('DEVICE_SHARE_DENIED');
   for (const dir of dirs) {
     signal.throwIfAborted();
     await collect(path.join(dir, 'AGENTS.md'));

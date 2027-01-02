@@ -307,6 +307,8 @@ export function reconcileUpdateAllBatch(marketItems: readonly PluginMarketItem[]
       market ?? {
         ghostId: row.ghostId,
         ...deliveryNamespaceFields(row),
+        ...(row.sourceType ? { sourceType: row.sourceType } : {}),
+        ...(row.scope ? { scope: row.scope } : {}),
       },
     );
     if (!installed) {

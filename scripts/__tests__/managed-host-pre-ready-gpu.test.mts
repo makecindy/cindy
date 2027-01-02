@@ -9,9 +9,11 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { prepareAttachedClientDataDir } from '../../apps/desktop/src/main/attachedClientDataCore.js';
 import { GPU_RENDERING_POLICY_FILE } from '../../apps/desktop/src/main/gpuRenderingPolicy.js';
+import { lifoCleanup } from '../../apps/host/src/test-support/cleanup.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const localRequire = createRequire(import.meta.url);
@@ -56,6 +58,19 @@ function buildElectronArgs(appDir: string): string[] {
     args.push('--no-sandbox');
   }
   return args;
+}
+
+async function removeAfterElectronQuits(root: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fs.rmSync(root, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (attempt > 10 || !['ENOTEMPTY', 'EBUSY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    }
+    // real-wait: a relaunched Electron is still writing to its folders while it quits
+    await delay(attempt * 200);
+  }
 }
 
 async function runElectronAsync(
@@ -116,7 +131,7 @@ interface ElectronProbeResult {
 async function runRealElectronPreReadyProbe(t: test.TestContext, setup: (appData: string, profileDir: string) => void): Promise<ElectronProbeResult> {
   assert.ok(electronBinary, 'Real Electron binary must be installed for pre-ready GPU verification');
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-gpu-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeAfterElectronQuits(root));
 
   const appDir = path.join(root, 'app');
   const appData = path.join(root, 'appData');
@@ -314,7 +329,8 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
   await t.test('首个 await 前绑定窗口目录：重启两次 Cookie 与本地存储均保留，原资料目录零改动', async (st) => {
     assert.ok(electronBinary);
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-persist-')));
-    st.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const cleanup = lifoCleanup(st);
+    cleanup.after(() => removeAfterElectronQuits(root));
 
     const server = http.createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -322,7 +338,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    st.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+    cleanup.after(() => new Promise<void>(resolve => server.close(() => resolve())));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
     const appDir = path.join(root, 'app');
@@ -457,7 +473,8 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
   await t.test('并发双实例实测：A 开着窗口期间 B 同目录启动就绪 10 秒后退出，A 续写并重启两次数据均保留', async (st) => {
     assert.ok(electronBinary);
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-concurrent-')));
-    st.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const cleanup = lifoCleanup(st);
+    cleanup.after(() => removeAfterElectronQuits(root));
 
     const server = http.createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -465,7 +482,7 @@ test('真实 Electron 启动在首个 await 前应用硬件加速、SkiaGraphite
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    st.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+    cleanup.after(() => new Promise<void>(resolve => server.close(() => resolve())));
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
     const appDir = path.join(root, 'app');
@@ -697,7 +714,8 @@ test('真实 Electron：旧窗口还开着时不动窗口资料目录，关掉�
 }, async (t) => {
   assert.ok(electronBinary, 'Real Electron binary must be installed for the window data check');
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-electron-rename-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const cleanup = lifoCleanup(t);
+  cleanup.after(() => removeAfterElectronQuits(root));
   const appDir = path.join(root, 'app');
   const appData = path.join(root, 'appData');
   const profileDir = path.join(root, 'service', 'profile');
@@ -775,7 +793,7 @@ test('真实 Electron：旧窗口还开着时不动窗口资料目录，关掉�
   assert.equal((await old).status, 0);
 
   const watcher = fs.watch(root);
-  t.after(() => watcher.close());
+  cleanup.after(() => watcher.close());
   const renamed = await runElectronAsync(electronBinary, buildElectronArgs(appDir), env);
   assert.equal(renamed.status, 0, renamed.stderr);
   while (results().length < 3) await once(watcher, 'change', { signal: AbortSignal.timeout(20_000) });

@@ -8,7 +8,7 @@ vi.mock('electron', () => ({
   app: { isPackaged: true, getVersion: () => 'test', getPath: () => '' },
 }));
 
-import { createLogger, initLogger, sealLogsForExit } from '../logger.js';
+import { __testing, createLogger, initLogger, sealLogsForExit } from '../logger.js';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-log-seal-'));
 const sessions = path.join(root, 'sessions');
@@ -43,12 +43,34 @@ it('leaves the task logs final and stays on the same day once the logs are seale
     await remove(...args);
     removing--;
   });
+  let trimming = 0;
+  const unlink = fs.promises.unlink.bind(fs.promises);
+  vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+    trimming++;
+    // real-wait: hold a real removal of an expired task log open while the logs are being sealed
+    await delay(200);
+    await unlink(file);
+    trimming--;
+  });
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 31, 23, 59, 50) });
   initLogger({ isDev: false, level: 'trace', logDir: root });
+  const expired = ['2020-01-01.ndjson', '2020-01-02.ndjson'].map((name) => path.join(sessions, session(0), name));
+  fs.mkdirSync(path.join(sessions, session(0)), { recursive: true });
+  for (const file of expired) fs.writeFileSync(file, '{}\n');
   for (let index = 0; index < 40; index++) createLogger(`maker/s:${session(index)}`).info('running');
+  await vi.waitFor(() => expect(trimming).toBe(1));
   await vi.waitFor(() => expect(removing).toBe(1));
-  await sealLogsForExit();
+  const reserves = () => fs.readdirSync(root).filter((name) => name.startsWith('.main-log-reserve-'));
+  createLogger('host').info('still being written');
+  expect(reserves()).toHaveLength(1);
+  const sealing = sealLogsForExit();
+  expect(reserves()).toEqual([]);
+  const left = '.main-log-reserve-999999999-0-left';
+  fs.writeFileSync(path.join(root, left), '{}');
+  await sealing;
   expect(removing).toBe(0);
+  expect(trimming).toBe(0);
+  expect(expired.filter((file) => fs.existsSync(file))).toHaveLength(1);
   const removed = removal.mock.calls.length;
   expect(removed).toBeLessThan(60);
   const sealed = tree(sessions);
@@ -59,12 +81,19 @@ it('leaves the task logs final and stays on the same day once the logs are seale
   createLogger(`maker/s:${session(0)}`).info('process exited');
   createLogger(`maker/s:${session(99)}`).info('late task');
   createLogger('host').warn('late line');
+  expect(reserves()).toEqual([left]);
   const read = (name: string) => fs.readFileSync(path.join(root, name), 'utf8');
   await vi.waitFor(() => {
     expect(read('agent-2026-12-31.ndjson')).toContain('process exited');
     expect(read('agent-2026-12-31.ndjson')).toContain('late task');
     expect(read('main-2026-12-31.log')).toContain('late line');
   });
+  const full = fs.statSync(path.join(root, 'main-2026-12-31.log')).size;
+  __testing.setMainLogDayByteLimit(full + 10);
+  createLogger('host').info('over the daily limit');
+  await vi.waitFor(() => expect(read('main-2026-12-31.log')).toContain(`size limit (${full + 10} bytes) reached`));
+  expect(read('main-2026-12-31.log')).not.toContain('over the daily limit');
+  expect(reserves()).toEqual([left]);
   expect(tree(sessions)).toEqual(sealed);
   expect(removal).toHaveBeenCalledTimes(removed);
   expect(fs.readdirSync(root).filter((name) => name.includes('2027'))).toEqual([]);

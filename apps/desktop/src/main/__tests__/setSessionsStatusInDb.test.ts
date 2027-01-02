@@ -1159,4 +1159,72 @@ describe('archiveSessionsSafely', () => {
       subscriptions.__testing.reset();
     }
   });
+
+  it('skips borrowed managed worktrees during archiveSessionsSafely and blocks raced borrowed worktrees before requesting recycle', async () => {
+    configureTaskArchiveRuntime({
+      busy: () => false,
+      waiting: () => false,
+      pending: async () => false,
+    });
+    configureTaskArchivePlatform({
+      canRun: () => true,
+      protection: () => ({ ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false }),
+      notice: vi.fn(),
+      settingsChanged: vi.fn(),
+    });
+    const handoffMeta = JSON.stringify({ origin: { kind: 'session', senderSessionId: 'bot-main' } });
+    const borrowedDir = path.join(h.userDataPath, 'repo', '.cindy-worktrees', 'borrowed-1', 'src');
+    h.queryOne.mockImplementation(async (sql: string, params: unknown[]) => {
+      const id = String(params?.[0] ?? '');
+      if (sql.includes('FROM sessions s')) {
+        if (id === 'borrowed') return baseRow(id, { workingDir: borrowedDir });
+        return baseRow(id, { workingDir: '/tmp/p' });
+      }
+      if (sql.includes('SELECT role FROM messages')) return { role: 'assistant' };
+      return undefined;
+    });
+    h.query.mockResolvedValue([{ agentMeta: handoffMeta }]);
+    const savedSelect = (h.drizzle as { select?: unknown }).select;
+    const extractBoundId = (clause: unknown): string => {
+      const chunks = (clause as { queryChunks?: Array<{ value?: unknown }> } | null)?.queryChunks;
+      const param = chunks?.find((chunk) => typeof chunk?.value === 'string');
+      return typeof param?.value === 'string' ? param.value : '';
+    };
+    Object.assign(h.drizzle, {
+      select: () => ({
+        from: () => ({
+          where: (clause: unknown) => {
+            const id = extractBoundId(clause);
+            const run = async () => {
+              if (id === 'raced-borrowed') return [{ workingDir: borrowedDir, worktreePath: null, remoteHostId: null }];
+              return [{ workingDir: '/tmp/p', worktreePath: null, remoteHostId: null }];
+            };
+            return {
+              limit: run,
+              then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+                Promise.resolve([]).then(resolve, reject),
+            };
+          },
+        }),
+      }),
+    });
+    h.tx.mockResolvedValueOnce([
+      { sessionId: 'clean', title: 'Done', workingDir: '/tmp/p', status: 'archived', workspaceKind: 'project', archivedAt: 2_000 },
+    ]);
+    try {
+      const result = await archiveSessionsSafely(['clean', 'borrowed', 'raced-borrowed']);
+      expect(result.changed.map((row) => row.sessionId)).toEqual(['clean']);
+      expect(result.skipped).toEqual([
+        { sessionId: 'borrowed', reason: 'worktree' },
+        { sessionId: 'raced-borrowed', reason: 'worktree' },
+      ]);
+      expect(h.tx).toHaveBeenCalledWith('sessions.setStatus', {
+        sessionIds: ['clean'],
+        status: 'archived',
+        closeSharedTasks: true,
+      });
+    } finally {
+      Object.assign(h.drizzle, { select: savedSelect });
+    }
+  });
 });

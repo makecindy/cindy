@@ -94,6 +94,14 @@ const page = await cindy.host.call('lifecycle', 'original', {
   token: msg.data.retained.token, offset: 0, limit: 20000
 });
 // content[0].text 是 { ok, text, nextOffset, chars }；nextOffset 为 null 表示读完。
+
+const verified = await cindy.host.call('lifecycle', 'verify', {
+  checks: [{ token: msg.data.retained[0].token, sha256: expectedUtf8Sha256Hex }]
+});
+// content[0].text 是 { ok, results: [{ token, status, chars }] }；
+// status 为 match / mismatch / unavailable / deferred，单次最多 512 项。
+// 单次调用不能混用多个伙伴交付或会话的别名；original 与 verify 共用同一个伙伴访问判定，
+// 在读盘前和唯一一次异步等待后各整体求值一次，两次结果不一致即整批 PERMISSION_DENIED。
 ```
 
 只有声明对应控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、且当前任务
@@ -189,6 +197,10 @@ const snapshot = JSON.parse(result.content[0].text);
 已识别订阅的缓存缺失时额度为 `unavailable`，已过期为 `stale`。按量线路通常为 `quota: null`。
 有多个候选且无法确定实际线路的组返回 `unknown`。插件应把这些状态保留为未知或过期。
 宿主只读取当前账号已有缓存，沿用分享可见性。结果不含账号标签、凭证、设备指纹或地址。
+Node Host 同样支持此槽位，供应商设置尚未加载时返回 `HOST_NOT_READY`。订阅额度只回答默认登录；
+其他账号、其他电脑、收到的分享、个人余额和按量余额返回 `unknown`、`unavailable` 或 `quota: null`，窗口不带 `capacity`。
+查询不会让 Node Host 重新检查账号。账号还没读过、也没有保存过登录记录，正在登录，重新登录后还没确认，或上次检查失败时，`accessKind` 和 `billingMode` 为 `unknown`，
+此时的 `connected: false` 不代表未连接。
 旧宿主若拒绝此槽位，按不支持处理。
 
 ## 项目、任务和应用默认模型

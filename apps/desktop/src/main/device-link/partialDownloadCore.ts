@@ -3,18 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { FILE_PEER_MAX_BYTES, FILE_PEER_RANGE_BYTES, validFileVersion, type DeviceFileResult } from '@cindy/device-link';
 import { cachedVideoResponse } from './cachedVideoResponseCore';
+import { readWithin } from './mediaStreamCore';
 import type { VideoRangeCache } from './remoteVideoCacheCore';
 
 const STAGE_START_TIMEOUT_MS = 30_000;
 const STAGE_STALL_TIMEOUT_MS = 60_000;
-
-function readWithin(reader: ReadableStreamDefaultReader<Uint8Array>, ms: number) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const stalled = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(Object.assign(new Error('VIDEO_STAGE_STALLED'), { code: 'VIDEO_STAGE_STALLED' })), ms);
-  });
-  return Promise.race([reader.read(), stalled]).finally(() => clearTimeout(timer));
-}
 
 export async function stageVideoFile(
   cache: VideoRangeCache, metadata: DeviceFileResult, response: Response,
@@ -36,7 +29,7 @@ export async function stageVideoFile(
     try {
       for (;;) {
         check();
-        const { done, value } = await readWithin(reader, written ? timeouts.stallMs : timeouts.startMs);
+        const { done, value } = await readWithin(reader, written ? timeouts.stallMs : timeouts.startMs, 'VIDEO_STAGE_STALLED');
         check();
         if (done) break;
         written += value.byteLength;

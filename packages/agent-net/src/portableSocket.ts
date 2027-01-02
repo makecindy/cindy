@@ -394,6 +394,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         onOpen: guard(handlers.onOpen), onClose: guard(handlers.onClose), onRequest: guard(handlers.onRequest),
         onPush: guard(handlers.onPush),
         onDrain: guard(handlers.onDrain),
+        onResultDropped: handlers.onResultDropped,
         onPresence: scope.role === 'both' ? guard((payload: unknown) => this.peerPresence(peer, payload)) : guard(handlers.onPresence),
         onBroken: (code) => {
           if (this.sessions.get(scope.key)?.session === session) this.sessions.delete(scope.key);
@@ -545,6 +546,33 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       relayConnected: this.uplink !== null,
     });
   }
+  private onlyUnsentLinkOpens(): boolean {
+    let queued = 0;
+    for (const items of this.pending.values()) {
+      for (const { frame, resend } of items) {
+        if (resend || frame.kind !== 'link-open' || !frame.id || !this.sentRequests.has(frame.id)) return false;
+        queued += 1;
+      }
+    }
+    return this.sentRequests.size === queued;
+  }
+  private probeTimedOutDial(deviceId: string, uplink: SocketUplink, startedAt: number): void {
+    const generation = this.generation;
+    const current = () => !this.closed && this.generation === generation && this.uplink === uplink
+      && this.peers.size === 0 && this.listedOnline(deviceId) && this.roster.get(deviceId)?.remoteControlEnabled !== false
+      && this.options.shouldProbeControllerOpen?.(deviceId) === true && this.transport?.relayRoute?.()?.via !== 'udp';
+    if (!current() || performance.now() - this.lastControllerProbe < 30_000) {
+      uplink.probeRelay?.();
+      return;
+    }
+    uplink.probeRelay?.({
+      allowRecovery: () => current() && !this.sessionKeys.size && !this.drainingChannels.size && this.onlyUnsentLinkOpens(),
+      onResult: result => {
+        if (result === 'started') this.lastControllerProbe = performance.now();
+        this.options.onControllerProbe?.(result, Math.round(performance.now() - startedAt));
+      },
+    });
+  }
   async dial(deviceId: string): Promise<void> {
     if (this.closed || this.peers.has(deviceId)) return;
     const existing = this.dialing.get(deviceId); if (existing) return existing;
@@ -599,7 +627,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         (error) => {
           if (!this.closed && uplink === this.uplink && this.roster.get(deviceId)?.online && !this.peers.has(deviceId)) {
             if (this.transport?.relayRoute?.()?.via === 'udp') this.transport.relayStalled?.(deviceId);
-            else uplink?.probeRelay?.();
+            else if (uplink && route === 'relay' && !lanTried && dialFailureReason(error) === 'NATIVE_CONNECT_TIMEOUT') {
+              this.probeTimedOutDial(deviceId, uplink, startedAt);
+            } else uplink?.probeRelay?.();
           }
           throw error;
         },
@@ -1656,7 +1686,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.write(peer, item.frame, item.resend, item.wireGuard, item.handoffOnClose);
     }
     this.pending.delete(deviceId);
-    if (previous && !outbound && (peerRedialed || !previous.outbound)) {
+    if (previous && !outbound && (peerRedialed || !previous.outbound || previous.info)) {
       this.reportLostLinkOpen(deviceId, (connection) => connection === previous.connection);
     } else if (!previous) {
       this.reportLostLinkOpen(deviceId, (connection) => connection !== peer.connection);

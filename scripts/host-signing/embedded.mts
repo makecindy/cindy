@@ -8,10 +8,12 @@ import { checksumPin, coldStartVerifier, verifyHostRelease } from '../../apps/de
 import { inventory } from '../macos-qualification/verify-candidate.mts';
 import { publish, type Release } from './common.mts';
 
-export const acceptanceNotice = '只供隔离验收，不得用于正式发布';
-export const receipt = 'acceptance-only.json';
-const key = 'acceptance-only.pem';
-export type Receipt = Release & { inventorySha256: string; payloadSha256: string };
+export const acceptance = { receipt: 'acceptance-only.json', key: 'acceptance-only.pem',
+  purpose: 'isolated-acceptance-only', notice: '只供隔离验收，不得用于正式发布' };
+export const formal = { receipt: 'release-signing.json', key: 'release-signing.pem',
+  purpose: 'release-signing', notice: '签好不等于可以发布，还要核对 inventorySha256 并通过启动检查' };
+export const issued = (signed: string) => fs.existsSync(path.join(signed, formal.receipt)) ? formal : acceptance;
+export type Receipt = Release & { purpose: string; inventorySha256: string; payloadSha256: string };
 
 export async function checkManagedHost(root: string, release: Release, sha256: string) {
   const { arch, version, region, commit } = release, { modules } = process.versions;
@@ -43,16 +45,16 @@ function signOnce(message: string) {
   return { pem: publicKey.export({ type: 'spki', format: 'pem' }), signature: sign(null, Buffer.from(message), privateKey) };
 }
 
-export async function endorseManagedHost(out: string, release: Release, payloadSha256: string) {
+export async function endorseManagedHost(out: string, release: Release, payloadSha256: string, { receipt, key, purpose, notice }: typeof acceptance) {
   const root = path.join(out, 'host'), inventorySha256 = checksumPin(fs, root);
   await checkManagedHost(root, release, inventorySha256);
   assert.equal((await inventory(root)).digest, payloadSha256, 'Host changed after verification');
   const { pem, signature } = signOnce('cindy-managed-host-v1\n' + inventorySha256 + '\n');
   await writeFile(root + '.sig', signature, { flag: 'wx' });
   await writeFile(path.join(out, key), pem, { flag: 'wx' });
-  const build = managedHostBuild(JSON.stringify({ root, publicKey: path.join(out, key), commit: release.commit }));
+  const build = managedHostBuild(JSON.stringify({ root, publicKey: path.join(out, key), commit: release.commit, sha256: inventorySha256 }));
   assert.equal(build?.pin.sha256, inventorySha256);
   const signatureSha256 = await publish(out, 'host.sig', null), publicKeySha256 = await publish(out, key, null);
-  return publish(out, receipt, { purpose: 'isolated-acceptance-only', notice: acceptanceNotice, releaseAuthorized: false,
+  return publish(out, receipt, { purpose, notice, releaseAuthorized: false,
     ...release, platform: 'darwin', modules: process.versions.modules, inventorySha256, payloadSha256, signatureSha256, publicKeySha256 });
 }

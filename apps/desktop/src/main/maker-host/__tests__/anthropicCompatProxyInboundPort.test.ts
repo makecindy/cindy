@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createAnthropicCompatProxy,
   type ResponseObserver,
   type RoutingDecision,
+  type RoutingTransform,
 } from '@cindy/anthropic-compat-proxy';
 import type { ServerResponse } from 'node:http';
 
@@ -16,6 +17,13 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => ({
 }));
 
 import { createAnthropicCompatProxyHost, type AnthropicCompatProxyHostPorts } from '../anthropicCompatProxyHostCore.js';
+import {
+  getClaudeSessionBackgroundActivity,
+  noteClaudeSessionTurnState,
+  resetClaudeBackgroundActivityForTests,
+  setClaudeBackgroundActivityBroadcaster,
+} from '../claude-session-background-activity.js';
+import { forgetClaudeSessionRoute } from '../claude-session-route-registry.js';
 import {
   claudeSubagentUsageBridge,
   createClaudeSubagentUsageRequestTransform,
@@ -80,6 +88,117 @@ it('binds Claude payload scope to the current host session mapping', async () =>
   expect(eligible[0]!()).toBe(true);
   sessionId = null;
   expect(eligible[0]!()).toBe(false);
+});
+
+describe('Claude model switch background activity', () => {
+  const sessionId = 'session-switch';
+  const attribution = { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.358; cc_entrypoint=cli; cch=00000;' };
+  const part = { type: 'text', text: 'Hi', cache_control: { type: 'ephemeral' } };
+  const probe = {
+    model: 'claude-opus-4-6',
+    max_tokens: 1,
+    system: [{ type: 'text', text: "You are Claude Code, Anthropic's official CLI for Claude." }],
+    messages: [{ role: 'user', content: [part] }],
+    metadata: { user_id: 'fixture' },
+  };
+  let proxy: ReturnType<typeof createAnthropicCompatProxyHost>;
+  let reqId: number;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    reqId = 0;
+    proxy = createAnthropicCompatProxyHost(ports());
+    proxy.setClaudeProxySessionIdResolver(id => id === 'sdk-switch' ? sessionId : null);
+    await proxy.ensureAnthropicCompatProxyReady();
+    noteClaudeSessionTurnState(sessionId, true);
+    noteClaudeSessionTurnState(sessionId, false);
+    vi.advanceTimersByTime(3_000);
+  });
+
+  afterEach(async () => {
+    await proxy.disposeAnthropicCompatProxy();
+    forgetClaudeSessionRoute(sessionId);
+    clearUsagePricing(sessionId);
+    resetClaudeBackgroundActivityForTests();
+    vi.useRealTimers();
+  });
+
+  async function route(body: unknown, extraHeaders: Record<string, string> = {}, url = '/v1/messages?beta=true') {
+    const options = captured.at(-1) as { routingTransform: RoutingTransform; responseObserver: ResponseObserver };
+    const headers = { 'x-claude-code-session-id': 'sdk-switch', ...extraHeaders };
+    const ctx = { reqId: ++reqId, method: 'POST', url, headers };
+    await options.routingTransform(body, ctx);
+    return () => options.responseObserver({
+      reqId: ctx.reqId, method: ctx.method, url, upstreamBase: 'https://up', status: 200,
+      requestHeaders: headers, responseHeaders: { 'content-type': 'text/event-stream' },
+      requestBody: Buffer.from(JSON.stringify(body)),
+    });
+  }
+
+  it('keeps the probe quiet through response, data, completion and retry errors while recording dispatch', async () => {
+    const broadcast = vi.fn();
+    setClaudeBackgroundActivityBroadcaster(broadcast);
+    const resolveStartedAt = registerClaudeRequestStartedAt(sessionId);
+    const startedAt = Date.now();
+    const respond = await route(probe);
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(false);
+    const sink = respond();
+    vi.advanceTimersByTime(6_000);
+    sink?.onData?.(Buffer.from('data: {"type":"message_start","message":{"id":"msg-switch"}}\n\n'));
+    vi.advanceTimersByTime(6_000);
+    sink?.onEnd?.();
+    expect(resolveStartedAt('msg-switch')).toBe(startedAt);
+    const retry = respond();
+    vi.advanceTimersByTime(6_000);
+    retry?.onError?.(new Error('interrupted'));
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('keeps a switch probe with CLI attribution quiet on request and response', async () => {
+    const respond = await route({ ...probe, system: [attribution, ...probe.system] });
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(false);
+    respond()?.onEnd?.();
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(false);
+  });
+
+  it('neither clears nor extends real work on the same session', async () => {
+    const respond = await route({ ...probe, max_tokens: 128000 });
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(true);
+    vi.advanceTimersByTime(10_000);
+    const probeResponse = await route(probe);
+    probeResponse()?.onEnd?.();
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(true);
+    vi.advanceTimersByTime(20_100);
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(false);
+    respond()?.onEnd?.();
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(true);
+  });
+
+  it('still excludes count_tokens on both paths', async () => {
+    const respond = await route({ messages: probe.messages }, {}, '/v1/messages/count_tokens?beta=true');
+    respond()?.onEnd?.();
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(false);
+  });
+
+  it.each<{ name: string; body: unknown; headers?: Record<string, string> }>([
+    { name: 'plain Hi', body: { ...probe, messages: [{ role: 'user', content: 'Hi' }] } },
+    { name: 'uncached Hi', body: { ...probe, messages: [{ role: 'user', content: [{ type: 'text', text: 'Hi' }] }] } },
+    { name: 'other text', body: { ...probe, messages: [{ role: 'user', content: [{ ...part, text: 'Go' }] }] } },
+    { name: 'extra history', body: { ...probe, messages: [...probe.messages, ...probe.messages] } },
+    { name: 'custom system', body: { ...probe, system: [{ type: 'text', text: 'You are Claude Code' }] } },
+    { name: 'extra system instruction', body: { ...probe, system: [{ type: 'text', text: 'Go' }, ...probe.system] } },
+    { name: 'subagent attribution', body: {
+      ...probe, system: [{ ...attribution, text: attribution.text + ' cc_is_subagent=true;' }, ...probe.system],
+    } },
+    { name: 'tools', body: { ...probe, tools: [{ name: 'run', input_schema: { type: 'object' } }] } },
+    { name: 'stream', body: { ...probe, stream: true } },
+    { name: 'subagent', body: probe, headers: { 'x-claude-code-agent-id': 'agent' } },
+    { name: 'missing user id', body: { ...probe, metadata: {} } },
+    { name: 'unknown body', body: null },
+  ])('keeps background activity for $name', async ({ body, headers }) => {
+    await route(body, headers);
+    expect(getClaudeSessionBackgroundActivity(sessionId)).toBe(true);
+  });
 });
 
 describe('proxy startup and launch endpoint', () => {

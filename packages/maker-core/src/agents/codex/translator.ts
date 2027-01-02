@@ -46,7 +46,8 @@ import {
 } from '../shared/stream-interrupt-error.js';
 import { isUpstreamAccountModelDenial } from '../shared/upstream-account-model-denial.js';
 import {
-  CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON, codexCompactProxyLimit, type LocalRequestBodyLimit,
+  CODEX_LOCAL_REQUEST_BODY_LIMIT_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON,
+  codexCompactProxyLimit, type LocalRequestBodyLimit,
 } from '@cindy/maker-shared/context-overflow-error';
 import { isRemoteCompactEncryptedContentError, REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON } from '../shared/remote-compact-encrypted-error.js';
 import { commandExecutionDisplayInput, type CommandExecutionDisplayInput } from './command-display.js';
@@ -712,6 +713,8 @@ export const CODEX_MODEL_UNAVAILABLE_MESSAGE =
 export { CODEX_MODEL_ACCESS_DENIED_MESSAGE };
 
 export const CODEX_ACCOUNT_ACCESS_DENIED_REASON = 'account_access_denied';
+const NATIVE_PROVIDER_BAD_REQUEST =
+  /^\s*(?:stream disconnected before completion:\s*)?Native provider request failed\s+\[phase=(?:adapter-event|stream-read); HTTP 400; category=request_rejected(?:; reason=context_length_exceeded)?; request=[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\]\s*$/;
 
 function accountAccessDenial(value: unknown, depth = 0): { message: string } | null {
   if (depth > 8) return null;
@@ -849,6 +852,31 @@ function isExplicitCodexModelAccessDenied(error: CodexErrorInput | null | undefi
   return hasExplicitModelAccessDenial(message) || hasExplicitModelAccessDenial(details);
 }
 
+const GENERIC_BAD_REQUEST = /^(?:(?:unexpected status|HTTP)\s+)?400(?: Bad Request)?[.:]?$/i;
+const CONFLICTING_HTTP_STATUS = /\b(?:(?:HTTP(?:\/\d(?:\.\d)?)?(?:[-_ ]?status)?|status)(?:[-_ ]?code)?|code)["']?\s*[:=]?\s*["']?(?!400\b)[45]\d\d\b/i;
+const CONFLICTING_HTTP_ERROR = /\b(?:unauthorized|forbidden|payment required|not found|payload too large|bad gateway|service unavailable|gateway timeout|internal server error)\b/i;
+
+function hasContextOverflowDetails(message: string, details: string): boolean {
+  if (!details || details.length > 8192 || !GENERIC_BAD_REQUEST.test(message.trim())) return false;
+  let body: { error?: Record<string, unknown> } | null;
+  try {
+    body = JSON.parse(details);
+  } catch {
+    return false;
+  }
+  const error = body?.error;
+  if (!body || error?.code !== PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON || Object.keys(body).length !== 1) return false;
+  if (Object.keys(error).some(key => !['code', 'type', 'message', 'param'].includes(key))) return false;
+  if (error.type != null && error.type !== 'invalid_request_error' && error.type !== PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON) return false;
+  if (error.param != null && typeof error.param !== 'string') return false;
+  const detail = error.message ?? '';
+  if (typeof detail !== 'string' || CONFLICTING_HTTP_STATUS.test(detail) || CONFLICTING_HTTP_ERROR.test(detail)) return false;
+  const signals = extractNonSecretErrorSignals(detail);
+  const textWithoutCounts = detail.replace(/\b\d+\b/g, '#');
+  return !signals.usageLimit && (signals.errorStatus == null || signals.errorStatus === 400)
+    && !isAuthRelatedErrorMessage(textWithoutCounts) && !parseOverloadError(textWithoutCounts);
+}
+
 export function classifyCodexError(
   error: CodexErrorInput | null | undefined,
   previousCompactionModelRejection?: CodexDownshiftModelRejection,
@@ -924,8 +952,10 @@ export function classifyCodexError(
   const message = upstreamStatus !== undefined && !new RegExp(`\\b${upstreamStatus}\\b`).test(safeMessage)
     ? `${safeMessage} (HTTP ${upstreamStatus})` : safeMessage;
   const signals = extractNonSecretErrorSignals(rawMessage);
+  const nativeProviderStatus = (gatewayStatus == null || gatewayStatus === 400)
+    && NATIVE_PROVIDER_BAD_REQUEST.test(rawMessage) ? 400 : undefined;
   const errorStatus =
-    signals.errorStatus ?? upstreamStatus ?? (hasMissingBearer || hasAuthErrorMarker ? 401 : undefined);
+    signals.errorStatus ?? upstreamStatus ?? (hasMissingBearer || hasAuthErrorMarker ? 401 : nativeProviderStatus);
   const additionalDetails =
     typeof error?.additionalDetails === 'string' ? error.additionalDetails : '';
   const compactClassifyText = additionalDetails ? `${message}\n${additionalDetails}` : message;
@@ -953,6 +983,7 @@ export function classifyCodexError(
       : isRemoteCompactEncryptedContentError(compactClassifyText)
         ? REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON
         : errorInfoTag === 'contextWindowExceeded' || isContextOverflowErrorMessage(message)
+          || (terminal && error?.codexErrorInfo === 'badRequest' && hasContextOverflowDetails(rawMessage, additionalDetails))
           ? CONTEXT_OVERFLOW_REASON
           : rawMessage.trim() === 'Incomplete response returned, reason: max_output_tokens'
             ? 'output-limit'

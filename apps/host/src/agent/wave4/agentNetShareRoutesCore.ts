@@ -61,6 +61,13 @@ export function sameAgentNetShareOrigin(a: AgentNetSharingRoute, b: AgentNetShar
   return agentNetShareOriginKey(a) === agentNetShareOriginKey(b) && a.hostDeviceId === b.hostDeviceId;
 }
 
+export function afterVaultChange<T>(write: () => T): T {
+  try { return write(); } catch (error) {
+    if (!(error instanceof Error && error.message === 'AGENT_NET_SHARING_VAULT_CHANGED')) throw error;
+    return write();
+  }
+}
+
 export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInput) {
   const { profile, owner, device, codec, network: net, check } = input;
   const paths = (version: Version) => ownerScopedPath(profile, owner, 'device-link-relay', 'agent-net', `sharing-v${version}.enc`);
@@ -211,12 +218,6 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
       resourceId: target.resourceId, hostDeviceId: target.hostDeviceId, region: target.region, invitation }, target.server, net.app);
   }
 
-  function afterVaultChange<T>(write: () => T): T {
-    try { return write(); } catch (error) {
-      if (!(error instanceof Error && error.message === 'AGENT_NET_SHARING_VAULT_CHANGED')) throw error;
-      return write();
-    }
-  }
   function providerShareAliasPorts(legacy: ProviderShareApi, extra: HostProviderShareAliasExtras): ProviderShareAliasPorts {
     const kind = 'provider-share';
     const captureScope = extra.captureScope ?? (() => ({ isCurrent() {

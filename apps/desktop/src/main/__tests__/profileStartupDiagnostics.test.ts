@@ -1,10 +1,10 @@
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { enterLegacyWriter, isHostProfileAdopted, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
-import { createProfileStartupDiagnostics } from '../profileStartupDiagnostics.js';
+import { createProfileStartupDiagnostics, keepStartupRecord, startupRecordFile } from '../profileStartupDiagnostics.js';
 import { installedService } from '../unattendedDesktop.js';
 
 let profile: string;
@@ -73,4 +73,16 @@ it('correlates both startup phases and retains only the first failing check', ()
   expect(id).toBeTruthy();
   expect(first).toBe(`[cindy] profile-startup id=${id} phase=handover branch=discovery check=service-registration-content code=EIO\n`);
   expect(second).toBe(`[cindy] profile-startup id=${id} phase=profile-admission branch=embedded check=legacy-admission\n`);
+});
+
+it('keeps only the latest startup rejections and never blocks startup when they cannot be saved', () => {
+  const file = startupRecordFile(profile, 'global');
+  for (let index = 1; index <= 45; index += 1) keepStartupRecord(file, `line-${index}\n`, new Date(0));
+  const kept = readFileSync(file, 'utf8').split('\n');
+  expect(kept).toHaveLength(41);
+  expect(kept[0]).toBe('1970-01-01T00:00:00.000Z line-6');
+  expect(kept.slice(-2)).toEqual(['1970-01-01T00:00:00.000Z line-45', '']);
+  const blocked = startupRecordFile(profile, 'cn');
+  mkdirSync(join(blocked, 'occupied'), { recursive: true });
+  expect(() => keepStartupRecord(blocked, 'line\n')).not.toThrow();
 });

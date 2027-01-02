@@ -241,6 +241,10 @@
       "value": "Arrêter"
     },
     {
+      "name": "stopping",
+      "value": "Arrêt en cours…"
+    },
+    {
       "name": "resume",
       "value": "Reprendre la file"
     },
@@ -2506,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "En attente de confirmation de réception"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "Impossible d’envoyer l’arrêt à l’ordinateur. La tâche est peut-être encore en cours d’exécution."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "Cette demande a expiré ou a été traitée sur un autre appareil"
     },
     {
       "name": "feedback_send_not_received",

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 let memorySettings = {
   maker: true,
@@ -8,7 +8,14 @@ let memorySettings = {
 
 import { configureUserDataDir } from '../../userDataPath.js';
 
-configureUserDataDir('/tmp/xdt-maker-test-user-data');
+const userDataDir = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'xdt-maker-test-user-data-'));
+});
+
+afterAll(() => process.getBuiltinModule('node:fs').rmSync(userDataDir, { recursive: true, force: true }));
+configureUserDataDir(userDataDir);
 
 vi.mock('electron', () => ({
   app: {
@@ -16,7 +23,7 @@ vi.mock('electron', () => ({
     getAppPath: () => '/tmp/xdt-maker-test-app',
     getPath: (name: string) => {
       if (name !== 'userData') throw new Error(`unexpected path: ${name}`);
-      return '/tmp/xdt-maker-test-user-data';
+      return userDataDir;
     },
   },
 }));
@@ -44,7 +51,7 @@ describe('runtime-configs', () => {
   beforeEach(async () => {
     vi.resetModules();
     const { configureUserDataDir: configure } = await import('../../userDataPath.js');
-    configure('/tmp/xdt-maker-test-user-data');
+    configure(userDataDir);
     memorySettings = {
       maker: true,
       claudeCode: false,
@@ -169,7 +176,7 @@ describe('runtime-configs', () => {
 it('never treats a retired independent Claude account as a connected subscription for spawn flags', async () => {
   vi.resetModules();
   const { configureUserDataDir: configure } = await import('../../userDataPath.js');
-  configure('/tmp/xdt-maker-test-user-data');
+  configure(userDataDir);
   const readBuiltin = vi.fn(() => true);
   vi.doMock('../active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [
     { id: 'claude-work', auth: { method: 'oauth', native: 'claude' }, routing: {} },

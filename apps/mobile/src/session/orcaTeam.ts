@@ -8,10 +8,17 @@ import {
   type OrcaWorkerPermissionMode,
 } from '@cindy/maker-shared/orca-team';
 import {
+  buildOrcaEnableOptions,
+  formWireFields,
+  isAbsoluteOrcaWorkerDir,
+  type OrcaWorkerFormAgentKind,
+  type OrcaWorkerFormValue,
+} from '@/session/orcaEnableOptions';
+import {
   formatRemoteError,
   isDeviceUnresponsiveRemoteError,
+  isPeerAppNotRunningError,
   isTransientRemoteError,
-  withTransientRemoteRetry,
 } from '@cindy/maker-shared/device-link-contract';
 import { isSubscriptionDirectRoute } from '@cindy/model-providers/classification';
 import { isLocalOnlyProviderForAgent } from '@cindy/model-providers/provider-identity';
@@ -24,6 +31,7 @@ import {
 import type { AgentKind } from '@cindy/model-providers/types';
 import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
+import { APP_NOT_RUNNING_MAX_RETRIES, withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { i18n } from '@/i18n';
 import type {
   MobileMakerTransport,
@@ -34,23 +42,15 @@ import { DeviceLinkError, isInFlightDeviceLinkError, type OrcaExecutionDeviceVie
 import type { MobileAgentCapabilities } from '@/session/agentCapabilities';
 import type { OrcaWorkerCreationPrefs } from '@/session/orcaWorkerPrefs';
 
-export type { OrcaTeamWorker, OrcaCollaborationSettings, OrcaWorkerAgentKind, OrcaWorkerPermissionMode };
-export type OrcaWorkerFormAgentKind = OrcaWorkerAgentKind | 'acp';
-
-export interface OrcaWorkerFormValue {
-  role: string;
-  modelSelectionExplicit?: boolean;
-  modelGroup?: { id: string; name: string; effort?: string };
-  agent: OrcaWorkerFormAgentKind;
-  model: { id: string; providerId: string | null; effort: string | null; fast: boolean | 'ultrafast'; fromRemoteDefault?: boolean } | null;
-  permissionMode: OrcaWorkerPermissionMode;
-  followPermissionDefault?: boolean;
-  initialTask: string;
-  executionDeviceId?: string;
-  remoteDirMode?: 'dialogue' | 'path';
-  remoteDir?: string;
-  agentDeviceId?: string | null;
-}
+export type {
+  OrcaTeamWorker,
+  OrcaCollaborationSettings,
+  OrcaWorkerAgentKind,
+  OrcaWorkerPermissionMode,
+  OrcaWorkerFormAgentKind,
+  OrcaWorkerFormValue,
+};
+export { isAbsoluteOrcaWorkerDir, buildOrcaEnableOptions };
 
 export function orcaWorkerAgentElsewhere(
   form: Pick<OrcaWorkerFormValue, 'agentDeviceId' | 'executionDeviceId'>,
@@ -76,10 +76,6 @@ export function parseOrcaExecutionDevices(value: unknown): OrcaExecutionDeviceVi
       ...(row.supportsModelGroup === true ? { supportsModelGroup: true } : {}),
     }];
   });
-}
-
-export function isAbsoluteOrcaWorkerDir(value: string): boolean {
-  return /^(\/|[a-zA-Z]:[\\/]|\\\\)/.test(value.trim());
 }
 
 export function orcaAgentKindForSession(session: Pick<RemoteSession, 'agentKind'>): OrcaWorkerAgentKind {
@@ -164,42 +160,6 @@ export function orcaWorkerProvidersForLead(
     }
     return { ...provider, models };
   });
-}
-
-function formWireFields(form: OrcaWorkerFormValue) {
-  if (form.executionDeviceId && form.remoteDirMode === 'path' && !isAbsoluteOrcaWorkerDir(form.remoteDir ?? '')) {
-    throw new Error('[INVALID_PARAMS] execution device working directory must be absolute');
-  }
-  const model = form.modelGroup?.effort && !form.executionDeviceId ? null : form.model;
-  return {
-    ...(model ? { model: model.id } : {}),
-    ...(form.modelGroup ? { modelGroup: form.modelGroup.id } : {}),
-    ...(form.modelGroup?.effort ? { effort: form.modelGroup.effort } : model?.effort ? { effort: model.effort } : {}),
-    ...(model ? form.agent === 'acp' && model.fast ? { carriedFast: model.fast } : { fast: model.fast } : {}),
-    ...(model?.providerId ? { providerId: model.providerId } : {}),
-    ...(!form.followPermissionDefault ? { workerPermissionMode: form.permissionMode } : {}),
-    ...(form.followPermissionDefault ? { followsWorkerPermissionDefault: true as const } : {}),
-    ...(form.executionDeviceId ? {
-      executionDeviceId: form.executionDeviceId,
-      ...(form.remoteDirMode === 'path' ? { workingDir: form.remoteDir?.trim() } : {}),
-    } : {}),
-    ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
-  };
-}
-
-export function buildOrcaEnableOptions(
-  form: OrcaWorkerFormValue,
-  delegateTask?: string,
-): MobileOrcaEnableOptions {
-  const role = form.role.trim() || 'developer';
-  const task = delegateTask?.trim();
-  return {
-    workerAgent: form.agent,
-    role,
-    label: createWorkerLabel(role, []),
-    ...formWireFields(form),
-    ...(task ? { delegateTask: task } : {}),
-  };
 }
 
 const ORCA_ERROR_CODES = [
@@ -381,6 +341,7 @@ async function probeCommittedWorker(
   predicate: (worker: OrcaTeamWorker) => boolean,
 ): Promise<OrcaTeamWorker | null> {
   const deadline = Date.now() + TIMEOUT_RECOVERY_DEADLINE_MS;
+  let appNotRunningFailures = 0;
   for (let attempt = 0; attempt < TIMEOUT_RECOVERY_ATTEMPTS; attempt += 1) {
     if (attempt > 0) await delay(TIMEOUT_RECOVERY_DELAY_MS);
     if (Date.now() >= deadline) return null;
@@ -389,6 +350,7 @@ async function probeCommittedWorker(
       if (match) return match;
     } catch (probeError) {
       if (!isTransientRemoteError(probeError)) return null;
+      if (isPeerAppNotRunningError(probeError) && ++appNotRunningFailures > APP_NOT_RUNNING_MAX_RETRIES) return null;
     }
   }
   return null;

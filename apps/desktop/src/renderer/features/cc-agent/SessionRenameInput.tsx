@@ -165,7 +165,7 @@ export function SessionRenameInput({
             e.preventDefault();
             onCommit(value);
           }
-          if (e.key === 'Escape') {
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
             e.preventDefault();
             onCancel();
           }

@@ -3321,6 +3321,20 @@ export class ClaudeCodeAgent extends BaseAgent {
     let durableSdkSessionId: string | undefined = configuredResumeSessionId;
     let publishedSdkSessionId: string | undefined = configuredResumeSessionId;
     let localQueryStarted = false;
+    const requestSessionReleases = new Map<string, () => void>();
+    const trackRequestSession = (sid: string): void => {
+      if (opts.remoteHostId || requestSessionReleases.has(sid)) return;
+      const release = this.deps.trackClaudeRequestSession?.(sid);
+      if (closed) release?.();
+      else if (release) requestSessionReleases.set(sid, release);
+    };
+    const releaseRequestSessions = (keep?: string): void => {
+      for (const [sid, release] of requestSessionReleases) {
+        if (sid === keep) continue;
+        requestSessionReleases.delete(sid);
+        release();
+      }
+    };
     const unacceptedForks = new WeakSet<Query>();
     let resumeValidationPending = !!configuredResumeSessionId;
     let freshSessionValidationPending = !configuredResumeSessionId;
@@ -4691,6 +4705,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (newSdkSessionId) sdkSessionId = newSdkSessionId;
         onRuntimeStartAttempted();
         query = sdkQuery(queryArgs);
+        const requestSessionId = newSdkSessionId ?? resumeSdkSid;
+        if (requestSessionId) trackRequestSession(requestSessionId);
+        releaseRequestSessions(requestSessionId);
       } catch (error) {
         if (sdkSessionId === newSdkSessionId) sdkSessionId = previousSdkSessionId;
         querySignal.removeEventListener('abort', releaseManagedPlugins);
@@ -4806,6 +4823,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       clearPendingBashContinuations();
       terminalBackgroundTaskIds.clear();
       closed = true;
+      releaseRequestSessions();
       closeAllAppliedHostMcpServers();
       try { dismissAllPending('session_closed', 'deny'); } catch (e) {
         log.warn(`${logLabel}: dismissAllPending threw`, { error: String(e) });
@@ -6099,6 +6117,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               tracker: usageTracker,
               preserveUnmeasuredContext: !!configuredResumeSessionId,
               onSessionId: (sid) => {
+                if (sid) trackRequestSession(sid);
                 if (sid && unacceptedForks.has(currentQ)) {
                   sdkSessionId = sid;
                   return;
@@ -7044,6 +7063,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             if (!forkSourceId || q !== rebuiltQuery || sdkSessionId !== forkDestinationId) return;
             canceledBridgeQueries.add(rebuiltQuery);
             recordCanceledQueryClose(rebuiltQuery, 'unaccepted fork');
+            releaseRequestSessions();
             inputQueue.end();
             sdkSessionId = forkSourceId;
             unacceptedForks.delete(rebuiltQuery);
@@ -7652,6 +7672,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         turnInFlight = false;
         clearBridgeState();
         closed = true;
+        releaseRequestSessions();
         try {
           dismissAllPending('session_closed', 'deny');
           inputQueue.end();

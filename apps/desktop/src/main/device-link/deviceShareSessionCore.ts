@@ -100,7 +100,7 @@ export async function prepareDeviceShareSession(id: string, options: CreateSessi
     options.writableDirs = [];
     attachDeviceShareTools(options, tunnel);
   } catch (error) {
-    closeDeviceShareSession(options);
+    if (leases.get(options) === controller) closeDeviceShareSession(options);
     throw error;
   }
 }

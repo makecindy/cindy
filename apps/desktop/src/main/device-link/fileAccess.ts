@@ -58,6 +58,8 @@ export function readRemoteDeviceFile(
     fallback?: () => Promise<DeviceFileResult>;
     assertCacheCurrent?: () => void;
     yieldsToReads?: boolean;
+    scheduleRevalidation?: (revalidate: () => Promise<void>) => void;
+    beforeRetainDownload?: () => void;
   } = {},
 ) {
   const normalizedPreview = options.preview ? parseFilePeerPreview(options.preview) : undefined;
@@ -160,6 +162,7 @@ export function readRemoteDeviceFile(
           const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-file-peer-'));
           try {
             const file = path.join(directory, 'file');
+            options.beforeRetainDownload?.();
             await downloadToFile(result.ossKey, file, undefined, undefined, options.signal);
             if (!isCurrent() || options.signal?.aborted) return;
             if ((await fs.stat(file)).size !== result.size) return;
@@ -169,6 +172,7 @@ export function readRemoteDeviceFile(
         }
         remember(result);
       },
+      scheduleRevalidation: options.scheduleRevalidation,
     },
     inline: () => fetch(true),
     revalidate: () => fetch(true, true),

@@ -33,10 +33,31 @@ function hasMessagesTable(db: Database.Database): boolean {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages'").get());
 }
 
+const CARD_ROWIDS_FROM_INDEXES_SQL = `
+  SELECT authority.rowid FROM messages AS authority INDEXED BY idx_messages_session_authority
+  WHERE authority.role IN ('user', 'ask_user', 'plan_review')
+    AND authority.rewind_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM messages AS visible INDEXED BY idx_messages_session_visible
+      WHERE visible.session_id = authority.session_id
+        AND visible.created_at = authority.created_at
+        AND visible.rowid = authority.rowid
+        AND visible.role IN ('user', 'assistant')
+        AND visible.rewind_at IS NULL
+    )`;
+
+function canFindCardsFromIndexes(db: Database.Database): boolean {
+  return db.prepare(`
+    SELECT count(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'
+      AND name IN ('idx_messages_session_authority', 'idx_messages_session_visible')
+  `).pluck().get() === 2;
+}
+
 export function reconcileStaleAsyncAskUserRows(db: Database.Database, acceptedAt = Date.now()): number {
   if (!hasMessagesTable(db)) return 0;
+  const fromIndexes = canFindCardsFromIndexes(db);
   const result = db.prepare(`
-    UPDATE messages
+    UPDATE messages ${fromIndexes ? 'NOT INDEXED' : ''}
     SET
       content = json_set(content, '$.status', 'cancelled', '$.answers', json('{}')),
       agent_meta = json_set(
@@ -44,7 +65,7 @@ export function reconcileStaleAsyncAskUserRows(db: Database.Database, acceptedAt
         '$.autoReviewUserText',
         json_object('acceptedAt', ?, 'text', '')
       )
-    WHERE role IN ('user', 'ask_user', 'plan_review')
+    WHERE ${fromIndexes ? `rowid IN (${CARD_ROWIDS_FROM_INDEXES_SQL})` : "role IN ('user', 'ask_user', 'plan_review')"}
       AND role = 'ask_user'
       AND rewind_at IS NULL
       AND json_valid(content)
@@ -60,10 +81,10 @@ export function reconcileStaleAsyncAskUserRows(db: Database.Database, acceptedAt
 
 export function reconcileStaleAsyncAskUserRowsAtStartup(db: Database.Database): void {
   try {
+    const startedAt = performance.now();
     const cleared = reconcileStaleAsyncAskUserRows(db);
-    if (cleared > 0) {
-      log.info(JSON.stringify({ event: 'localDb.reconcile.staleAsyncAskUser.cleared', cleared }));
-    }
+    const elapsedMs = Math.round(performance.now() - startedAt);
+    log.info(JSON.stringify({ event: 'localDb.reconcile.staleAsyncAskUser.cleared', cleared, elapsedMs }));
   } catch (err) {
     const code = (err as { code?: unknown } | null)?.code;
     log.warn(JSON.stringify({

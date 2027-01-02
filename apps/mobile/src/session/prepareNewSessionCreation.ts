@@ -1,8 +1,13 @@
-import type { OrcaWorkerFormValue } from './orcaTeam';
+import {
+  isValidOrcaWorkerDraft,
+  syncCreationOrcaEnable,
+  tryBuildCreationOrcaEnable,
+  type OrcaWorkerFormValue,
+} from './orcaEnableOptions';
 import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { MobileAuthOwnerGeneration } from "@/auth/authOwnerGeneration";
-import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
+import type { MobileMakerTransport, MobileOrcaEnableOptions } from "@/device-link/mobileMakerTransport";
 import type { MobileSessionRuntimeOptions } from "./agentCapabilities";
 import { needsHostCreation, type DurableOutboxRecord } from "./durableOutbox";
 import { incomingShareSlotOrder, type PreparedOutboxAttachment, type MobileLocalAttachmentUploadCandidate } from "./mobileLocalAttachmentUpload";
@@ -70,6 +75,7 @@ export interface NewSessionCreationPreparationInput {
   worktreeAccountId: string;
   creatingWorktree: boolean;
   collabDraft?: OrcaWorkerFormValue | null;
+  orcaEnable?: MobileOrcaEnableOptions;
   allowDialogueRecovery?: boolean;
   requiresModelRouteResolution?: boolean;
   worktreeIntent: WorktreeCreateIntentSnapshot;
@@ -182,7 +188,11 @@ export async function reserveNewSessionCreation(
           suspended: false,
           state: "queued",
           error: undefined,
-          creation: { ...latest.creation, editReady: undefined },
+          creation: {
+            ...latest.creation,
+            editReady: undefined,
+            ...(found.orcaRole === 'lead' ? { collabApplied: true } : {}),
+          },
         });
       throw new Error(t("session.outbox.taskAlreadyCreated"));
     }
@@ -209,6 +219,9 @@ export async function reserveNewSessionCreation(
   let persistSubmittedDialogue: ((draft: NewSessionDraft) => Promise<boolean>) | undefined;
   if (useDurableCreation) {
     const keepEditable = !!(recovering || input.attachmentEntry || input.requiresModelRouteResolution || effectiveDraft.modelGroup);
+    const initialOrcaEnable = isValidOrcaWorkerDraft(input.collabDraft)
+      ? (input.orcaEnable ?? tryBuildCreationOrcaEnable(input.collabDraft, effectiveDraft.firstMessage))
+      : undefined;
     const firstRecord: DurableOutboxRecord = {
       version: 1,
       accountId: authOwnerAtCreate.accountKey,
@@ -223,6 +236,7 @@ export async function reserveNewSessionCreation(
       creation: {
         draft: effectiveDraft,
         ...(input.collabDraft ? { collabDraft: input.collabDraft } : {}),
+        ...(initialOrcaEnable ? { orcaEnable: initialOrcaEnable } : {}),
         deviceName: selectedDeviceName,
         ...(keepEditable ? { editReady: true } : {}),
         ...(creatingWorktree
@@ -296,7 +310,17 @@ export async function reserveNewSessionCreation(
       persistSubmittedDialogue = (draft) =>
         save({
           ...firstRecord,
-          creation: { ...firstRecord.creation!, draft, needsHostCreation: true },
+          creation: {
+            ...firstRecord.creation!,
+            draft,
+            orcaEnable: syncCreationOrcaEnable({
+              collabDraft: firstRecord.creation!.collabDraft,
+              firstMessage: draft.firstMessage,
+              existingOrcaEnable: firstRecord.creation!.orcaEnable,
+              collabApplied: firstRecord.creation!.collabApplied,
+            }),
+            needsHostCreation: true,
+          },
         });
     } else if (!(await save(firstRecord))) return;
   }

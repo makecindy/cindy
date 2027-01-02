@@ -20,6 +20,8 @@ import { launchRealHost, openWindow, postJson, readAuthEvent, waitForAuthState, 
 import { serializeHostSession } from './device-identity.mjs';
 
 const UNREACHABLE = 'HOST_SIGN_IN_SERVICE_UNREACHABLE';
+const ownsRelay = async (host: SpawnedRealHost) =>
+  (await (await fetch(new URL('/health', host.baseUrl))).json() as { relay?: boolean }).relay === true;
 const waitsForNetwork = (body: Record<string, unknown>) =>
   (body.hostUnavailable as { reason?: string } | undefined)?.reason === UNREACHABLE;
 
@@ -158,6 +160,7 @@ type OfflineStart = Awaited<ReturnType<typeof startOffline>>;
 test('a Host started offline signs in by itself with the newest saved sign-in once the service answers', { timeout: 240_000 }, async (t) => {
   const { host, owner, profile, service, window, savedToken } = await startOffline(t);
   const { state } = service;
+  fs.writeFileSync(path.join(profile, 'device-link-settings.json'), JSON.stringify({ remoteControlEnabled: true }));
   const expired = expiredImageTransfer(profile);
   await waitForAuthState(host, (body) => {
     assert.ok(waitsForNetwork(body), 'every window keeps the same reason between attempts');
@@ -165,6 +168,7 @@ test('a Host started offline signs in by itself with the newest saved sign-in on
   }, 'the third attempt to end');
   assert.equal(savedToken(), 'saved-0');
   assert.ok(fs.existsSync(expired), 'files are cleaned up when the Host starts, not with every attempt');
+  assert.equal(await ownsRelay(host), false, 'the remote desktop service keeps the computer reachable meanwhile');
 
   state.refresh = 'answers';
   state.profileOffline.add('access-saved');
@@ -191,6 +195,8 @@ test('a Host started offline signs in by itself with the newest saved sign-in on
   assert.deepEqual(state.used, ['saved-0', 'saved-1']);
   assert.equal(savedToken(), 'saved-2');
   assert.equal(state.mostActive, 1);
+  const connected = Date.now() + 60_000;
+  while (!await ownsRelay(host)) assert.ok(Date.now() < connected, 'the signed-in Host takes the relay connection');
 });
 
 for (const [name, lose, sent] of [

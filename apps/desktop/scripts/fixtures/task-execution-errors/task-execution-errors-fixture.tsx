@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import type { PluginEngineView } from '../../../src/shared/pluginEngines';
 import { ErrorMessageCard } from '../../../src/renderer/components/chat/ErrorMessageCard';
 import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
@@ -67,6 +68,10 @@ function Fixture({ kind }: { kind: string }) {
           failureId="session:tools-row" modelId={!stagedTools && chooseCount ? 'demo/tools' : 'demo/vision:v2'}
           onContinue={() => setRetryCount(value => value + 1)} onDismiss={() => {}}
           onReselectFailedModel={() => setChooseCount(value => value + 1)} />
+      ) : kind.startsWith('unknown-outcome') ? (
+        <ErrorBanner error={TURN_OUTCOME_UNKNOWN_MESSAGE} errorReason={TURN_OUTCOME_UNKNOWN_REASON} agentKind="codex"
+          failedInputHasAttachments={kind === 'unknown-outcome-attachments'} retryText="Continue the task"
+          onRetry={() => setRetryCount(value => value + 1)} onCancel={() => {}} />
       ) : kind === 'tools-unsupported-history' ? (
         <ErrorMessageCard message={unsupportedTools} />
       ) : kind === 'safety-refusal' || kind === 'safety-refusal-switched' ? (

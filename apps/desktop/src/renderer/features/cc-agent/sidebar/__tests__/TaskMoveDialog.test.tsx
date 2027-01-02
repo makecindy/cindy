@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
@@ -17,9 +17,11 @@ vi.mock('react-i18next', () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       options && 'label' in options
         ? `${String(options.label)} (${String(options.reason)})`
-        : options && 'name' in options
-          ? `${key}:${String(options.name)}`
-          : key,
+        : options && 'source' in options
+          ? `${key}:${String(options.name)}:${String(options.source)}`
+          : options && 'name' in options
+            ? `${key}:${String(options.name)}`
+            : key,
   }),
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: {} }));
@@ -94,6 +96,7 @@ beforeEach(() => {
       device('broken'),
       device('phone', { platform: 'ios' }),
       device('harmony', { platform: 'harmonyos', remoteControlEnabled: false }),
+      device('browser', { platform: 'web' }),
       device('local', { isSelf: true }),
     ],
   });
@@ -121,7 +124,9 @@ afterEach(() => {
 const mount = (task: Session = session, initialDeviceId?: string) =>
   render(<TaskMoveDialog session={task} initialDeviceId={initialDeviceId} onDismiss={h.dismiss} />);
 const radio = (name: string) => screen.getByRole('radio', { name: new RegExp(`^${name}`) });
-const startButton = () => screen.getByRole('button', { name: /^taskMove\.dialog\.start/ });
+const startButton = () =>
+  screen.getByRole('button', { name: /^taskMove\.dialog\.(start|choose)/ }) as HTMLButtonElement;
+const offlineRow = () => screen.queryByRole('button', { name: 'taskMove.dialog.offlineCount' });
 
 it('lists the other computers with the reason each one cannot take the task', async () => {
   mount();
@@ -129,11 +134,18 @@ it('lists the other computers with the reason each one cannot take the task', as
   expect(screen.queryByRole('radio', { name: /^A/ })).toBeNull();
   expect(screen.queryByRole('radio', { name: /^phone/ })).toBeNull();
   expect(screen.queryByRole('radio', { name: /^harmony/ })).toBeNull();
+  expect(screen.queryByRole('radio', { name: /^browser/ })).toBeNull();
   await waitFor(() => expect(radio('broken').textContent).toContain('unavailable.unreachable'));
-  expect(radio('offline').textContent).toContain('taskMove.dialog.unavailable.offline');
+  expect(screen.queryByRole('radio', { name: /^offline/ })).toBeNull();
+  expect(offlineRow()!.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(offlineRow()!);
+  expect(offlineRow()!.getAttribute('aria-expanded')).toBe('true');
+  await waitFor(() =>
+    expect(radio('offline').textContent).toContain('taskMove.dialog.unavailable.offline'),
+  );
   expect(radio('noControl').textContent).toContain('taskMove.dialog.unavailable.remoteControl');
   expect(radio('old').textContent).toContain('taskMove.dialog.unavailable.upgrade');
-  expect(radio('codexOnly').textContent).toContain('taskMove.dialog.unavailable.model');
+  expect(radio('codexOnly').textContent).toContain('taskMove.dialog.unavailable.upgrade');
   for (const name of ['offline', 'noControl', 'old', 'codexOnly', 'broken'])
     expect((radio(name) as HTMLButtonElement).disabled).toBe(true);
   expect(radio('local').textContent).toContain('settings.devices.thisDevice');
@@ -145,10 +157,10 @@ it('starts a move on the source computer with the arrival choice, remembers it, 
   window.localStorage.setItem('cindy.taskMove.autoContinue', 'false');
   mount();
   await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
-  const checkbox = screen.getByRole('checkbox', { name: /taskMove\.dialog\.autoContinue/ });
-  expect((checkbox as HTMLInputElement).checked).toBe(false);
+  const autoContinue = screen.getByRole('switch', { name: 'taskMove.dialog.autoContinue' });
+  expect(autoContinue.getAttribute('aria-checked')).toBe('false');
   expect(screen.getByText('taskMove.dialog.autoContinueOff')).toBeTruthy();
-  fireEvent.click(checkbox);
+  fireEvent.click(autoContinue);
   expect(screen.getByText('taskMove.dialog.autoContinueOn')).toBeTruthy();
   fireEvent.change(screen.getByRole('combobox', { name: 'taskMigration.project' }), {
     target: { value: '/b/project' },
@@ -381,6 +393,81 @@ it('keeps a computer picked in the Move menu chosen when it cannot take the task
   expect(startButton().textContent).toBe('taskMove.dialog.start:B');
 });
 
+it('lets a computer without the model take the task, and says which computer keeps providing it', async () => {
+  moveInfo = { running: false, bindings: [], anyModel: true };
+  caps.codexOnly = { taskMove: true, anyModel: true, agents: ['codex'] };
+  mount(session, 'codexOnly');
+  await waitFor(() => expect(radio('codexOnly').getAttribute('aria-checked')).toBe('true'));
+  expect(screen.getByText('taskMove.dialog.borrowsModel:codexOnly:A')).toBeTruthy();
+  fireEvent.click(startButton());
+  await waitFor(() =>
+    expect(h.request).toHaveBeenCalledWith('A', expect.objectContaining({ targetDeviceId: 'codexOnly' })),
+  );
+  fireEvent.click(radio('B'));
+  expect(screen.queryByText(/borrowsModel/)).toBeNull();
+});
+
+it('treats a plugin-engine task the same way, by the plugin it needs', async () => {
+  moveInfo = { running: false, bindings: [], anyModel: true };
+  const plugin = 'acp-plugin:agy:agy';
+  caps.B = { taskMove: true, anyModel: true, agents: ['cc', 'acp'], acpProviders: ['acp-plugin:other:engine'] };
+  caps.local = { taskMove: true, anyModel: true, agents: ['cc', 'acp'], acpProviders: [plugin] };
+  mount({ ...session, agentKind: 'acp', providerId: plugin } as unknown as Session, 'B');
+  await waitFor(() => expect(radio('B').getAttribute('aria-checked')).toBe('true'));
+  expect(screen.getByText('taskMove.dialog.borrowsModel:B:A')).toBeTruthy();
+  fireEvent.click(radio('local'));
+  await waitFor(() => expect(radio('local').getAttribute('aria-checked')).toBe('true'));
+  expect(screen.queryByText(/borrowsModel/)).toBeNull();
+});
+
+it('names the source computer as the one to update when only the destination is new enough', async () => {
+  caps.codexOnly = { taskMove: true, anyModel: true, agents: ['codex'] };
+  mount();
+  await waitFor(() =>
+    expect(radio('codexOnly').textContent).toContain('taskMove.dialog.unavailable.sourceUpgrade'),
+  );
+  expect((radio('codexOnly') as HTMLButtonElement).disabled).toBe(true);
+  cleanup();
+  h.list.mockResolvedValue({ devices: [device('A', { app: 'cindy-host' }), device('codexOnly')] });
+  mount();
+  await waitFor(() =>
+    expect(radio('codexOnly').textContent).toContain('taskMove.dialog.unavailable.model'),
+  );
+});
+
+it('moves a task that already uses another computer’s model only to computers that understand it', async () => {
+  moveInfo = { running: false, bindings: [], anyModel: true };
+  caps.local = { taskMove: true, anyModel: true, agents: ['cc'] };
+  mount({ ...session, agentDeviceId: 'noControl' } as Session);
+  await waitFor(() => expect(radio('local').getAttribute('aria-checked')).toBe('true'));
+  expect(radio('B').textContent).toContain('taskMove.dialog.unavailable.upgrade');
+});
+
+it('shows offline computers at once when nothing else is there or one was picked', async () => {
+  const first = mount(session, 'offline');
+  await waitFor(() => expect(radio('offline')).toBeTruthy());
+  fireEvent.click(offlineRow()!);
+  expect(offlineRow()!.getAttribute('aria-expanded')).toBe('false');
+  first.unmount();
+  h.list.mockResolvedValue({ devices: [device('A'), device('offline', { online: false })] });
+  mount();
+  await waitFor(() => expect(radio('offline')).toBeTruthy());
+  expect(offlineRow()).toBeNull();
+  expect(startButton().textContent).toBe('taskMove.dialog.choose');
+  expect(startButton().disabled).toBe(true);
+});
+
+it('stops a project over the file limit before the move starts', async () => {
+  const answer = h.request.getMockImplementation()!;
+  h.request.mockImplementation(async (deviceId: string | null, command: { action: string }) => {
+    if (command.action === 'estimate') throw new Error('[PRECONDITION_FAILED] MIGRATION_TOO_MANY_FILES');
+    return answer(deviceId, command);
+  });
+  mount();
+  expect((await screen.findByRole('alert')).textContent).toBe('taskMigration.estimateTooManyFiles');
+  expect(startButton().disabled).toBe(true);
+});
+
 it('renders each computer with its own device icon', async () => {
   h.list.mockResolvedValue({
     devices: [
@@ -428,4 +515,87 @@ it('skips listDevices when Device Link is stopped and keeps source capability er
   caps.A = new Error('[PERMISSION_DENIED] source denied');
   mount();
   await screen.findByRole('alert');
+});
+
+describe('a computer that is asleep', () => {
+  let presence: (snapshot: { deviceId: string; online: boolean }) => void;
+  const wakeDevice = vi.fn();
+  const stopListening = vi.fn();
+
+  beforeEach(() => {
+    wakeDevice.mockReset().mockResolvedValue({ ok: true });
+    stopListening.mockReset();
+    caps.offline = { taskMove: true, teamMigration: true, agents: ['cc'], projects: ['/o/project'] };
+    Object.assign(window.electronAPI.deviceLink, {
+      getWolStatus: async () => ({ offlineTargets: { offline: { deviceId: 'offline', canWake: true } } }),
+      wakeDevice,
+      onPresenceChanged: (cb: typeof presence) => {
+        presence = cb;
+        return stopListening;
+      },
+    });
+  });
+  const startAsleep = async () => {
+    mount(session, 'offline');
+    await waitFor(() => expect(radio('offline').getAttribute('aria-checked')).toBe('true'));
+    expect(radio('offline').textContent).toContain('taskMove.wakes');
+    await waitFor(() => expect(startButton().disabled).toBe(false));
+    fireEvent.click(startButton());
+    await waitFor(() => expect(wakeDevice).toHaveBeenCalledWith('offline'));
+  };
+  const starts = () => h.request.mock.calls.filter(([, command]) => command.action === 'start');
+
+  it('is woken up first and then receives the task', async () => {
+    await startAsleep();
+    expect(screen.getByRole('button', { name: 'taskMove.dialog.waking:offline' })).toBeTruthy();
+    expect(starts()).toHaveLength(0);
+    presence({ deviceId: 'B', online: true });
+    presence({ deviceId: 'offline', online: true });
+    await waitFor(() => expect(h.dismiss).toHaveBeenCalledOnce());
+    expect(starts()).toEqual([['A', expect.objectContaining({ targetDeviceId: 'offline' })]]);
+    expect(stopListening).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the task here when it turns out unable to take it', async () => {
+    caps.offline = { agents: ['cc'] };
+    await startAsleep();
+    presence({ deviceId: 'offline', online: true });
+    await waitFor(() => expect(radio('offline').textContent).toContain('taskMove.dialog.unavailable.upgrade'));
+    expect(starts()).toHaveLength(0);
+    expect(h.dismiss).not.toHaveBeenCalled();
+  });
+
+  it('says why it could not be woken and lets the user try again', async () => {
+    wakeDevice.mockResolvedValue({ ok: false, errorCode: 'WOL_LAN_MISMATCH' });
+    await startAsleep();
+    expect((await screen.findByRole('alert')).textContent).toBe('settings.devices.wol.noLanProxy');
+    expect(starts()).toHaveLength(0);
+    expect(startButton().disabled).toBe(false);
+  });
+
+  it('does not move the task after the dialog was closed while waking', async () => {
+    await startAsleep();
+    const cancel = screen.getByRole('button', { name: 'taskMigration.cancel' }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(false);
+    fireEvent.click(cancel);
+    expect(h.dismiss).toHaveBeenCalledOnce();
+    cleanup();
+    await waitFor(() => expect(stopListening).toHaveBeenCalledOnce());
+    presence({ deviceId: 'offline', online: true });
+    await Promise.resolve();
+    expect(starts()).toHaveLength(0);
+  });
+});
+
+it('waits for queued messages instead of asking when to move', async () => {
+  moveInfo = { running: true, bindings: [], queued: true };
+  mount();
+  await waitFor(() => expect(startButton().disabled).toBe(false));
+  await screen.findByText('taskMove.dialog.queued');
+  expect(screen.queryByRole('radiogroup', { name: 'taskMove.dialog.running' })).toBeNull();
+  fireEvent.click(startButton());
+  await waitFor(() => expect(h.dismiss).toHaveBeenCalledOnce());
+  expect(h.request).toHaveBeenCalledWith('A', expect.objectContaining({
+    action: 'start', move: expect.objectContaining({ whenRunning: 'wait' }),
+  }));
 });

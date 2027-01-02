@@ -456,6 +456,92 @@ describe('command concurrency gate', () => {
       expect(second).toBeUndefined();
     });
 
+    it('clears refused queue credit when an immediate command starts', async () => {
+      const gate = makeShared({ limit: { total: 0, heavy: 1 } });
+      await gate.acquire(heavyRequest('a', { releasedOnExit: true }));
+      const first = gate.acquire({ toolUseId: 'b1', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(first).resolves.toBe('refused');
+      await vi.advanceTimersByTimeAsync(70_000);
+      const second = gate.acquire({ toolUseId: 'b2', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(second).resolves.toBe('refused');
+
+      gate.release('a', 'done');
+      await expect(gate.acquire({ toolUseId: 'b3', sessionId: 'b', heavy: true, giveUpAfterMs: 0 })).resolves.toBe('immediate');
+      gate.release('b3', 'done', 'b');
+
+      await vi.advanceTimersByTimeAsync(55_000);
+      await gate.acquire(heavyRequest('a2', { releasedOnExit: true }));
+      const fresh = gate.acquire({ toolUseId: 'b4', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(fresh).resolves.toBe('refused');
+      expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+    });
+
+    it('keeps heavy queue credit while unrelated light commands run immediately in automatic mode', async () => {
+      const gate = makeShared({ limit: { total: 0, heavy: 1 } });
+      await gate.acquire(heavyRequest('a', { releasedOnExit: true }));
+      const first = gate.acquire({ toolUseId: 'b1', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(first).resolves.toBe('refused');
+      await vi.advanceTimersByTimeAsync(70_000);
+      const second = gate.acquire({ toolUseId: 'b2', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(second).resolves.toBe('refused');
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(gate.acquire({ toolUseId: 'b-light', sessionId: 'b', heavy: false, giveUpAfterMs: 0 })).resolves.toBe('immediate');
+      gate.release('b-light', 'done', 'b');
+
+      await vi.advanceTimersByTimeAsync(35_000);
+      const retry = gate.acquire({ toolUseId: 'b3', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(retry).resolves.toBe('wait-timeout');
+    });
+
+    it('does not let a concurrent sibling command reuse or re-seed consumed queue credit', async () => {
+      const gate = makeShared({ limit: { total: 0, heavy: 1 } });
+      await gate.acquire(heavyRequest('a', { releasedOnExit: true }));
+      const first = gate.acquire({ toolUseId: 'b1', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(first).resolves.toBe('refused');
+      await vi.advanceTimersByTimeAsync(70_000);
+      const second = gate.acquire({ toolUseId: 'b2', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(second).resolves.toBe('refused');
+
+      await vi.advanceTimersByTimeAsync(47_500);
+      const winner = gate.acquire({ toolUseId: 'b3', sessionId: 'b', heavy: true, giveUpAfterMs: 1_000 });
+      const sibling = gate.acquire({ toolUseId: 'b4', sessionId: 'b', heavy: true, giveUpAfterMs: 1_000 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(winner).resolves.toBe('wait-timeout');
+      await expect(sibling).resolves.toBe('refused');
+
+      await vi.advanceTimersByTimeAsync(35_000);
+      const retrySibling = gate.acquire({ toolUseId: 'b5', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(retrySibling).resolves.toBe('refused');
+    });
+
+    it('clears refused queue credit when the session ends', async () => {
+      const gate = makeShared({ limit: { total: 0, heavy: 1 } });
+      await gate.acquire(heavyRequest('a', { releasedOnExit: true }));
+      const first = gate.acquire({ toolUseId: 'b1', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(first).resolves.toBe('refused');
+      await vi.advanceTimersByTimeAsync(70_000);
+      const second = gate.acquire({ toolUseId: 'b2', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(second).resolves.toBe('refused');
+
+      gate.releaseSession('b', 'session-end');
+      await vi.advanceTimersByTimeAsync(55_000);
+      const fresh = gate.acquire({ toolUseId: 'b3', sessionId: 'b', heavy: true, giveUpAfterMs: 0 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(fresh).resolves.toBe('refused');
+    });
+
     it('keeps a long command counted past the foreground limit when its exit is tracked', async () => {
       const gate = makeShared();
       await gate.acquire(heavyRequest('tracked', { background: true, releasedOnExit: true }));

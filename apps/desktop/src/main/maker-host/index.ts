@@ -195,6 +195,7 @@ import {
   getSelfDeviceId,
   captureDesktopSharedTaskCommand,
   openRemoteLink,
+  canCheckRemoteInvokeBeforeSend,
   remoteBackgroundInvoke,
   remoteInvoke,
   setProviderShareDirectTargetActiveCheck,
@@ -320,6 +321,7 @@ import { disposeLocalAgentHost, installLocalAgentHost } from '../local-agent/ser
 import {
   getClaudeEndpoint,
   resolveClaudeAgentEndpoint,
+  trackClaudeRequestSession,
   setClaudeProxyGatewayKeyReader,
 } from './anthropic-compat-proxy-host.js';
 import { resolveRemoteClaudeRoute } from './remote-claude-route.js';
@@ -1430,6 +1432,7 @@ export function getMaker(): Maker {
       },
       registerLocalAgentProcess: ({ pid, kind, role, sessionId }) =>
         registerAgentProcess(pid, kind, role, sessionId),
+      trackClaudeRequestSession,
       reviewAutoPermissionAction,
       toolLoopReviewer: reviewToolLoop,
       resolveCcDebugFile: resolveSessionCcDebugFile,
@@ -2301,6 +2304,7 @@ export function getMaker(): Maker {
         onRemotePluginEngineReset: clearPluginEngineBackgroundActivity,
         listPluginEngineSkills: desktopPluginEngineSkillLister,
         remoteInvoke: remoteBackgroundInvoke,
+        canCheckBeforeSend: () => canCheckRemoteInvokeBeforeSend(),
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),
         rgPath: getRipgrepBinaryPath,
