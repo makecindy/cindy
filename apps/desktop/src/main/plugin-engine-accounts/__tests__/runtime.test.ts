@@ -3112,10 +3112,11 @@ describe('plugin engine account pool', () => {
     const altLease = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
     altLease!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
     altLease!.release();
-    await expect(agent.startSession({
+    const afterSiblingReplace = await agent.startSession({
       providerId: PROVIDER, sessionId: 'empty-resume-neon', resumeSessionId: 'native-empty-resume', model: 'neon', workingDir: '/w',
-    } as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
-    expect(starts).toBe(startsBeforeRejects);
+    } as StartSessionOptions);
+    await afterSiblingReplace.send({ type: 'user', content: 'after-sibling-replace' } as never);
+    await afterSiblingReplace.close();
 
     const clearA = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
     clearA!.observeModels([]);
@@ -3126,6 +3127,7 @@ describe('plugin engine account pool', () => {
       providerId: PROVIDER, sessionId: 'empty-resume-neon', resumeSessionId: 'native-empty-resume', model: 'neon', workingDir: '/w',
     } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
     expect(closes).toBe(closesBeforeDowngrade + 1);
+    expect(readPluginEngineBinding(ENGINE, 'native:native-empty-resume')?.verifiedModel).toBeUndefined();
 
     await writePluginEngineBindings(ENGINE, ['task:legacy-empty-resume', 'native:legacy-empty-native'], A, PROVIDER);
     await expect(agent.startSession({
@@ -3139,7 +3141,7 @@ describe('plugin engine account pool', () => {
     await legacyResumed.send({ type: 'user', content: 'legacy-resumed' } as never);
     await legacyResumed.close();
     expect(readPluginEngineBinding(ENGINE, 'native:legacy-empty-native')?.verifiedModel).toBe('neon');
-    expect(sent).toEqual(['first', 'resumed', 'after-restart', 'legacy-resumed']);
+    expect(sent).toEqual(['first', 'resumed', 'after-restart', 'after-sibling-replace', 'legacy-resumed']);
   });
 
   it('rejects cached-model fallback resumes before persisting verifiedModel or clearing cache and keeps mid-session fallback recoverable', async () => {
@@ -3353,7 +3355,7 @@ describe('plugin engine account pool', () => {
       providerId: PROVIDER, sessionId: 'other-empty-clear', model: 'hydrogen', workingDir: '/w',
     } as StartSessionOptions);
     try {
-      expect(readPluginEngineBinding(ENGINE, 'task:live-failover-neon')?.verifiedModel).toBeUndefined();
+      expect(readPluginEngineBinding(ENGINE, 'task:live-failover-neon')?.verifiedModel).toBe('neon');
       const liveRow = {
         status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-live-failover-neon',
       };
@@ -3422,9 +3424,166 @@ describe('plugin engine account pool', () => {
     const closedRebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
     expect(await preparePluginEngineAccountForSend('live-failover-neon', {
       readSession: async () => closedHandleRow, isRunning: () => false, rebuild: closedRebuild,
+    })).toBe(false);
+    expect(closedRebuild).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:live-failover-neon')?.accountId).toBe(A);
+
+    h.status.set(A, { state: 'signed-in', identity: { email: 'other@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    expect(await preparePluginEngineAccountForSend('live-failover-neon', {
+      readSession: async () => closedHandleRow, isRunning: () => false, rebuild: closedRebuild,
     })).toBe(true);
     expect(closedRebuild).toHaveBeenCalledTimes(1);
     expect(readPluginEngineBinding(ENGINE, 'task:live-failover-neon')?.accountId).toBe(B);
+  });
+
+  it('revalidates closed nonempty-catalog and legacy pinned resumes after another session replaces the shared cache', async () => {
+    const { resetPluginHarnessModelCacheForTests } = await import('../../maker-host/pluginEngineModelCache.js');
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === A ? { ...account, concurrencyLimit: 4 } : account),
+    }));
+    const seedA = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    seedA!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seedA!.release();
+    const seedB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+    seedB!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    seedB!.release();
+
+    let neonCaps: AgentSessionHandle['negotiatedCapabilities'] = { availableModels: [{ id: 'neon', displayName: 'Neon' }] } as never;
+    let neonModel = 'neon';
+    let neonStarts = 0;
+    let neonCloses = 0;
+    const sent: string[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession(options: StartSessionOptions): Promise<AgentSessionHandle> {
+        const sid = options.sessionId ?? 'unknown';
+        const isHydrogen = sid.startsWith('sibling-hydrogen');
+        if (!isHydrogen) neonStarts += 1;
+        return {
+          id: options.resumeSessionId ?? `native-${sid}`,
+          model: isHydrogen ? 'hydrogen' : neonModel,
+          negotiatedCapabilities: isHydrogen
+            ? { availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }] } as never
+            : neonCaps,
+          send: async (input: { content: string }) => { sent.push(input.content); },
+          events: async function* () {},
+          close: async () => { if (!isHydrogen) neonCloses += 1; },
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+
+    await writePluginEngineBindings(ENGINE, ['task:closed-nonempty-neon', 'task:sibling-hydrogen-1'], A, PROVIDER);
+    const firstNeon = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'closed-nonempty-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    expect(readPluginEngineBinding(ENGINE, 'task:closed-nonempty-neon')?.verifiedModel).toBe('neon');
+    expect(readPluginEngineBinding(ENGINE, 'native:native-closed-nonempty-neon')?.verifiedModel).toBe('neon');
+
+    const siblingHydrogen = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'sibling-hydrogen-1', model: 'hydrogen', workingDir: '/w',
+    } as StartSessionOptions);
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toEqual(['hydrogen', 'neon']);
+    await firstNeon.close();
+    await siblingHydrogen.close();
+
+    const clearB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+    clearB!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    clearB!.release();
+    expect(readPluginEnginePoolModels(PROVIDER).map(entry => entry.id)).toEqual(['hydrogen']);
+
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'unrelated-new-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+
+    const closedRow = {
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'neon', sdkSessionId: 'native-closed-nonempty-neon',
+    };
+    const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
+    expect(await preparePluginEngineAccountForSend('closed-nonempty-neon', {
+      readSession: async () => closedRow, isRunning: () => false, rebuild,
+    })).toBe(false);
+    expect(rebuild).not.toHaveBeenCalled();
+    const view = readPluginEngineSessionAccountSnapshot(PROVIDER, {
+      sessionId: 'closed-nonempty-neon', nativeSessionId: 'native-closed-nonempty-neon', model: 'neon',
+    });
+    expect(view.state === 'bound' ? view.account.blocked : undefined).toBeUndefined();
+
+    const resumed = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'closed-nonempty-neon', resumeSessionId: 'native-closed-nonempty-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await resumed.send({ type: 'user', content: 'resumed-after-sibling-hydrogen' } as never);
+    await resumed.close();
+
+    resetPluginEngineAccountsRuntimeForTests();
+    resetPluginHarnessModelCacheForTests();
+    const repopulateHydrogen = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    repopulateHydrogen!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    repopulateHydrogen!.release();
+    const afterRestart = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'closed-nonempty-neon', resumeSessionId: 'native-closed-nonempty-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await afterRestart.send({ type: 'user', content: 'resumed-after-restart' } as never);
+    await afterRestart.close();
+
+    const startsBeforeRejects = neonStarts;
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['hydrogen'] });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'closed-nonempty-neon', resumeSessionId: 'native-closed-nonempty-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(neonStarts).toBe(startsBeforeRejects);
+
+    h.status.set(A, { state: 'signed-in', identity: { email: 'other@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'closed-nonempty-neon', resumeSessionId: 'native-closed-nonempty-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(neonStarts).toBe(startsBeforeRejects);
+
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
+    const replaceAgain = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    replaceAgain!.observeModels([{ id: 'hydrogen', displayName: 'Hydrogen' }]);
+    replaceAgain!.release();
+    neonCaps = { availableModels: [{ id: 'hydrogen', displayName: 'Hydrogen' }] } as never;
+    neonModel = 'hydrogen';
+    const closesBeforeDowngrade = neonCloses;
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'closed-nonempty-neon', resumeSessionId: 'native-closed-nonempty-neon', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+    expect(neonCloses).toBe(closesBeforeDowngrade + 1);
+    expect(readPluginEngineBinding(ENGINE, 'task:closed-nonempty-neon')?.verifiedModel).toBeUndefined();
+    expect(readPluginEngineBinding(ENGINE, 'native:native-closed-nonempty-neon')?.verifiedModel).toBeUndefined();
+
+    const restoreB = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: B });
+    restoreB!.observeModels([{ id: 'neon', displayName: 'Neon' }]);
+    restoreB!.release();
+    expect(await canSwitchPluginEngineTaskAccount('closed-nonempty-neon', async () => closedRow)).toBe(true);
+    expect(await preparePluginEngineAccountForSend('closed-nonempty-neon', {
+      readSession: async () => closedRow, isRunning: () => false, rebuild,
+    })).toBe(true);
+    expect(rebuild).toHaveBeenCalledTimes(1);
+    expect(readPluginEngineBinding(ENGINE, 'task:closed-nonempty-neon')?.accountId).toBe(B);
+
+    await writePluginEngineBindings(ENGINE, ['task:legacy-nonempty-neon', 'native:legacy-nonempty-native'], A, PROVIDER);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 'legacy-nonempty-neon', resumeSessionId: 'legacy-nonempty-native', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toMatchObject({ code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE' });
+
+    neonCaps = { availableModels: [{ id: 'neon', displayName: 'Neon' }] } as never;
+    neonModel = 'neon';
+    const legacyResumed = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'legacy-nonempty-neon', resumeSessionId: 'legacy-nonempty-native', model: 'neon', workingDir: '/w',
+    } as StartSessionOptions);
+    await legacyResumed.send({ type: 'user', content: 'legacy-nonempty-resumed' } as never);
+    await legacyResumed.close();
+    expect(readPluginEngineBinding(ENGINE, 'native:legacy-nonempty-native')?.verifiedModel).toBe('neon');
+    expect(sent).toEqual(['resumed-after-sibling-hydrogen', 'resumed-after-restart', 'legacy-nonempty-resumed']);
   });
 
   it('hands off live handle on self-withdrawal via capabilities update', async () => {

@@ -1514,7 +1514,7 @@ export async function needsPluginAccountModelHandoff(
   const requireReport = pluginAccountModelSource(ref.engineKey, model) === 'reported';
   const liveSupport = inspectLiveSessionModelSupport(state, ref.engineKey, accountId, snapshot, model, session);
   if (liveSupport !== 'supported') return true;
-  return !offersModel(snapshot, model, requireReport, Date.now(), { engineKey: ref.engineKey, pool: latestPool, account: latestAccount }, model, true);
+  return !offersModel(snapshot, model, requireReport, Date.now(), { engineKey: ref.engineKey, pool: latestPool, account: latestAccount }, model);
 }
 
 interface SessionModelContext {
@@ -1607,15 +1607,13 @@ function offersModel(
   now?: number,
   context?: SessionModelContext,
   verifiedModel?: string,
-  preferVerifiedModel = false,
 ): boolean {
   const models = snapshot?.status?.models;
   if (requireReport) {
     if (!isStatusFresh(snapshot, now ?? Date.now()) || !model) return false;
     if (models !== undefined) return models.includes(model);
-    if (preferVerifiedModel && verifiedModel === model) return true;
-    const cached = sessionModels(snapshot, context);
-    return cached.length ? cached.some(entry => entry.id === model) : verifiedModel === model;
+    if (verifiedModel === model) return true;
+    return sessionModels(snapshot, context).some(entry => entry.id === model);
   }
   return !model || model === PLUGIN_ENGINE_DEFAULT_MODEL || !models || models.includes(model);
 }
@@ -1661,7 +1659,7 @@ function accountBlocked(
     : liveSupport === 'none'
       ? bindingVerifiedModel(snapshot, binding)
       : undefined;
-  if (!offersModel(snapshot, model, requireReport, undefined, context, verifiedModel, liveSupport === 'supported')) return true;
+  if (!offersModel(snapshot, model, requireReport, undefined, context, verifiedModel)) return true;
   if (snapshot && !snapshot.failed
     && ((!signedInFor(snapshot, account) && !identityUnconfirmed(snapshot, account))
       || needsVerification(snapshot))) return true;
@@ -2012,8 +2010,7 @@ export async function acquirePluginEngineAccount(
         && isStatusFresh(member.snapshot, now)
         && admissibleFor(member.snapshot, account)
         && signedInFor(member.snapshot, account)
-        && member.snapshot?.status?.models === undefined
-        && sessionModels(member.snapshot, { engineKey, pool: latest, account }).length === 0;
+        && member.snapshot?.status?.models === undefined;
       if (!account
         || (requireReportedModel && ((!member.modelSupported && !canRevalidateLegacyResume) || account.paused || !admissibleFor(member.snapshot, account)))
         || (options.stayOnProvider && (account.paused || accountSuffix(latest, choice) !== ref.suffix || !offersModel(member.snapshot, model)))
@@ -2093,7 +2090,7 @@ export async function acquirePluginEngineAccount(
   const verifiedBindingFor = (verifiedModel?: string): { model: string; catalogKey: string } | undefined => {
     if (!verifiedModel || pluginAccountModelSource(engineKey, verifiedModel) !== 'reported') return undefined;
     const snapshot = state.status.get(key);
-    if (!sameModelCatalog(state.modelCatalogs.get(key), modelCatalog, snapshot)) return undefined;
+    if (snapshot?.status?.models !== undefined || !sameModelCatalog(state.modelCatalogs.get(key), modelCatalog, snapshot)) return undefined;
     return { model: verifiedModel, catalogKey: modelCatalog!.key! };
   };
   return {
@@ -2137,7 +2134,7 @@ export async function acquirePluginEngineAccount(
       const sameCatalog = sameModelCatalog(state.modelCatalogs.get(key), modelCatalog, snapshot);
       const context: SessionModelContext = { engineKey, pool: latestPool, account };
       if ((requireReport || (options.stayOnProvider && snapshot && !snapshot.failed))
-        && (!offersModel(snapshot, dispatchModel, requireReport, undefined, context, sameCatalog ? verifiedModel : undefined, true)
+        && (!offersModel(snapshot, dispatchModel, requireReport, undefined, context, sameCatalog ? verifiedModel : undefined)
           || needsVerification(snapshot) || (requireReport && !signedInFor(snapshot, account))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     },

@@ -98,6 +98,17 @@ function emptyCatalogVerifiedModel(
     && model && model === expectedModel ? model : undefined;
 }
 
+function confirmedHandleModel(
+  capabilities: AgentSessionHandle['negotiatedCapabilities'],
+  model: string | undefined,
+  expectedModel: string | undefined,
+): string | undefined {
+  if (!expectedModel || !capabilities || capabilities.availableModelsOmitted === true) return undefined;
+  const models = Array.isArray(capabilities.availableModels) ? capabilities.availableModels : [];
+  if (models.length) return models.some(entry => entry.id === expectedModel) ? expectedModel : undefined;
+  return model === expectedModel ? expectedModel : undefined;
+}
+
 interface LocalReserveGuard {
   check(kind: 'send' | 'compact', signal?: AbortSignal): Promise<void>;
   stop(): void;
@@ -187,7 +198,10 @@ function wrapHandle(
   let closing = false;
   let hasCapabilityUpdate = false;
   let latestCapabilities = handle.negotiatedCapabilities;
-  let emptyCatalogModel: string | undefined = initialVerifiedModel;
+  let emptyCatalogModel: string | undefined = !handle.negotiatedCapabilities
+    || handle.negotiatedCapabilities.availableModelsOmitted === true
+    || handle.negotiatedCapabilities.availableModels?.length === 0
+    ? initialVerifiedModel : undefined;
   let offeredModels: ReadonlySet<string> | undefined;
   let persistedVerifiedModel: string | undefined = initialVerifiedModel;
   let verifiedSync = Promise.resolve();
@@ -228,15 +242,18 @@ function wrapHandle(
       offeredModels = undefined;
       if (emptyCatalogModel && (handle.model !== emptyCatalogModel || selection.model !== emptyCatalogModel)) {
         emptyCatalogModel = undefined;
-        syncPersistedVerifiedModel(undefined);
       }
+      const nextPersisted = emptyCatalogModel
+        ?? (persistedVerifiedModel && (!handle.model || handle.model === persistedVerifiedModel) && selection.model === persistedVerifiedModel
+          ? persistedVerifiedModel : undefined);
+      syncPersistedVerifiedModel(nextPersisted);
       syncLiveModelSupport();
       return;
     }
     const models = Array.isArray(capabilities.availableModels) ? capabilities.availableModels : [];
     offeredModels = models.length ? new Set(models.map(entry => entry.id)) : undefined;
     emptyCatalogModel = emptyCatalogVerifiedModel(capabilities, handle.model, selection.model);
-    syncPersistedVerifiedModel(emptyCatalogModel);
+    syncPersistedVerifiedModel(confirmedHandleModel(capabilities, handle.model, selection.model));
     syncLiveModelSupport();
   };
   selection.verifiedModel = () => (
@@ -338,7 +355,7 @@ function wrapHandle(
             if (event.type === 'error' && isTerminalTurnEvent(event)) lease.observeFailure(event.data, selection.model, 'run');
             if (event.type === 'session_id') {
               syncLiveModelSupport();
-              await lease.bind([`native:${target.id}`], undefined, undefined, false, verifiedEmptyCatalogModel());
+              await lease.bind([`native:${target.id}`], undefined, undefined, false, persistedVerifiedModel);
             }
             if (!closing) {
               const models = quotaReceiptModels(event);
@@ -475,7 +492,7 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
                 ? resumedWithoutVerifiedModel(options, handle, current.verifyResumedModel)
                 : startedWithoutRequestedModel(ref.engineKey, options, handle))
                 throw new PluginEngineAccountModelUnavailableError();
-              const verifiedModel = emptyCatalogVerifiedModel(handle.negotiatedCapabilities, handle.model, options.model)
+              const verifiedModel = confirmedHandleModel(handle.negotiatedCapabilities, handle.model, options.model)
                 ?? (current.verifyResumedModel === 'strict' && handle.model === options.model
                   && (!handle.negotiatedCapabilities || handle.negotiatedCapabilities.availableModelsOmitted === true)
                   ? handle.model : undefined);
@@ -488,6 +505,9 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               let stopped = false;
               if (handle) {
                 await handle.close();
+                if (modelMissing && current.pinned && keys.length) {
+                  await current.syncVerifiedModel(keys, undefined).catch(() => {});
+                }
                 current.release();
                 stopped = true;
                 const stoppedError = new AgentStartupStoppedError(error);
