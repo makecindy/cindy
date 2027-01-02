@@ -101,6 +101,32 @@ describe('BotDeleteDialog', () => {
     expect(mocks.toastInfo).not.toHaveBeenCalled();
   });
 
+  it('hides keepLocalProject checkbox when remote host does not advertise keepLocalProject support, and shows it when advertised', async () => {
+    const run = vi.fn(async () => ({ status: 'deleted' as const }));
+    const { rerender } = render(
+      <BotSettingsTargetContext.Provider
+        value={{ kind: 'remote', lifecycle: { supportsKeepLocalProject: false, run } } as unknown as BotSettingsTarget}
+      >
+        <BotDeleteDialog bot={{ id: 'bot-1', name: 'Filo' } as never} onOpenChange={vi.fn()} onDeleted={vi.fn()} />
+      </BotSettingsTargetContext.Provider>,
+    );
+    expect(screen.queryByRole('checkbox')).toBeNull();
+
+    rerender(
+      <BotSettingsTargetContext.Provider
+        value={{ kind: 'remote', lifecycle: { supportsKeepLocalProject: true, run } } as unknown as BotSettingsTarget}
+      >
+        <BotDeleteDialog bot={{ id: 'bot-1', name: 'Filo' } as never} onOpenChange={vi.fn()} onDeleted={vi.fn()} />
+      </BotSettingsTargetContext.Provider>,
+    );
+    const checkbox = screen.getByRole('checkbox') as HTMLInputElement;
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
+    await waitFor(() =>
+      expect(run).toHaveBeenCalledWith(expect.objectContaining({ action: 'delete', keepLocalProject: true })),
+    );
+  });
+
   it('notifies which original-app automations were not restored after deletion', async () => {
     mocks.runBotLifecycleAction.mockResolvedValueOnce({
       status: 'deleted',
