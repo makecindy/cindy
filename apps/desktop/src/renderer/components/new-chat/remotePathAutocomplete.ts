@@ -70,31 +70,14 @@ export function parseRemotePathQuery(rawInput: string): RemotePathQuery | null {
     return { dirPath: '~', prefix: '', sep: '/', style: 'tilde' };
   }
 
-  if (trimmed.startsWith('~/')) {
-    const lastSep = trimmed.lastIndexOf('/');
-    if (lastSep === 1) {
-      return {
-        dirPath: '~',
-        prefix: trimmed.slice(2),
-        sep: '/',
-        style: 'tilde',
-      };
-    }
-    return {
-      dirPath: trimmed.slice(0, lastSep),
-      prefix: trimmed.slice(lastSep + 1),
-      sep: '/',
-      style: 'tilde',
-    };
-  }
-
-  if (trimmed.startsWith('~\\')) {
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    const sep = trimmed[1] === '\\' ? '\\' : '/';
     const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
     if (lastSep === 1) {
       return {
         dirPath: '~',
         prefix: trimmed.slice(2),
-        sep: '\\',
+        sep,
         style: 'tilde',
       };
     }

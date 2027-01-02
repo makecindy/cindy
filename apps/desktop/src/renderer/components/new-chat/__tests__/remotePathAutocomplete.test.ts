@@ -94,7 +94,7 @@ describe('formatFilledAutocompletePath and restricted trailing slash normalizati
     expect(formatFilledAutocompletePath({ name: 'share', kind: 'dir', childPath: '\\\\nas\\share' })).toBe('\\\\nas\\share\\');
     expect(parseRemotePathQuery('/srv/a\\b/')).toEqual({ dirPath: '/srv/a\\b', prefix: '', sep: '/', style: 'posix' });
     expect(parseRemotePathQuery('/srv/a\\/')).toEqual({ dirPath: '/srv/a\\', prefix: '', sep: '/', style: 'posix' });
-    expect(parseRemotePathQuery('~/a\\b/')).toEqual({ dirPath: '~/a\\b', prefix: '', sep: '/', style: 'tilde' });
+    expect(parseRemotePathQuery('~/Documents\\Pro')).toEqual({ dirPath: '~/Documents', prefix: 'Pro', sep: '\\', style: 'tilde' });
     expect(stripSingleTrailingSlashForRestrictedPath('/saved/src/')).toBe('/saved/src');
     expect(stripSingleTrailingSlashForRestrictedPath('/saved/src//')).toBe('/saved/src//');
     expect(stripSingleTrailingSlashForRestrictedPath('/')).toBe('/');

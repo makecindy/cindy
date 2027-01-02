@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
-import type { BrowseListResult } from '../remoteBrowseAdapters';
+import type { BrowseEntry, BrowseListResult } from '../remoteBrowseAdapters';
 
 const mocks = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; name: string }>,
