@@ -14,7 +14,7 @@ import { historyAfter } from './historyAfter';
 import { isCloudScrollbackMessage, mergeCloudPrependMessages } from '@/features/bots/useCompanionCloudScrollback';
 import { readGhostCardSupersededBy, readMailCard } from '@cindy/maker-shared/ghost-card-form';
 import { animateFocusScroll } from './animateFocusScroll';
-import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
+import { botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, latestBotAvatarItemKey, latestSettledAssistant, latestSettledAssistantMs, tailReplyClientIds } from '@/features/bots/botConversationPresentation';
 import { isVisibleVoiceCallMessage } from '@/features/bots/voice/voiceCallPresentation';
 import { MessageViewport, type MessageViewportApi } from './MessageViewport';
 import type { MessageViewportEntry } from './useMessageViewport';
@@ -104,6 +104,7 @@ import {
 } from './markdownImageTargets';
 import { isAgentTaskToolCall, isToolResultOfAnotherTool } from '@cindy/maker-shared/message-normalize';
 import {
+  isClaudeSubagentToolName,
   lookupSubagentRunStatus,
   type SubagentRunStatusIndex,
 } from '@cindy/maker-shared/agent-task';
@@ -452,7 +453,7 @@ import {
   collectBotMessageTimeGroups,
   findFirstUnreadBotReplyClientId,
 } from '@/features/bots/botConversationTimeline';
-import { NAVIGATION_KEYS, useNavigationKeyListener } from './useNavigationKeyListener';
+import { NAVIGATION_KEYS, shouldHandleNavigationKey, useNavigationKeyListener } from './useNavigationKeyListener';
 export function isScrollNavigationKey(key: string): boolean {
   return NAVIGATION_KEYS.has(key);
 }
@@ -466,6 +467,8 @@ import {
 import { collectAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
 import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
+
+type SettledSubagentTurn = { endedAt: number } | { interruptedSince: number };
 
 type MessageStreamProps = {
   pendingMessages?: readonly ChatMessage[];
@@ -499,7 +502,7 @@ type MessageStreamProps = {
   simplifiedBotConversation?: boolean;
   foldsSilentTurns?: boolean;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, shown?: ChatMessage) => void;
   messages: ChatMessage[];
   activeErrorClientId?: string | null;
   retryErrorClientId?: string | null;
@@ -517,6 +520,7 @@ type MessageStreamProps = {
   includeCloudScrollback?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
+  settledSubagentTurn?: SettledSubagentTurn;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   onLoadMore?: (automatic?: boolean) => Promise<boolean>;
@@ -1074,8 +1078,8 @@ export function isVisibleDeleteCompensationElement(
 export function collectDeleteAnchorClientIds(
   items: readonly RenderItem[],
   includeCollapsed = false,
+  ids: string[] = [],
 ): string[] {
-  const ids: string[] = [];
   for (const item of items) {
     if (item.type === 'message') {
       if (includeCollapsed && item.collapsedClientIds) {
@@ -1087,9 +1091,9 @@ export function collectDeleteAnchorClientIds(
     } else if (item.type === 'agent_task' && item.toolCall) {
       ids.push(item.toolCall.clientId);
     } else if (item.type === 'work_group') {
-      ids.push(...collectDeleteAnchorClientIds(item.children, includeCollapsed));
+      collectDeleteAnchorClientIds(item.children, includeCollapsed, ids);
     } else if (item.type === 'silent_turns') {
-      for (const turn of item.turns) ids.push(...collectDeleteAnchorClientIds(turn.items, includeCollapsed));
+      for (const turn of item.turns) collectDeleteAnchorClientIds(turn.items, includeCollapsed, ids);
     }
   }
   return ids;
@@ -1412,7 +1416,7 @@ export function collectTaskImageGallery(
     liveKeys.add(item.key);
     const cached = cache?.entries.get(item.key);
     if (cached && sameMediaSourceItem(cached.item, item)) {
-      gallery.push(...cached.images);
+      for (const image of cached.images) gallery.push(image);
       for (const replyId of cached.replyIds) liveReplyIds.add(replyId);
       continue;
     }
@@ -1427,22 +1431,26 @@ export function collectTaskImageGallery(
         liveReplyIds.add(node.message.clientId);
         replyIds.push(node.message.clientId);
       }
-      row.push(...structuredImages(node));
-      row.push(...collectReplyGalleryImages(node, item.key, replyOptions, ghostCards));
+      for (const image of structuredImages(node)) row.push(image);
+      for (const image of collectReplyGalleryImages(node, item.key, replyOptions, ghostCards)) row.push(image);
     };
     visit(item);
     const structured = row.filter((image) => !image.galleryId && image.target === undefined);
     const repeats = repeatIndexes(structured.map((image) => image.src));
+    const structuredIndexes = new Map<GalleryImage, number>();
+    for (const [index, image] of structured.entries()) {
+      if (!structuredIndexes.has(image)) structuredIndexes.set(image, index);
+    }
     const scoped = row.map((image) => {
-      const at = structured.indexOf(image);
+      const at = structuredIndexes.get(image);
       return {
         ...image,
         scope: item.key,
-        ...(at >= 0 ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
+        ...(at !== undefined ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
       };
     });
     cache?.entries.set(item.key, { item, images: scoped, replyIds });
-    gallery.push(...scoped);
+    for (const image of scoped) gallery.push(image);
   }
   if (cache) {
     for (const key of cache.entries.keys()) {
@@ -1600,6 +1608,15 @@ function artifactTimeLowerBound(times: readonly number[], value: number): number
   return low;
 }
 
+function isInterruptedForegroundCall(message: ChatMessage, turn: SettledSubagentTurn): boolean {
+  if (!message.toolUseId || !isClaudeSubagentToolName(message.toolName) || message.isStreaming) return false;
+  const input = message.toolInput;
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+    ('run_in_background' in input && input.run_in_background !== false) || 'team_name' in input) return false;
+  const createdAt = Date.parse(message.createdAt ?? '');
+  return 'endedAt' in turn ? createdAt <= turn.endedAt : createdAt >= turn.interruptedSince;
+}
+
 export function buildRenderItems(
   allMessages: ChatMessage[],
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>,
@@ -1617,6 +1634,7 @@ export function buildRenderItems(
     cindyMakeSessionId?: string;
     cindyMakeCompletionInComposer?: boolean;
     subagentRunStatuses?: SubagentRunStatusIndex;
+    settledSubagentTurn?: SettledSubagentTurn;
     pendingAskUserRequestIds?: ReadonlySet<string>;
   },
 ): {
@@ -1699,26 +1717,34 @@ export function buildRenderItems(
   const resultIsErrorByToolUseId = new Map<string, boolean>();
   const resultTsByToolUseId = new Map<string, number>();
   const resultByToolCall = new Map<ChatMessage, ChatMessage | undefined>();
-  const activeToolCalls = new Map<string, { calls: ChatMessage[]; result?: ChatMessage }>();
+  const activeToolCalls = new Map<string, { calls: ChatMessage[]; boundary: number; result?: ChatMessage }>();
   const settledCardIds = new Set<string>();
   const toolNameByUseId = new Map<string, string>();
   const resultOfAnotherTool = (tool: ChatMessage, result: ChatMessage) => isToolResultOfAnotherTool(
     { toolUseId: tool.toolUseId ?? undefined, toolName: tool.toolName ?? '' }, result, toolNameByUseId,
   );
+  let turnBoundary = 0;
   for (const m of messages) {
+    if (m.role === 'user' || m.role === 'assistant') {
+      turnBoundary += 1;
+    }
     if (m.role === 'tool_use' && m.toolUseId) {
       toolNameByUseId.set(m.toolUseId, m.toolName ?? '');
       const previous = activeToolCalls.get(m.toolUseId);
-      const updatable = m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep';
+      const isAcpTool = m.persistedAgentKind === 'acp' || Boolean(m.acp || m.mcpToolName);
+      const updatable =
+        (m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep') &&
+        !isAcpTool &&
+        previous?.boundary === turnBoundary;
       if (previous?.result && !updatable && !previous.calls.some((call) => call.clientId === m.clientId)) {
         for (const call of previous.calls) resultByToolCall.set(call, previous.result);
-        activeToolCalls.set(m.toolUseId, { calls: [m] });
+        activeToolCalls.set(m.toolUseId, { calls: [m], boundary: turnBoundary });
         resultByToolCall.set(m, undefined);
       } else if (previous) {
         previous.calls.push(m);
         if (previous.calls.some((call) => resultByToolCall.has(call))) resultByToolCall.set(m, previous.result);
       } else {
-        activeToolCalls.set(m.toolUseId, { calls: [m] });
+        activeToolCalls.set(m.toolUseId, { calls: [m], boundary: turnBoundary });
       }
     }
     if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
@@ -2155,6 +2181,10 @@ export function buildRenderItems(
           msg.toolUseId,
           update,
         );
+        const interrupted = opts?.settledSubagentTurn && opts.subagentRunStatuses &&
+          !update && !msg.agentTaskStatus && !durableStatus && result === undefined && resultTsMs === undefined &&
+          (!opts.historyWindowIncomplete || isRenderTurnBoundary(messages[turnStartIdx])) &&
+          isInterruptedForegroundCall(msg, opts.settledSubagentTurn);
         if (msg.toolUseId) renderedTaskKeys.add(msg.toolUseId);
         if (update?.taskId) renderedTaskKeys.add(update.taskId);
         if (update?.parentToolUseId) renderedTaskKeys.add(update.parentToolUseId);
@@ -2165,6 +2195,7 @@ export function buildRenderItems(
           update,
           ...(msg.agentTaskStatus ? { persistedStatus: msg.agentTaskStatus } : {}),
           ...(durableStatus ? { durableStatus } : {}),
+          ...(interrupted ? { fallbackStatus: 'stopped' } : {}),
           ...(result !== undefined && !shouldHideToolResult(toolName, result) ? { result } : {}),
           ...(resultTsMs !== undefined ? { resultTsMs } : {}),
         });
@@ -2477,6 +2508,7 @@ export function buildCachedRenderItems(
     opts?.suppressStartedTasks,
     opts?.activeVoiceCallId,
     opts?.subagentRunStatuses,
+    opts?.settledSubagentTurn,
     opts?.historyArtifacts,
     opts?.cindyMakeSessionId,
     opts?.cindyMakeCompletionInComposer,
@@ -2619,6 +2651,9 @@ export function buildMessageStreamRenderProjection({
           const timeline = mergeCloudPrependMessages(cloudRows, overlaidRows, historyClearedAtMs ?? null);
           const chunk = buildRenderItems(timeline, taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
+            settledSubagentTurn: isSessionStreaming || historySnapshot.loading || historySnapshot.stale ||
+              historySnapshot.error || historySnapshot.earlier || partialWorkBySourceId.size
+              ? undefined : renderOptions?.settledSubagentTurn,
             historyWindowIncomplete: true,
             historyArtifacts,
           });
@@ -2714,6 +2749,7 @@ export function buildMessageStreamRenderProjection({
         historyClearedAtMs,
         renderOptions?.activeVoiceCallId,
         renderOptions?.subagentRunStatuses,
+        renderOptions?.settledSubagentTurn,
         renderOptions?.cindyMakeSessionId,
         renderOptions?.cindyMakeCompletionInComposer,
         renderOptions?.pendingAskUserRequestIds,
@@ -3070,6 +3106,7 @@ function renderWorkGroupChild(
         update={item.update}
         result={item.result}
         persistedStatus={item.persistedStatus}
+        fallbackStatus={item.fallbackStatus}
         durableStatus={item.durableStatus}
         sessionAgentKind={props.agentKind}
         {...(props.sessionId ? { sessionId: props.sessionId } : {})}
@@ -3353,6 +3390,7 @@ export function MessageStream({
   includeCloudScrollback = simplifiedBotConversation,
   taskUpdates,
   subagentRunStatuses,
+  settledSubagentTurn: sessionSettledTurn,
   isSessionStreaming: tailStreaming = false,
   isPlanTurnWorking: tailPlanWorking = false,
   continuationTurnClientId = null,
@@ -3668,6 +3706,9 @@ export function MessageStream({
     [sessionId],
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
+  const settledSubagentTurn = !tailStreaming && !section && historyLoaded && !isLoadingMore &&
+    !historyWindowHasIsland && (!historyView || historySnapshot?.ready)
+    ? sessionSettledTurn : undefined;
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
     historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, includeCloudScrollback, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
@@ -3681,6 +3722,7 @@ export function MessageStream({
       activeVoiceCallId,
       markdownImageTargetCache,
       cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
+      settledSubagentTurn,
       pendingAskUserRequestIds,
     },
     buildRaw: () => streamProjection(
@@ -3702,6 +3744,7 @@ export function MessageStream({
         cindyMakeSessionId,
         cindyMakeCompletionInComposer,
         subagentRunStatuses,
+        settledSubagentTurn,
         pendingAskUserRequestIds,
         historyView,
       ],
@@ -3719,6 +3762,7 @@ export function MessageStream({
           cindyMakeSessionId,
           cindyMakeCompletionInComposer,
           subagentRunStatuses,
+          settledSubagentTurn,
           pendingAskUserRequestIds,
         }),
       !simplifiedBotConversation && !historyView,
@@ -3737,6 +3781,7 @@ export function MessageStream({
     isSessionStreaming,
     taskUpdates,
     subagentRunStatuses,
+    settledSubagentTurn,
     pendingAskUserRequestIds,
     ghostCardSnapshot,
     historyLoaded,
@@ -5272,9 +5317,13 @@ export function MessageStream({
       if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
         return;
       }
+      if (scrollKey && turnTopAnchoredKeyRef.current !== null && turnTopAnchoredWhileCollapsedRef.current) {
+        resetSessionScrollToLatest(scrollKey);
+        return;
+      }
       saveScrollSnapshot(true);
     };
-  }, [saveScrollSnapshot, sessionId]);
+  }, [saveScrollSnapshot, scrollKey, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -5370,7 +5419,8 @@ export function MessageStream({
     const acknowledge = () => {
       if (restoringRef.current || document.visibilityState !== 'visible' || !document.hasFocus() || !isNearBottomRef.current) return;
       const at = latestSettledAssistantMs(unfoldedRenderItems);
-      if (at > 0) onBotReadThrough(at);
+      const saved = latestSettledAssistant(unfoldedRenderItems, 'saved');
+      if (at > 0) onBotReadThrough(at, saved.at, latestSettledAssistantMs(unfoldedRenderItems, 'finished'), saved.message);
     };
     const frame = requestAnimationFrame(acknowledge);
     window.addEventListener('focus', acknowledge);
@@ -5689,6 +5739,11 @@ export function MessageStream({
   useEffect(() => {
     const root = scrollRef.current;
     if (!root) return;
+    const onUserScrollInput = (event: Event) => {
+      if (root.clientWidth === 0) return;
+      if (event instanceof KeyboardEvent && !shouldHandleNavigationKey(event.key, event.target)) return;
+      turnTopAnchoredWhileCollapsedRef.current = false;
+    };
     const onWheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.metaKey) return;
       clearChipJumpSuppression();
@@ -5799,6 +5854,9 @@ export function MessageStream({
     const onVisibilityChange = () => {
       if (document.hidden) endScrollbarDrag();
     };
+    root.addEventListener('wheel', onUserScrollInput, { passive: true });
+    root.addEventListener('touchmove', onUserScrollInput, { passive: true });
+    root.addEventListener('keydown', onUserScrollInput);
     root.addEventListener('wheel', onWheel, { passive: true });
     root.addEventListener('touchstart', onTouchStart, { passive: true });
     root.addEventListener('touchmove', onTouchMove, { passive: true });
@@ -5811,6 +5869,9 @@ export function MessageStream({
     window.addEventListener('blur', onWindowBlur);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      root.removeEventListener('wheel', onUserScrollInput);
+      root.removeEventListener('touchmove', onUserScrollInput);
+      root.removeEventListener('keydown', onUserScrollInput);
       root.removeEventListener('wheel', onWheel);
       root.removeEventListener('touchstart', onTouchStart);
       root.removeEventListener('touchmove', onTouchMove);
@@ -6915,9 +6976,10 @@ export function MessageStream({
       ) {
         const target = findRenderItemElement(itemsRef.current, turnTopAnchoredTargetKeyRef.current ?? undefined);
         const rect = target?.getBoundingClientRect();
+        const awaitingExpandedMeasure = el.clientWidth > 0 && turnTopAnchoredWhileCollapsedRef.current;
         if (
-          draggingScrollbar || !rect?.height ||
-          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0
+          draggingScrollbar || (!awaitingExpandedMeasure && (!rect?.height ||
+          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0))
         ) {
           turnTopAnchoredKeyRef.current = null;
           setIsTurnTopAnchored(false);
@@ -7936,6 +7998,7 @@ export function MessageStream({
                           update={item.update}
                           result={item.result}
                           persistedStatus={item.persistedStatus}
+                          fallbackStatus={item.fallbackStatus}
                           durableStatus={item.durableStatus}
                           sessionAgentKind={agentKind}
                           {...(sessionId ? { sessionId } : {})}

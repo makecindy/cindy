@@ -861,6 +861,78 @@ function chipText(): string {
     });
   });
 
+  it.each([true, false])('retains a local budget with only a cached window (saved route %s)', async (useSavedTaskRoute) => {
+    let budget: number | null = null;
+    const getBounds = vi.fn(async () => boundsView({
+      defaultWindow: null, budget, budgetCustomized: budget !== null,
+    }));
+    installElectronApi(getBounds);
+    mockUpdate.mockImplementation(async (_id, patch) => {
+      budget = patch.contextWindowBudget;
+    });
+    const ring = <ContextCapacityRing sessionId={SESSION_ID} model="grok-4.6" vendorKey="cc"
+      useSavedTaskRoute={useSavedTaskRoute} contextTokens={120_000} sdkContextWindow={1_000_000} />;
+    const view = render(ring);
+    const rows = await openTierCard();
+    expect(checkedOf(document, '1000000')).toBe(true);
+    getBounds.mockClear();
+    await act(async () => { fireEvent.click(rows.find((row) => row.dataset.token === '500000')!); });
+    expect(getBounds).toHaveBeenCalledTimes(1);
+    expect(getBounds).toHaveBeenCalledWith(SESSION_ID, useSavedTaskRoute ? undefined : {
+      agent: 'claude-code', providerId: null, model: 'grok-4.6',
+    });
+    expect(mockUpdate).toHaveBeenCalledWith(SESSION_ID, { contextWindowBudget: 500_000 });
+    expect(checkedOf(document, '500000')).toBe(true);
+    expect(document.querySelector('[data-context-window-options] summary')?.textContent).toContain('500K');
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('12');
+
+    view.unmount();
+    render(ring);
+    const reopened = await openTierCard();
+    expect(checkedOf(document, '500000')).toBe(true);
+    expect(document.querySelector('[data-context-window-options] summary')?.textContent).toContain('500K');
+    getBounds.mockClear();
+    await act(async () => { fireEvent.click(reopened.find((row) => row.dataset.token === '1000000')!); });
+    expect(getBounds).toHaveBeenCalledTimes(1);
+    expect(mockUpdate).toHaveBeenLastCalledWith(SESSION_ID, { contextWindowBudget: null });
+    expect(checkedOf(document, '1000000')).toBe(true);
+    expect(document.querySelector('[data-context-window-options] summary')?.textContent).toContain('1M');
+  });
+
+  it('keeps the local budget separate from unverified limits and clamps it to the existing ceiling', async () => {
+    installElectronApi(vi.fn(async () => boundsView({
+      defaultWindow: null, budget: 900_000, budgetCustomized: true,
+      modelLimit: 2_000_000, defaultEffectiveWindow: 2_000_000, maxEffectiveWindow: 2_000_000,
+    })));
+    mockModelContextLimit.mockReturnValue({ limit: 600_000, isCustomized: true });
+    renderChip({ providers: null });
+    await openTierCard();
+    expect(tierTokens()).toEqual(['300000', '600000']);
+    expect(checkedOf(document, '600000')).toBe(true);
+  });
+
+  it.each([[500_000, false], [999, true], [Number.NaN, true], [500_000.25, true], [100_000_001, true]])(
+    'ignores an invalid local budget %s (customized %s) without model bounds',
+    async (budget, budgetCustomized) => {
+      installElectronApi(vi.fn(async () => boundsView({ defaultWindow: null, budget, budgetCustomized })));
+      renderChip({ providers: null });
+      await openTierCard();
+      expect(checkedOf(document, '1000000')).toBe(true);
+      expect(tierTokens()).toEqual(['250000', '500000', '1000000']);
+    },
+  );
+
+  it('does not infer a window from a saved local budget when the model cache is empty', async () => {
+    installElectronApi(vi.fn(async () => boundsView({
+      defaultWindow: null, budget: 500_000, budgetCustomized: true,
+    })));
+    mockGetModelsForVendor.mockReturnValue([]);
+    renderChip({ providers: null, details: 'Context usage' });
+    fireEvent.click(document.querySelector('[data-context-window-budget-chip]')!);
+    expect(await screen.findByText('Context usage')).toBeTruthy();
+    expect(document.querySelector('[data-context-window-options]')).toBeNull();
+  });
+
   it('uses the model-level limit as the effective default when the catalog only has a fallback window', async () => {
     installElectronApi(vi.fn(async () => boundsView({
       defaultWindow: 200_000,

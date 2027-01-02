@@ -1771,11 +1771,47 @@ body.resizing-pane [data-ghost-webview] {
 }
 @keyframes stream-word-in {
   from {
+    color: transparent;
+  }
+}
+.stream-word.stream-word-code {
+  animation-name: stream-code-in;
+}
+@keyframes stream-code-in {
+  from {
     opacity: 0;
   }
   to {
     opacity: 1;
   }
+}
+
+[data-power-saving='true'] .stream-word,
+[data-power-saving='true'] [data-stream-marker]::marker {
+  animation: none !important;
+}
+
+[data-power-saving='true'] .animate-spinner,
+[data-power-saving='true'] .animate-spin,
+[data-power-saving='true'] .animate-pulse,
+[data-power-saving='true'] .session-status-breathing,
+[data-power-saving='true'] .plan-step-light-breathing,
+[data-power-saving='true'] .project-icon-running-ring,
+[data-power-saving='true'] .composer-send-beam-rotor,
+[data-power-saving='true'] .thinking-dot,
+[data-power-saving='true'] .star-main,
+[data-power-saving='true'] .star-spark-a,
+[data-power-saving='true'] .star-spark-b,
+[data-power-saving='true'] .work-group-ring,
+[data-power-saving='true'] .work-step-sheen,
+[data-power-saving='true'] .work-step-sheen-text,
+[data-power-saving='true'] .status-text-sweep-sheen,
+[data-power-saving='true'] .status-text-sweep-sheen::after {
+  animation-timing-function: steps(12, end) !important;
+}
+
+[data-power-saving='true'] [data-sidebar-scroll-area] {
+  mask-image: none !important;
 }
 
 .msg-stream-items[data-automation-inline-layout]:not([data-share-selection-active]) {
@@ -1808,7 +1844,7 @@ body.resizing-pane [data-ghost-webview] {
       font-size: var(--text-12);
     }
     & .automation-label[data-has-name],
-    & [data-message-origin="scheduler"] > svg:last-child {
+    & [data-message-origin="scheduler"] > .automation-chevron {
       display: none;
     }
     & .automation-name {

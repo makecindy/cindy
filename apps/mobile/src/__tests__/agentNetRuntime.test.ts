@@ -10,6 +10,7 @@ import {
   routeSessionPeers,
   type AgentNetIceServer,
 } from '@cindy/agent-net/portable';
+import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { ensureOnlineForRequest } from '@/device-link/connectReady';
 import { createPrivateNetwork, generateIdentity, verifyCertificate } from '../../../../packages/agent-net-relay/src/index.js';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -131,7 +132,7 @@ it('signals pending sends once per restored relay only for enabled online relay 
 
 it('records every computer dial with its wait and reason, and announces only failures of computers listed online', async () => {
   fake.enabled = true;
-  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn() });
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn(), checkControllerOpen: vi.fn() });
   fake.identity.mockResolvedValue({ api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 172800000 } },
     newTransportEngine: async () => ({ destroy: vi.fn() }) });
   fake.open.mockResolvedValue(socket);
@@ -143,6 +144,15 @@ it('records every computer dial with its wait and reason, and announces only fai
     await openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => null });
     const options: PortableSocketOptions = fake.open.mock.lastCall![0];
     changed.mockClear();
+    const release = focusRecoverySession('studio', 'active-session');
+    try {
+      expect(socket.checkControllerOpen).toHaveBeenCalledWith('studio');
+      expect(options.shouldProbeControllerOpen?.('studio')).toBe(true);
+      expect(options.shouldProbeControllerOpen?.('another-device')).toBe(false);
+      options.onControllerProbe?.('started', 4000);
+      expect(logged.find(entry => entry.args[0] === 'agent-net controller probe')?.args[1]).toEqual({ outcome: 'started', elapsedMs: 4000 });
+    } finally { release(); }
+    expect(options.shouldProbeControllerOpen?.('studio')).toBe(false);
     const report = { outcome: 'failed', route: 'relay', attempt: 2, reason: 'NATIVE_CONNECT_TIMEOUT', elapsedMs: 30_010, timeoutMs: 30_000,
       timeoutBasis: 'relay-rtt', rttMs: 26_500, lanTried: false, listedOnline: true, relayConnected: true } as const;
     options.onPeerDial?.('studio', report);

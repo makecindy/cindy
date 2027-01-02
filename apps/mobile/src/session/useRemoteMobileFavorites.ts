@@ -7,7 +7,7 @@ import {
   type RemoteModelFavorite,
   type ModelFavoriteMutation,
 } from "@cindy/device-link";
-import { withTransientRemoteRetry } from "@cindy/maker-shared/device-link-contract";
+import { withTransientRemoteRetry } from "@/device-link/remoteRetry";
 import { subscribeRemoteFavoritesChanged } from "@/device-link/DeviceLinkContext";
 import { useDeviceLinkPeerRecovery } from "@/device-link/deviceLinkStateStore";
 import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";

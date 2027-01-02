@@ -27,6 +27,7 @@ import {
   type GitReviewRemoteOpArgs,
 } from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
 import { parseSessionId, parseHunkPayload } from '../../../desktop/src/main/git-review/readCore.js';
+import { assertNoSelectedRepoPath } from '../../../desktop/src/main/git-review/multiRepoPath.js';
 import {
   GitRunError,
   gitChildEnv,
@@ -445,6 +446,7 @@ export function assembleDeviceGitReviewReads(
         checkDevice();
       };
       if (!isGitReviewReadOp(args?.op)) return { ok: false as const, message: 'Unsupported Git review operation' };
+      assertNoSelectedRepoPath(args.payload, 'PRECONDITION_FAILED', 'Repository selection is unavailable for remote or shared task review');
       const sessionId = parseSessionId(args.payload);
       const readDb = () => {
         assertAuthorized();

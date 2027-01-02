@@ -94,7 +94,8 @@ export type {
   PiCloseHandler,
   PiOversizedFrameHandler,
 } from './agents/pi/transport.js';
-export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
+export type { OneShotPart, ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
+export type { CodexCommandGateAdapter, CodexCommandGateBinding } from './agents/base-agent.js';
 export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity, AgentMcpSyncResult } from './agents/base-agent.js';
 export {
   buildAcpMcpFingerprints,

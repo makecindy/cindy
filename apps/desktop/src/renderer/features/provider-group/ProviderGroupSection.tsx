@@ -459,7 +459,7 @@ function MemberRow({
             aria-expanded={quotaOpen}
             aria-controls={quotaOpen ? quotaId : undefined}
             onClick={onToggleQuota}
-            className="group -m-1 flex min-w-[200px] flex-1 items-center gap-3 rounded-lg p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            className="group -m-1 flex min-w-[min(100%,200px)] flex-1 items-center gap-3 rounded-lg p-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             {accountName === null && (
               <span
@@ -513,7 +513,7 @@ function MemberRow({
               </span>
             </span>
           </GroupMemberDetailsButton>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <ProviderGroupLimitSelect name={label} member={member} disabled={disabled}
               onChange={limit => onChange(concurrencyLimitPatch(limit))} />
             {strategy === 'weighted' && (

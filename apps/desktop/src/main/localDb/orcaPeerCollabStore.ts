@@ -1,8 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { getDbClient } from './client/current.js';
 import type {
+  OrcaBoardDeltaTxData,
+  OrcaBoardPageCursor,
+  OrcaBoardResetReason,
+  OrcaBoardSnapshotPageTxData,
   OrcaLeadAssignmentReportCoverage,
   OrcaLeadAssignmentSettlementState,
+  OrcaLinkExpectedState,
+  OrcaLinkPreconditionConflict,
+  OrcaPairDisconnectPreview,
   OrcaPeerCollabTxArgs,
   OrcaPeerCollabTxResult,
   OrcaReviewNoticeDeliveryState,
@@ -17,8 +24,15 @@ import type {
 } from './worker/opHandlers/orcaPeerCollabTx.js';
 
 export type {
+  OrcaBoardDeltaTxData,
+  OrcaBoardPageCursor,
+  OrcaBoardResetReason,
+  OrcaBoardSnapshotPageTxData,
   OrcaLeadAssignmentReportCoverage,
   OrcaLeadAssignmentSettlementState,
+  OrcaLinkExpectedState,
+  OrcaLinkPreconditionConflict,
+  OrcaPairDisconnectPreview,
   OrcaPeerCollabTxArgs,
   OrcaPeerCollabTxResult,
   OrcaReviewNoticeDeliveryState,
@@ -33,6 +47,35 @@ export type {
 };
 
 export type OrcaPeerCollabTxRunner = (args: OrcaPeerCollabTxArgs) => Promise<OrcaPeerCollabTxResult>;
+
+const ORCA_TX_MAX_CHANGE_SEQ = Symbol('orcaPeerCollabTxMaxChangeSeq');
+
+function attachTxMaxChangeSeq<T extends object>(
+  value: T,
+  txMaxChangeSeqByTeam: Record<string, number> | undefined,
+): T {
+  if (txMaxChangeSeqByTeam && Object.keys(txMaxChangeSeqByTeam).length > 0) {
+    Object.defineProperty(value, ORCA_TX_MAX_CHANGE_SEQ, {
+      value: txMaxChangeSeqByTeam,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return value;
+}
+
+export function readOrcaTxMaxChangeSeqByTeam(value: unknown): Record<string, number> | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const direct = (value as { txMaxChangeSeqByTeam?: unknown }).txMaxChangeSeqByTeam;
+  if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+    return direct as Record<string, number>;
+  }
+  const sym = (value as Record<symbol, unknown>)[ORCA_TX_MAX_CHANGE_SEQ];
+  if (sym && typeof sym === 'object' && !Array.isArray(sym)) {
+    return sym as Record<string, number>;
+  }
+  return undefined;
+}
 
 export function createOrcaTeamLinkId(): string {
   return `otl_${randomUUID().replace(/-/g, '')}`;
@@ -54,9 +97,13 @@ export interface OrcaPeerCollabStore {
       memberASessionId: string;
       memberBSessionId: string;
       action: 'connect' | 'disconnect';
+      expectedLink?: OrcaLinkExpectedState;
+      expectedVoidableMessageIds?: string[];
+      expectedUncertainMessageIds?: string[];
     }>;
     excludeMessageIds?: string[];
     confirmedQueuedMessageIds?: string[];
+    restoredQueueSessionIds?: string[];
     now?: number;
   }): Promise<OrcaPeerCollabTxResult>;
   listLinks(params: {
@@ -164,6 +211,15 @@ export interface OrcaPeerCollabStore {
     limit?: number;
     afterCursor?: { createdAt: number; id: string };
   }): Promise<OrcaTeamMessageRecord[]>;
+  markRemovedNotified(params: {
+    messageIds: string[];
+    now?: number;
+  }): Promise<{ claimedIds: string[]; claimedMessages: OrcaTeamMessageRecord[] }>;
+  listPendingRemovedNotices(params?: {
+    teamId?: string;
+    limit?: number;
+    afterCursor?: { createdAt: number; id: string };
+  }): Promise<OrcaTeamMessageRecord[]>;
   voidPendingForMember(params: {
     teamId: string;
     memberSessionId: string;
@@ -211,6 +267,15 @@ export interface OrcaPeerCollabStore {
     excludeClientIds?: string[];
     now?: number;
   }): Promise<OrcaTeamMessageRecord[]>;
+  reconcileTombstonedPeerMessages(params: {
+    teamId: string;
+    messageIds?: string[];
+    excludeClientIds?: string[];
+    confirmedQueuedMessageIds?: string[];
+    restoredQueueSessionIds?: string[];
+    excludeRecipientSessionIds?: string[];
+    now?: number;
+  }): Promise<{ ok: true; messages: OrcaTeamMessageRecord[] } | { ok: false; errorCode: string; message: string }>;
   reconcilePendingPeerMessage(params: {
     messageId: string;
     coordinatorChecked?: boolean;
@@ -253,12 +318,22 @@ export interface OrcaPeerCollabStore {
     includeBody?: boolean;
   }): Promise<OrcaTeamMessageRecord[]>;
   listActivePeerCollabTeams(): Promise<string[]>;
+  listTeamsPendingDisableEpoch(params: {
+    deviceDisableEpoch: number;
+    includeAllActive?: boolean;
+    teamId?: string;
+  }): Promise<string[]>;
+  advanceTeamDisableEpoch(params: {
+    teamId: string;
+    disableEpoch: number;
+  }): Promise<void>;
   voidPendingForTeam(params: {
     teamId: string;
     reasonCode: string;
     reasonMessage: string;
     excludeMessageIds?: string[];
     confirmedQueuedMessageIds?: string[];
+    advanceDisableEpoch?: number;
     now?: number;
   }): Promise<OrcaTeamMessageRecord[]>;
   recordLeadAssignmentSettlement?(params: {
@@ -280,6 +355,36 @@ export interface OrcaPeerCollabStore {
     senderSessionId: string;
     assignmentIds?: string[];
   }): Promise<Record<string, OrcaLeadAssignmentReportCoverage>>;
+  getBoardSnapshotPage(params: {
+    teamId: string;
+    callerSessionId: string;
+    callerRole: 'lead' | 'worker';
+    channelKind?: OrcaTeamMessageChannelKind;
+    limit?: number;
+    beforeCursor?: OrcaBoardPageCursor;
+    summaryMaxChars?: number;
+    includeLinks?: boolean;
+    includeDisconnectPreview?: boolean;
+    disconnectPreviewPairKeys?: string[];
+    excludeMessageIds?: string[];
+    confirmedQueuedMessageIds?: string[];
+    restoredQueueSessionIds?: string[];
+    unavailableQueueSessionIds?: string[];
+    checkedQueueSessionIds?: string[];
+  }): Promise<{ ok: true; data: OrcaBoardSnapshotPageTxData } | { ok: false; errorCode: string; message: string }>;
+  listBoardDelta(params: {
+    teamId: string;
+    callerSessionId: string;
+    callerRole: 'lead' | 'worker';
+    channelKind?: OrcaTeamMessageChannelKind;
+    afterSeq: number;
+    expectedBoardEpoch?: number;
+    expectedDbInstanceId?: string;
+    expectedTeamCreatedAt?: number;
+    limit?: number;
+    summaryMaxChars?: number;
+    includeLinks?: boolean;
+  }): Promise<{ ok: true; data: OrcaBoardDeltaTxData } | { ok: false; errorCode: string; message: string }>;
 }
 
 export function createOrcaPeerCollabStore(
@@ -297,10 +402,20 @@ export function createOrcaPeerCollabStore(
           memberASessionId: c.memberASessionId,
           memberBSessionId: c.memberBSessionId,
           action: c.action,
+          ...(c.expectedLink !== undefined ? { expectedLink: c.expectedLink } : {}),
+          ...(c.expectedVoidableMessageIds !== undefined
+            ? { expectedVoidableMessageIds: c.expectedVoidableMessageIds }
+            : {}),
+          ...(c.expectedUncertainMessageIds !== undefined
+            ? { expectedUncertainMessageIds: c.expectedUncertainMessageIds }
+            : {}),
         })),
         ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
         ...(params.confirmedQueuedMessageIds?.length
           ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
+          : {}),
+        ...(params.restoredQueueSessionIds !== undefined
+          ? { restoredQueueSessionIds: params.restoredQueueSessionIds }
           : {}),
       }),
     listLinks: async (params) => {
@@ -393,7 +508,7 @@ export function createOrcaPeerCollabStore(
         ...(params.voidStale ? { voidStale: true } : {}),
         now: params.now ?? Date.now(),
       });
-      return res.ok && res.items ? res.items : [];
+      return attachTxMaxChangeSeq(res.ok && res.items ? res.items : [], res.txMaxChangeSeqByTeam);
     },
     editMessage: (params) =>
       runTx({
@@ -430,13 +545,38 @@ export function createOrcaPeerCollabStore(
         messageIds: params.messageIds,
         now: params.now ?? Date.now(),
       });
-      return res.ok
-        ? { claimedIds: res.claimedIds ?? [], claimedMessages: res.claimedMessages ?? [] }
-        : { claimedIds: [], claimedMessages: [] };
+      return attachTxMaxChangeSeq(
+        res.ok
+          ? { claimedIds: res.claimedIds ?? [], claimedMessages: res.claimedMessages ?? [] }
+          : { claimedIds: [], claimedMessages: [] },
+        res.txMaxChangeSeqByTeam,
+      );
     },
     listPendingVoidNotices: async (params) => {
       const res = await runTx({
         action: 'listPendingVoidNotices',
+        ...(params?.teamId ? { teamId: params.teamId } : {}),
+        ...(params?.limit !== undefined ? { limit: params.limit } : {}),
+        ...(params?.afterCursor ? { afterCursor: params.afterCursor } : {}),
+      });
+      return res.ok && res.messages ? res.messages : [];
+    },
+    markRemovedNotified: async (params) => {
+      const res = await runTx({
+        action: 'markRemovedNotified',
+        messageIds: params.messageIds,
+        now: params.now ?? Date.now(),
+      });
+      return attachTxMaxChangeSeq(
+        res.ok
+          ? { claimedIds: res.claimedIds ?? [], claimedMessages: res.claimedMessages ?? [] }
+          : { claimedIds: [], claimedMessages: [] },
+        res.txMaxChangeSeqByTeam,
+      );
+    },
+    listPendingRemovedNotices: async (params) => {
+      const res = await runTx({
+        action: 'listPendingRemovedNotices',
         ...(params?.teamId ? { teamId: params.teamId } : {}),
         ...(params?.limit !== undefined ? { limit: params.limit } : {}),
         ...(params?.afterCursor ? { afterCursor: params.afterCursor } : {}),
@@ -456,7 +596,7 @@ export function createOrcaPeerCollabStore(
           : {}),
         now: params.now ?? Date.now(),
       });
-      return res.ok && res.voidedMessages ? res.voidedMessages : [];
+      return attachTxMaxChangeSeq(res.ok && res.voidedMessages ? res.voidedMessages : [], res.txMaxChangeSeqByTeam);
     },
     voidIfLinkStale: async (params) => {
       const res = await runTx({
@@ -464,7 +604,8 @@ export function createOrcaPeerCollabStore(
         messageId: params.messageId,
         now: params.now ?? Date.now(),
       });
-      return res.ok ? (res.message ?? null) : null;
+      const rec = res.ok ? (res.message ?? null) : null;
+      return rec ? attachTxMaxChangeSeq(rec, res.txMaxChangeSeqByTeam) : null;
     },
     listMessages: async (params) => {
       const res = await runTx({
@@ -517,7 +658,36 @@ export function createOrcaPeerCollabStore(
         ...(params.excludeClientIds?.length ? { excludeClientIds: params.excludeClientIds } : {}),
         now: params.now ?? Date.now(),
       });
-      return res.ok && res.messages ? res.messages : [];
+      return attachTxMaxChangeSeq(res.ok && res.messages ? res.messages : [], res.txMaxChangeSeqByTeam);
+    },
+    reconcileTombstonedPeerMessages: async (params) => {
+      const res = await runTx({
+        action: 'reconcileTombstonedPeerMessages',
+        teamId: params.teamId,
+        ...(params.messageIds !== undefined ? { messageIds: params.messageIds } : {}),
+        ...(params.excludeClientIds?.length ? { excludeClientIds: params.excludeClientIds } : {}),
+        ...(params.confirmedQueuedMessageIds?.length
+          ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
+          : {}),
+        ...(params.restoredQueueSessionIds !== undefined
+          ? { restoredQueueSessionIds: params.restoredQueueSessionIds }
+          : {}),
+        ...(params.excludeRecipientSessionIds?.length
+          ? { excludeRecipientSessionIds: params.excludeRecipientSessionIds }
+          : {}),
+        now: params.now ?? Date.now(),
+      });
+      if (!res.ok) {
+        return {
+          ok: false as const,
+          errorCode: res.errorCode ?? 'STORAGE_UNAVAILABLE',
+          message: res.message ?? 'Failed to reconcile tombstoned peer messages',
+        };
+      }
+      return attachTxMaxChangeSeq(
+        { ok: true as const, messages: res.messages ?? [] },
+        res.txMaxChangeSeqByTeam,
+      );
     },
     reconcilePendingPeerMessage: (params) =>
       runTx({
@@ -592,7 +762,40 @@ export function createOrcaPeerCollabStore(
     },
     listActivePeerCollabTeams: async () => {
       const res = await runTx({ action: 'listActivePeerCollabTeams' });
-      return res.ok && res.teamIds ? res.teamIds : [];
+      if (!res.ok || !Array.isArray(res.teamIds)) {
+        throw new Error(
+          res.ok
+            ? 'Failed to list active Orca peer collaboration teams'
+            : (res.message || res.errorCode || 'Failed to list active Orca peer collaboration teams'),
+        );
+      }
+      return res.teamIds;
+    },
+    listTeamsPendingDisableEpoch: async (params) => {
+      const res = await runTx({
+        action: 'listTeamsPendingDisableEpoch',
+        deviceDisableEpoch: params.deviceDisableEpoch,
+        ...(params.includeAllActive ? { includeAllActive: true } : {}),
+        ...(params.teamId ? { teamId: params.teamId } : {}),
+      });
+      if (!res.ok || !Array.isArray(res.teamIds)) {
+        throw new Error(
+          res.ok
+            ? 'Failed to list Orca teams pending disable cleanup'
+            : (res.message || res.errorCode || 'Failed to list Orca teams pending disable cleanup'),
+        );
+      }
+      return res.teamIds;
+    },
+    advanceTeamDisableEpoch: async (params) => {
+      const res = await runTx({
+        action: 'advanceTeamDisableEpoch',
+        teamId: params.teamId,
+        disableEpoch: params.disableEpoch,
+      });
+      if (!res.ok) {
+        throw new Error(res.message || res.errorCode || 'Failed to advance Orca team disable epoch');
+      }
     },
     voidPendingForTeam: async (params) => {
       const res = await runTx({
@@ -604,9 +807,77 @@ export function createOrcaPeerCollabStore(
         ...(params.confirmedQueuedMessageIds?.length
           ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
           : {}),
+        ...(params.advanceDisableEpoch !== undefined ? { advanceDisableEpoch: params.advanceDisableEpoch } : {}),
         now: params.now ?? Date.now(),
       });
-      return res.ok && res.voidedMessages ? res.voidedMessages : [];
+      if (!res.ok || !Array.isArray(res.voidedMessages)) {
+        throw new Error(
+          res.ok
+            ? 'Failed to void pending Orca peer messages for team'
+            : (res.message || res.errorCode || 'Failed to void pending Orca peer messages for team'),
+        );
+      }
+      return attachTxMaxChangeSeq(res.voidedMessages, res.txMaxChangeSeqByTeam);
+    },
+    getBoardSnapshotPage: async (params) => {
+      const res = await runTx({
+        action: 'getBoardSnapshotPage',
+        teamId: params.teamId,
+        callerSessionId: params.callerSessionId,
+        callerRole: params.callerRole,
+        ...(params.channelKind ? { channelKind: params.channelKind } : {}),
+        ...(params.limit !== undefined ? { limit: params.limit } : {}),
+        ...(params.beforeCursor ? { beforeCursor: params.beforeCursor } : {}),
+        ...(params.summaryMaxChars !== undefined ? { summaryMaxChars: params.summaryMaxChars } : {}),
+        ...(params.includeLinks !== undefined ? { includeLinks: params.includeLinks } : {}),
+        ...(params.includeDisconnectPreview ? { includeDisconnectPreview: true } : {}),
+        ...(params.disconnectPreviewPairKeys !== undefined
+          ? { disconnectPreviewPairKeys: params.disconnectPreviewPairKeys }
+          : {}),
+        ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
+        ...(params.confirmedQueuedMessageIds?.length
+          ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
+          : {}),
+        ...(params.restoredQueueSessionIds !== undefined
+          ? { restoredQueueSessionIds: params.restoredQueueSessionIds }
+          : {}),
+        ...(params.unavailableQueueSessionIds?.length
+          ? { unavailableQueueSessionIds: params.unavailableQueueSessionIds }
+          : {}),
+        ...(params.checkedQueueSessionIds !== undefined
+          ? { checkedQueueSessionIds: params.checkedQueueSessionIds }
+          : {}),
+      });
+      if (!res.ok) {
+        return { ok: false, errorCode: res.errorCode, message: res.message };
+      }
+      if (!res.boardSnapshot) {
+        return { ok: false, errorCode: 'INTERNAL_ERROR', message: 'Missing board snapshot payload' };
+      }
+      return { ok: true, data: res.boardSnapshot };
+    },
+    listBoardDelta: async (params) => {
+      const res = await runTx({
+        action: 'listBoardDelta',
+        teamId: params.teamId,
+        callerSessionId: params.callerSessionId,
+        callerRole: params.callerRole,
+        ...(params.channelKind ? { channelKind: params.channelKind } : {}),
+        afterSeq: params.afterSeq,
+        ...(params.expectedBoardEpoch !== undefined ? { expectedBoardEpoch: params.expectedBoardEpoch } : {}),
+        ...(params.expectedDbInstanceId !== undefined ? { expectedDbInstanceId: params.expectedDbInstanceId } : {}),
+        ...(params.expectedTeamCreatedAt !== undefined ? { expectedTeamCreatedAt: params.expectedTeamCreatedAt } : {}),
+        ...(params.limit !== undefined ? { limit: params.limit } : {}),
+        ...(params.summaryMaxChars !== undefined ? { summaryMaxChars: params.summaryMaxChars } : {}),
+        ...(params.includeLinks !== undefined ? { includeLinks: params.includeLinks } : {}),
+      });
+      if (!res.ok) {
+        return { ok: false, errorCode: res.errorCode, message: res.message };
+      }
+      if (!res.boardDelta) {
+        return { ok: false, errorCode: 'INTERNAL_ERROR', message: 'Missing board delta payload' };
+      }
+      return { ok: true, data: res.boardDelta };
     },
     recordLeadAssignmentSettlement: async (params) => {
       const res = await runTx({

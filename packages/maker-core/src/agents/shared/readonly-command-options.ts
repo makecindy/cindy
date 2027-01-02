@@ -285,6 +285,45 @@ const EXPANSION_PREFIX = String.raw`^(?:\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[\d@*])*`;
 const EXPANDS_TO_OPTION = new RegExp(String.raw`${EXPANSION_PREFIX}(?:\$?-(?!$)|\$'(?:-|\\[xuUc0-7]))`);
 const BRACES_EXPAND_TO_OPTION = new RegExp(String.raw`${EXPANSION_PREFIX}\{(?=.*,)(?:.*[{,}])?-`);
 
+const COMMANDS_WITH_WRITE_OR_RUN_OPTIONS: ReadonlySet<string> = new Set([
+  'sort', 'uniq', 'find', 'rg', 'ag', 'tree', 'jq', 'yq', 'base64', 'file', 'date', 'hostname', 'diff', 'df', 'wc',
+  'du', 'ps', 'sed', 'awk', 'gawk', 'mawk', 'nawk', 'git', 'gh', 'curl', 'ffprobe', 'sips', 'identify', 'mediainfo',
+]);
+
+const QUOTED_TEXT = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|\$?"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g;
+const SPLITTING_EXPANSION = /`|\$(?!\{?(?:HOME|TMPDIR|USER|LOGNAME|UID|EUID|PPID)\b)[\w{(@*=^~]/;
+const BRACES_ADD_OPTION = /(?:^|\s)\{(?=\S*(?:,|\.\.))(?:\S*(?:[{,}]|\.\.))?-/;
+const SYMBOL_RANGE = /\{(?!\w\.\.\w\})\S\.\.\S\}/;
+
+function markQuotedText(segment: string): string {
+  const joined = segment.replace(QUOTED_TEXT, (span) => span === '\\\n' ? '' : span);
+  return joined.replace(QUOTED_TEXT, (span, offset: number) => {
+    const boundary = /\w/.test(joined[offset - 1] ?? '') ? ':' : '';
+    if (span.startsWith("$'")) return `${boundary}-`;
+    if (span.startsWith('\\')) return boundary + span.slice(1).replace(/[$`{},\s]/, '_');
+    const text = span.slice(span.startsWith('$') ? 2 : 1, -1);
+    return boundary + (span.startsWith("'")
+      ? text.replace(/[$`{},\s]/g, '_')
+      : text.replace(/\\[\s\S]|\$(?![@=])|[`{},\s]/g, '_'));
+  });
+}
+
+export function readonlyCommandsWithReviewOptions(): string[] {
+  return [...READONLY_COMMAND_OPTIONS.entries()]
+    .filter(([, spec]) => Boolean(spec.reviewLong?.trim()))
+    .map(([bin]) => bin);
+}
+
+export function isCommandWithWriteOrRunOptions(bin: string): boolean {
+  return COMMANDS_WITH_WRITE_OR_RUN_OPTIONS.has(bin);
+}
+
+export function expansionMayAddOptions(bin: string, segment: string): boolean {
+  if (!COMMANDS_WITH_WRITE_OR_RUN_OPTIONS.has(bin)) return false;
+  const text = markQuotedText(segment);
+  return SPLITTING_EXPANSION.test(text) || BRACES_ADD_OPTION.test(text) || SYMBOL_RANGE.test(text);
+}
+
 function joinContinuedLines(token: string): string {
   return token.replace(/\\\r?\n/g, '');
 }
@@ -400,6 +439,36 @@ function scanArguments(
     operands,
     operandIsLast: firstOperandIndex < 0 || firstOperandIndex === args.length - 1,
   };
+}
+
+const INPUT_ONLY_AFTER_OPTIONS: ReadonlySet<string> = new Set([
+  'sort', 'rg', 'ag', 'tree', 'file', 'base64', 'wc', 'du', 'df', 'diff',
+]);
+const UNKNOWN_OPTION = '--unknown-option';
+
+export function argumentsBeforeInputs(bin: string, args: readonly string[]): number | null {
+  if (/^[gmn]?awk$/.test(bin)) {
+    let index = 0;
+    while (args[index] !== '--' && looksLikeOption(args[index] ?? '')) {
+      index += /^(?:-[Fv]|--field-separator|--assign)$/.test(args[index]!) ? 2 : 1;
+    }
+    return index + (args[index] === '--' ? 2 : 1);
+  }
+  const marker = args.indexOf('--');
+  if (marker < 0) return null;
+  const before = args.slice(0, marker);
+  if (bin === 'sed') {
+    let hasScript = false;
+    for (const arg of before) {
+      if (!arg.startsWith('-')) hasScript = true;
+      else if (!/^-[nEr]+$/.test(arg)) return null;
+    }
+    return marker + (hasScript ? 1 : 2);
+  }
+  const spec = INPUT_ONLY_AFTER_OPTIONS.has(bin) ? READONLY_COMMAND_OPTIONS.get(bin) : undefined;
+  if (!spec || (bin === 'base64' && before.some((arg) => /^-\w*i/.test(arg)))) return null;
+  const endsOptions = scanArguments(spec, [...before, '--', UNKNOWN_OPTION]) !== null;
+  return endsOptions && scanArguments(spec, [...before, UNKNOWN_OPTION]) === null ? marker + 1 : null;
 }
 
 function findExpressionIsReadOnly(rawArgs: readonly string[]): boolean {

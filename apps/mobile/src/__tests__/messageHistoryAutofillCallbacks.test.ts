@@ -48,7 +48,6 @@ function fixture() {
     listRevealed: true,
     detachedReading: false,
     initialHistoryAutofillRemainingRef: { current: 3 },
-    regroupedHistoryContinuationRef: { current: false },
     firstItemKey: 'local-notice',
     loadEarlierProgressKey: 'host-80' as string | null,
     lastAutoLoadEarlierKeyRef: { current: null as string | null },
@@ -155,12 +154,11 @@ describe('history autofill production callback', () => {
     expect(requestLoadEarlier).toHaveBeenCalledTimes(2);
   });
 
-  it('uses the same cursor progress for user-driven regroup continuation', () => {
+  it('spends no cold-open budget on pages the user scrolls for', () => {
     const { bindings, attempt, requestLoadEarlier } = fixture();
     bindings.userScrollForOlderRef.current = true;
     attempt();
     bindings.loadEarlierProgressKey = 'host-60';
-    bindings.regroupedHistoryContinuationRef.current = true;
     attempt();
     expect(requestLoadEarlier).toHaveBeenCalledTimes(2);
     expect(bindings.initialHistoryAutofillRemainingRef.current).toBe(3);
@@ -242,7 +240,7 @@ describe('history pagination across interrupted gestures', () => {
     const transaction = { generation: 1, anchor: null as { key: string; viewportOffset: number } | null,
       pageCommitted, promiseSettled, userHandoffPending: false,
       userControlledAfterCommit: false, userControlledDuringRequest: false, anchorStable: false,
-      pendingCorrection: null, verifyDeadlineAt: 0, continueAfterRegroup: false, userInitiated: true };
+      pendingCorrection: null, verifyDeadlineAt: 0, userInitiated: true };
     const bindings: Record<string, any> = {
       historyPositioning: true, historyPositioningRef: { current: true }, historyActiveRef: { current: true },
       MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR: true,
@@ -255,7 +253,6 @@ describe('history pagination across interrupted gestures', () => {
       tailFollowerRef: { current: { reset: vi.fn() } }, getTailFollower: () => ({ reconcile: vi.fn() }),
       captureCurrentHistoryAnchor: () => ({ key: 'reading', viewportOffset: 15 }), clearProgrammaticScroll: vi.fn(),
       reopeningAnchorRef: { current: null }, reconcileReopeningAnchor: vi.fn(),
-      regroupedHistoryContinuationRef: { current: false },
       androidPrependStageRef: {
         current: pageCommitted ? { generation: 1, phase: 'committing' as const } : null as { generation: number; phase: 'disabling-mvcp' | 'committing' } | null,
       },

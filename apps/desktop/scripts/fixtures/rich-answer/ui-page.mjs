@@ -11,6 +11,7 @@ export default {
     },
   },
   cases: {
+    recovery: { about: 'Recover rejected source without losing adjacent text', viewport: { width: 360, height: 620 } },
     'at-list-limit': { about: 'AssistantMessage renders the list at the limit and an explicit send button' },
     'oversized-answer': { about: 'AssistantMessage keeps the same send button after a guarded list' },
     range: { about: 'The track stays in place when a drag changes the digit count' },
@@ -31,6 +32,14 @@ export default {
     'side-by-side-options-narrow': { about: 'Long option and link button labels wrap inside 320px without horizontal overflow', viewport: { width: 320, height: 760 } },
   },
   async check(page, ui) {
+    if (ui.case === 'recovery') {
+      await page.locator('.rich-answer summary').click();
+      const source = page.locator('.rich-answer pre');
+      await source.waitFor();
+      assert.match(await source.textContent(), /Missing paragraph/);
+      assert.equal(await page.locator('.rich-answer').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      return;
+    }
     if (ui.case === 'oversized-answer' || ui.case === 'at-list-limit') {
       const degraded = ui.case === 'oversized-answer';
       const button = page.getByRole('button', { name: '查看汇总' });

@@ -175,6 +175,20 @@ test('idle release: system memory pressure reclaims idle Codex and ACP runtimes 
   assert.deepEqual(f.released(), ['acp', 'codex']);
 });
 
+test('idle release: an ACP engine that asks for a refresh is released once its interaction settles', async t => {
+  const f = await fixture(t, () => false);
+  const engine = await f.task('acp-refresh', 'acp');
+  await f.task('acp-other', 'acp');
+  engine.isRuntimeRefreshRequested = () => true;
+  f.interactions.add('acp-refresh');
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), []);
+  f.interactions.delete('acp-refresh');
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), ['acp-refresh']);
+  assert.deepEqual(f.closes, [{ id: 'acp-refresh', reason: 'runtime-refresh', options: { onlyIfIdle: true } }]);
+});
+
 test('idle release: the Claude override in the profile root shortens Claude only', async t => {
   const f = await fixture(t);
   f.setClaudeMinutes(5);

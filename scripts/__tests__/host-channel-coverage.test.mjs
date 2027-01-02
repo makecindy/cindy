@@ -216,7 +216,7 @@ test('local window and device settings keep their real owner', () => {
   assert.equal(owner({ channel: 'process-monitor:unsubscribe', file: main('process-monitor/ipc.ts') }), 'C:window');
   assert.equal(owner({ channel: 'maker:settings:navigate', file: main('settingsNavigationIpc.ts') }), 'C:two-phase');
   assert.equal(owner({ channel: 'local-agent:connections', file: main('bootstrap-electron.ts') }), 'A');
-  for (const channel of ['maker:chat:display-cache', 'maker:sync-new-maker-draft', 'appearance-settings:get', 'check-environment',
+  for (const channel of ['maker:chat:display-cache', 'appearance-settings:get', 'check-environment',
     'legacy-migration:get-state', 'local-themes:list', 'app:ready-for-bot', 'safe-storage-read', 'local-db:ensure-ready']) {
     assert.equal(owner({ channel, file: main('bootstrap-electron.ts') }), 'W', channel);
   }

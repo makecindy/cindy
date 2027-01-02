@@ -885,5 +885,34 @@
       "unknownOutcome": "确认前连接中断，已刷新列表以核对最新状态。",
       "actionFailed": "更新 MCP 服务器失败，请重试。"
     }
+  },
+  "voiceKeyboard": {
+    "label": "语音输入法",
+    "screenTitle": "语音输入法",
+    "openAccessibility": "打开语音输入法设置",
+    "statusAdded": "已添加",
+    "statusNotAdded": "未添加",
+    "statusSetup": "待开启",
+    "unavailable": "仅内部测试版可用",
+    "step1Title": "步骤 1 · 添加系统键盘",
+    "systemStatusLabel": "系统键盘",
+    "step1Line1": "点击下方「前往系统设置」，再进入「键盘」",
+    "step1Line2": "依次开启「Cindy」与「允许完全访问」",
+    "openSettings": "前往系统设置",
+    "step1Footer": "「允许完全访问」仅用于与 Cindy 主应用同步麦克风录音和润色结果，不会记录其他输入内容。",
+    "step2Title": "步骤 2 · 开启语音通道",
+    "channelStatusLabel": "语音通道",
+    "channelArmed": "已开启 · 剩余 {{minutes}} 分钟",
+    "channelIdle": "未开启",
+    "enableChannel": "开启语音通道",
+    "extendChannel": "延长 15 分钟",
+    "disableChannel": "关闭语音通道",
+    "armFailed": "未能开启语音通道。在系统设置中允许 Cindy 使用麦克风后重试。",
+    "openSettingsForMic": "前往系统设置开启麦克风",
+    "step2Footer": "iOS 要求由主应用开启后台语音通道。每次开启有效 15 分钟，期间可在任意 App 中按住说话。",
+    "tryTitle": "步骤 3 · 马上试一下",
+    "tryPlaceholder": "点这里弹出键盘，长按左下角地球键切换到「Cindy」试说一句…",
+    "tryFooter": "按住说话松手自动润色，轻点进入免提模式，右滑切换中英实时翻译。",
+    "clearDraft": "清空"
   }
 }

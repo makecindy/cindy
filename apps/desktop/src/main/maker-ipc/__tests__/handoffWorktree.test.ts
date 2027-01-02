@@ -365,6 +365,21 @@ describe('prepareTaskWorktree', () => {
     expect(deps.createWorktree).not.toHaveBeenCalled();
   });
 
+  it('rejects a mismatched explicit repoDir or baseRef on an existing worktree even when sparseProfile is omitted', async () => {
+    const otherRepo = path.resolve('/repo-other');
+    const deps = makeDeps({
+      getForSession: vi.fn(() => meta({ sessionId: 'task-1', baseRepo: BASE, sourceBranch: 'refs/remotes/origin/main' })),
+      detectCwd: vi.fn(async (cwd: string) => ({ isGitRepo: true, isInsideWorktree: false, gitInstalled: true, repoRoot: cwd })),
+    });
+    expect(await prepareTaskWorktree(deps, { sessionId: 'task-1', caller, repoDir: otherRepo }))
+      .toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(await prepareTaskWorktree(deps, { sessionId: 'task-1', caller, repoDir: BASE, baseRef: 'qa-base-alpha' }))
+      .toMatchObject({ ok: false, errorCode: 'WORKTREE_UNAVAILABLE' });
+    expect(await prepareTaskWorktree(deps, { sessionId: 'task-1', caller, repoDir: BASE, baseRef: 'origin/main' }))
+      .toMatchObject({ ok: true, created: false, meta: { path: WT } });
+    expect(deps.createWorktree).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['archived task', { caller: { ...caller, status: 'archived' } }, 'PRECONDITION_FAILED'],
     ['read-only review task', { caller: { ...caller, source: 'review' } }, 'PRECONDITION_FAILED'],

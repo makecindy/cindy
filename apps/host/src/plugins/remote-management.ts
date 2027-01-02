@@ -1,9 +1,15 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parsePeerAttachmentRef, type PeerAttachment } from '@cindy/device-link';
+import {
+  isScopedPeer,
+  parsePeerAttachmentRef,
+  PLUGIN_COLLECTION,
+  type PeerAttachment,
+} from '@cindy/device-link';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
-import { createPluginResourceProjection } from '../../../desktop/src/main/cindy-brain/pluginResourceProjection.js';
+import { listMobilePageFiles, readMobilePageChunk } from '../../../desktop/src/main/cindy-brain/mobilePageAssets.js';
+import { MobilePluginPages } from '../../../desktop/src/main/cindy-brain/mobilePageService.js';
 import { RemotePluginManagement } from '../../../desktop/src/main/cindy-brain/remotePluginManagement.js';
 import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../../../desktop/src/main/device-link/remoteResourceRegistry.js';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
@@ -143,42 +149,79 @@ export function createHostRemotePluginManagement(options: {
       publicationOffered: () => options.publication?.()?.offered() === true,
     } : {}),
   });
+  const activeMobileOps = new Set<Promise<unknown>>();
+  const trackMobileOp = <T>(work: Promise<T>): Promise<T> => {
+    activeMobileOps.add(work);
+    void work.then(() => activeMobileOps.delete(work), () => activeMobileOps.delete(work));
+    return work;
+  };
+  const listForPages = () => {
+    runtime.assertPluginAvailable();
+    return runtime.manager.list().map(ghost =>
+      runtime.getGhost(installedGhostStoragePart(ghost)) ?? { ...ghost, enabled: false });
+  };
+  const mobilePages = new MobilePluginPages({
+    management,
+    translate: i18n.t,
+    showLocation: false,
+    taskSettingsEnabled: false,
+    advertiseUiConsent: false,
+    list: listForPages,
+    reconnectSuggestion: ghostReconnectSuggestion,
+    revision: ghost => JSON.stringify([ghost.manifest.version, ghostInstallApprovalToken(ghost.approval)]),
+    captureOwner: () => () => runtime.current() && runtime.pluginPauseFailure() === null,
+    captureController: peer => {
+      const link = options.captureLink(peer);
+      return () => !isScopedPeer(peer) && link();
+    },
+    unread: id => runtime.readUnread(id),
+    clearUnread: (id, seenAt) => runtime.clearUnread(id, seenAt),
+    setEnabled: async () => { throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Handled by host management'); },
+    bundle: listMobilePageFiles,
+    asset: readMobilePageChunk,
+    onOpened: (id, surface) => runtime.noteMobilePageOpened(id, surface),
+    connect: (ghost, pageId, channels) => runtime.connectMobilePage(ghost, pageId, channels),
+    post: (ghost, pageId, channel, data, sourceId) => runtime.postMobilePage(ghost, pageId, channel, data, sourceId),
+    poll: (ghost, pageId, after) => runtime.pollMobilePage(ghost, pageId, after),
+    disconnect: (id, pageId) => runtime.disconnectMobilePage(id, pageId),
+    fetch: (ghost, pathname, method, body, offset, revision) =>
+      runtime.fetchMobilePage(ghost, pathname, method, body, offset, revision),
+  });
+  const mobileProvider = mobilePages.provider();
+  const unsupportedTier2 = new Set(['settings:open', 'task-settings:get', 'task-settings:set', 'open-interaction']);
   async function onLink<T>(peer: string, run: () => Promise<T>): Promise<T> {
     const current = options.captureLink(peer);
     if (!current()) return unavailable();
-    const result = await run();
+    const result = await trackMobileOp(run());
     if (!current()) return unavailable();
     return result;
   }
-  const projection = createPluginResourceProjection({
-    list: listForRead, find,
-    revision: ghost => JSON.stringify([ghost.manifest.version, ghostInstallApprovalToken(ghost.approval)]),
-    unread: () => null, translate: i18n.t, pages: false, showLocation: false, reconnectSuggestion: ghostReconnectSuggestion,
-  }, [{ id: 'management:snapshot', label: 'Manage plugins' }]);
   return {
     provider: {
-      ...projection,
-      list: (context, request) => onLink(context.controllerDeviceId, () => projection.list(context, request)),
-      get: (context, request) => onLink(context.controllerDeviceId, () => projection.get(context, request)),
+      collection: mobileProvider.collection,
+      list: (context, request) => onLink(context.controllerDeviceId, () => mobileProvider.list(context, request)),
+      get: (context, request) => onLink(context.controllerDeviceId, () => mobileProvider.get!(context, request)),
       invoke: (context, request) => onLink(context.controllerDeviceId, async () => {
         const peer = context.controllerDeviceId;
         if (request.actionId.startsWith('management:'))
           return management.invoke(peer, request);
-        if (request.actionId !== 'enable' && request.actionId !== 'disable') {
-          throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Plugin action is unavailable on this computer');
+        if (unsupportedTier2.has(request.actionId)) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Plugin action is unavailable on this computer');
+        if (request.actionId === 'enable' || request.actionId === 'disable') {
+          const current = options.capture(peer);
+          const check = () => { if (!current()) unavailable(); };
+          check();
+          const id = request.resourceRef?.id;
+          const ghost = id ? find(id) : undefined;
+          if (!id || !ghost) return unavailable();
+          await runtime.setEnabled(id, request.actionId === 'enable', ghostInstallApprovalToken(ghost.approval), check);
+          if (request.actionId === 'disable') mobilePages.invalidate();
+          return { effects: [{ kind: 'refresh-collection', collectionId: PLUGIN_COLLECTION }] };
         }
-        const current = options.capture(peer);
-        const check = () => { if (!current()) unavailable(); };
-        check();
-        const id = request.resourceRef?.id;
-        const ghost = id ? find(id) : undefined;
-        if (!id || !ghost) return unavailable();
-        await runtime.setEnabled(id, request.actionId === 'enable', ghostInstallApprovalToken(ghost.approval), check);
-        return { effects: [{ kind: 'refresh-collection', collectionId: projection.collection.id }] };
+        return mobileProvider.invoke!(context, request);
       }),
     } satisfies RemoteResourceProvider,
-    invalidate: () => management.invalidate(),
-    activeCount: () => management.activeCount(),
-    drain: () => management.drain(),
+    invalidate: () => { management.invalidate(); mobilePages.invalidate(); },
+    activeCount: () => management.activeCount() + activeMobileOps.size,
+    drain: async () => { await Promise.allSettled([mobilePages.closeAll(), management.drain(), ...activeMobileOps]); },
   };
 }

@@ -7,7 +7,7 @@ import {
   type ModelGroupRoute,
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
-import { runModelGroupBeforeSend } from '../applyTurnRouting.js';
+import { recoverScheduledGroupBeforeSend, runModelGroupBeforeSend } from '../applyTurnRouting.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
 import { resetRouteSourceCooldownsForTests, routeSourceCooldownUntil } from '../sourceCooldown.js';
 import { readModelGroupCustomProviderDeletions, recordModelGroupCustomProviderDeletion } from '../sourceStatus.js';
@@ -74,6 +74,52 @@ describe('smart routing pre-send fallback', () => {
     bindingsState.autoRoutes = [];
     bindingsState.config = null;
   });
+
+  it.each(['eligible', 'disabled', 'pinned', 'detached', 'unbound', 'stale', 'exhausted'] as const)(
+    'rechecks the session route after a scheduled bootstrap reports an offline device (%s)', async scenario => {
+      const current = { agentKind: 'cc', model: 'model-a', providerId: 'provider-a', agentDeviceId: 'device-a' } as const;
+      const alternative = { ...current, agentDeviceId: 'device-c' };
+      const route: ModelGroupRoute = {
+        id: 'group', name: 'Group', strategy: 'order',
+        ...(scenario === 'disabled' ? { autoSwitch: false as const } : {}),
+        candidates: [current, { ...current, model: 'model-b' }, { ...current, agentDeviceId: 'device-b' }, alternative],
+      };
+      const selection = { type: 'route' as const, id: route.id, ...(scenario === 'pinned' ? { deviceId: 'device-a' } : {}) };
+      bindingsState.binding = scenario === 'unbound' ? null : { selection, pickedKey: modelGroupCandidateKey(current), at: 1_000 };
+      bindingsState.detached = scenario === 'detached';
+      const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+      const recordCandidates = vi.fn();
+      const recovery = {
+        failedDeviceId: scenario === 'stale' ? 'old-device' : 'device-a',
+        unavailableDeviceIds: new Set(['device-a', 'device-b']),
+        recordCandidates, assertCurrent: vi.fn(),
+      };
+      const switched = await recoverScheduledGroupBeforeSend('session', recovery, undefined, options => runModelGroupBeforeSend({
+        readSession: async () => ({ source: 'user', ...current }),
+        evaluateTurnRouting: (id, target, turn) => evaluateModelGroupBeforeSend({
+          readBinding: () => bindingsState.binding,
+          config: () => ({ routes: [route] }),
+          candidateFacts: async () => route.candidates.map(c => ({
+            available: scenario !== 'exhausted' || c !== alternative, acceptsImage: true,
+            modelName: c.model, sourceName: 'Source', windows: [],
+          })),
+          now: () => 2_000,
+        }, id, target, turn),
+        applySameEngineRoute: vi.fn(async () => ({})),
+        performCrossSwitch,
+        commitRoutePick: vi.fn(),
+      }, 'session', options));
+      expect(switched).toBe(scenario === 'eligible');
+      if (scenario === 'eligible') {
+        expect(performCrossSwitch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          agentDeviceId: 'device-c', skipBootstrap: true,
+        }));
+        expect(recordCandidates).toHaveBeenCalledWith('group', expect.arrayContaining(['device-offline']));
+      } else {
+        expect(performCrossSwitch).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('does not send an automatic retry back to a failed Pi source after an ACP fallback', async () => {
     const id = 'smart-route-cross-engine-retry';

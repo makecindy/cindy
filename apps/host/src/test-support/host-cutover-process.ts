@@ -20,6 +20,20 @@ const barrierJsUrl = new URL('../agent/platform-startup-barrier.js', import.meta
 const cutoverUrl = new URL('../agent/production-cutover.ts', import.meta.url).href;
 const cutoverJsUrl = new URL('../agent/production-cutover.js', import.meta.url).href;
 const VIRTUAL_CUTOVER = 'cindy:host-cutover-process-fixture';
+const chromiumProxyUrl = new URL('../chromium-proxy.ts', import.meta.url).href;
+const macSystemProxyUrl = new URL('../macos-system-proxy.ts', import.meta.url).href;
+const outboundProxyUrl = new URL('../outbound-proxy.ts', import.meta.url).href;
+const localAgentServiceUrl = new URL('../../../desktop/src/main/local-agent/serviceCore.ts', import.meta.url).href;
+const localAgentServiceJsUrl = new URL('../../../desktop/src/main/local-agent/serviceCore.js', import.meta.url).href;
+const VIRTUAL_LOCAL_AGENT_SERVICE = 'cindy:host-local-agent-service-fixture';
+const LOCAL_AGENT_CLOSE = process.env.CINDY_HOST_TEST_LOCAL_AGENT_CLOSE;
+const VIRTUAL_CHROMIUM_PROXY = 'cindy:host-chromium-proxy-fixture';
+const VIRTUAL_MAC_SYSTEM_PROXY = 'cindy:host-mac-system-proxy-fixture';
+const PROXY_HELPER = process.env.CINDY_HOST_TEST_PROXY_HELPER;
+const agentRuntimeUrl = new URL('../agent/runtime.ts', import.meta.url).href;
+const agentRuntimeJsUrl = new URL('../agent/runtime.js', import.meta.url).href;
+const VIRTUAL_AGENT_RUNTIME = 'cindy:host-agent-runtime-fixture';
+const PI_BACKGROUND_RUN = process.env.CINDY_HOST_TEST_PI_BACKGROUND_RUN;
 
 function eventsFile(): string | undefined {
   const dir = process.env.CINDY_HOST_PROCESS_EVENTS_DIR;
@@ -71,7 +85,7 @@ async function waitForCompanionGate(gate: string): Promise<void> {
 }
 
 function observeDefaultCompanion(): void {
-  const promises = fs.promises as unknown as Record<'access' | 'lstat', (...args: unknown[]) => Promise<unknown>>;
+  const promises = fs.promises as unknown as Record<'access' | 'lstat' | 'rm', (...args: unknown[]) => Promise<unknown>>;
   const access = promises.access;
   const lstat = promises.lstat;
   const gate = process.env.CINDY_HOST_TEST_COMPANION_GATE;
@@ -80,6 +94,19 @@ function observeDefaultCompanion(): void {
     if (String(args[0]).endsWith(COMPANION_OFFER)) logHostProcessEvent({ type: 'companion_offer_probe', at: Date.now() });
     return access.apply(this, args);
   };
+  const slowRemoval = process.env.CINDY_HOST_TEST_SLOW_REMOVAL;
+  if (slowRemoval) {
+    const remove = promises.rm;
+    promises.rm = async function (this: unknown, ...args: unknown[]) {
+      const folders = String(args[0]).split(path.sep);
+      if (folders.includes(slowRemoval) && /^[\da-f-]{36}$/.test(folders.at(-1)!)) {
+        logHostProcessEvent({ type: 'task_removal_waiting' });
+        // real-wait: hold a real task removal open while the parent test stops this Host.
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+      }
+      return remove.apply(this, args);
+    };
+  }
   promises.lstat = async function (this: unknown, ...args: unknown[]) {
     if (gate && !gated && String(args[0]).endsWith(COMPANION_WORKSPACE)) {
       gated = true;
@@ -111,11 +138,70 @@ export function resolve(specifier: string, context: ResolveHookContext, next: Ne
       return { url: import.meta.url, shortCircuit: true };
     if ((requested === cutoverUrl || requested === cutoverJsUrl) && context.parentURL !== VIRTUAL_CUTOVER)
       return { url: VIRTUAL_CUTOVER, shortCircuit: true };
+    if (LOCAL_AGENT_CLOSE && (requested === localAgentServiceUrl || requested === localAgentServiceJsUrl))
+      return { url: VIRTUAL_LOCAL_AGENT_SERVICE, shortCircuit: true };
+    if (PI_BACKGROUND_RUN && (requested === agentRuntimeUrl || requested === agentRuntimeJsUrl))
+      return { url: VIRTUAL_AGENT_RUNTIME, shortCircuit: true };
+    if (PROXY_HELPER && context.parentURL.split('?')[0] === outboundProxyUrl) {
+      if (requested === chromiumProxyUrl) return { url: VIRTUAL_CHROMIUM_PROXY, shortCircuit: true };
+      if (requested === macSystemProxyUrl) return { url: VIRTUAL_MAC_SYSTEM_PROXY, shortCircuit: true };
+    }
   }
   return next(specifier, context);
 }
 
-export function load(url: string, context: LoadHookContext, next: NextLoad): LoadHookResult {
+export function load(url: string, context: LoadHookContext, next: NextLoad): LoadHookResult | Promise<LoadHookResult> {
+  if (PROXY_HELPER && url.split('?')[0] === cutoverUrl) {
+    const withProcessTable = (loaded: LoadHookResult): LoadHookResult => {
+      const source = Buffer.from(loaded.source as string | Uint8Array).toString('utf8');
+      return /^export (?:async )?function userProcessTable\b/m.test(source) ? { ...loaded, source }
+        : { ...loaded, source: source + '\nexport { userProcessTable };\n' };
+    };
+    const loaded = next(url, context) as LoadHookResult | Promise<LoadHookResult>;
+    return loaded instanceof Promise ? loaded.then(withProcessTable) : withProcessTable(loaded);
+  }
+  if (url === VIRTUAL_CHROMIUM_PROXY) return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(chromiumProxyUrl)};
+    import { createChromiumProxyHelper as create } from ${JSON.stringify(chromiumProxyUrl)};
+    const assets = ${PROXY_HELPER};
+    export const createChromiumProxyHelper = options => create({ ...options, assets: () => assets });
+  ` };
+  if (url === VIRTUAL_MAC_SYSTEM_PROXY) return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(macSystemProxyUrl)};
+    export const readScutilProxyOutput = async () => '<dictionary> {\\n  ProxyAutoConfigEnable : 1\\n  ProxyAutoConfigURLString : http://127.0.0.1:9/proxy.pac\\n}\\n';
+  ` };
+  if (url === VIRTUAL_LOCAL_AGENT_SERVICE) return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(localAgentServiceUrl)};
+    import { startLocalAgentService as start } from ${JSON.stringify(localAgentServiceUrl)};
+    import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
+    const closing = {
+      async slow(close) { await new Promise(resolve => setTimeout(resolve, 400)); await close(); },
+      async fail() { throw new Error('fixture local agent close failed'); },
+      stuck: () => new Promise(() => {}),
+    }[${JSON.stringify(LOCAL_AGENT_CLOSE)}];
+    export async function startLocalAgentService(...args) {
+      const server = await start(...args);
+      return { ...server, close() {
+        logHostProcessEvent({ type: 'local_agent_closing' });
+        return closing(() => server.close());
+      } };
+    }
+  ` };
+  if (url === VIRTUAL_AGENT_RUNTIME) return { format: 'module', shortCircuit: true, source: `
+    export * from ${JSON.stringify(agentRuntimeUrl)};
+    import { createHostAgentGraph as create } from ${JSON.stringify(agentRuntimeUrl)};
+    import { homedir } from 'node:os';
+    import { join } from 'node:path';
+    import { createHarnessWithPlaceholderRipgrep, startPiBackgroundRun } from ${JSON.stringify(new URL('./pi-background-run.ts', import.meta.url).href)};
+    import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
+    export function createHostAgentGraph(options) {
+      const harnessRoot = createHarnessWithPlaceholderRipgrep(join(homedir(), 'harnesses'));
+      const graph = create({ ...options, harnessRoot, piBinaryPath: process.execPath });
+      startPiBackgroundRun(graph.instances.pi, options.userDataDir, ${JSON.stringify(PI_BACKGROUND_RUN)})
+        .catch(error => logHostProcessEvent({ type: 'pi_run_failed', error: String(error?.stack ?? error) }));
+      return graph;
+    }
+  ` };
   if (url !== VIRTUAL_CUTOVER) return next(url, context);
   return {
     format: 'module',
@@ -125,16 +211,38 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
       import { captureCutoverStartup as realCapture, openProductionCutover as realOpen, listenForCutoverClient } from ${JSON.stringify(cutoverUrl)};
       import { admitHostProfile } from ${JSON.stringify(new URL('../agent/handover-admission.ts', import.meta.url).href)};
       import { CLIENT_REGISTRY_DIRECTORY } from ${JSON.stringify(new URL('../../../desktop/src/main/host-cutover-launch.ts', import.meta.url).href)};
+      import { bootNamed } from ${JSON.stringify(new URL('./boot-identity.ts', import.meta.url).href)};
       import { join } from 'node:path';
+      ${PROXY_HELPER ? `import { userProcessTable } from ${JSON.stringify(cutoverUrl)};` : ''}
+      import { logHostProcessEvent } from ${JSON.stringify(import.meta.url)};
+      import { createLogger } from ${JSON.stringify(new URL('../../../desktop/src/main/logger.ts', import.meta.url).href)};
+      const taskLog = message => { if (process.env.CINDY_HOST_TEST_TASK_LOG) createLogger('maker/s:' + process.env.CINDY_HOST_TEST_TASK_LOG).info(message); };
+      const realProcesses = ${PROXY_HELPER ? 'userProcessTable' : 'null'};
+      const above = (rows, pid) => {
+        const chain = [];
+        for (let at = pid; rows.has(at) && !chain.includes(at); at = rows.get(at).parent) chain.push(at);
+        return chain;
+      };
+      const startedHere = (rows, pid) => pid !== process.pid && above(rows, pid).includes(process.pid);
+      const ownProcesses = rows => new Map([...rows].filter(([pid]) => above(rows, process.pid).includes(pid) || startedHere(rows, pid)));
+      const inventory = async profile => {
+        if (!realProcesses) return new Map();
+        const rows = ownProcesses(await realProcesses(profile));
+        logHostProcessEvent({ type: 'process_check', desktop: [...rows].filter(([pid, row]) => row.desktop && startedHere(rows, pid)).length });
+        return rows;
+      };
       export async function captureCutoverStartup(profile, requested, windows) {
         const snapshot = await realCapture(profile, requested, windows);
         if (snapshot && !('linux' in snapshot) && !('windows' in snapshot)) {
-          return { ...snapshot, before: new Map(), boot: { ...snapshot.boot, boot: process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test' }, quietSinceBoot: true };
+          const booted = process.env.CINDY_HOST_TEST_BOOTED_AT_NS;
+          return { ...snapshot, before: realProcesses ? ownProcesses(snapshot.before) : new Map(),
+            boot: { ...snapshot.boot, boot: bootNamed(process.env.CINDY_HOST_TEST_BOOT_ID || 'next-boot-for-test') },
+            quietSinceBoot: !booted || BigInt(snapshot.revision) < BigInt(booted) };
         }
         return snapshot;
       }
       export async function startHostProfileCutover(profile, startup, drizzle, held, releaseServiceLease) {
-        const cutover = await realOpen(profile, startup, undefined, async () => new Map())
+        const cutover = await realOpen(profile, startup, undefined, () => inventory(profile))
           .catch(error => { releaseServiceLease(); throw error; });
         const occupancy = await admitHostProfile(profile, drizzle, cutover?.cutover, held).catch(async error => {
           try { await cutover?.release(); } finally { releaseServiceLease(); }
@@ -155,12 +263,14 @@ export function load(url: string, context: LoadHookContext, next: NextLoad): Loa
             return opening;
           },
           async drainClients(stopProxy) {
+            taskLog('running');
             try { await stopProxy(); } finally { if (opening) await (await opening)(); }
           },
           async finishCleanShutdown(removeEndpoint) {
             if (!cutover || !('checkpoint' in cutover) || cutover.signal.aborted) return;
             removeEndpoint?.();
             await cutover.checkpoint();
+            taskLog('process exited');
             await cutover.finishClean(() => { try { occupancy.release(); } finally { releaseServiceLease(); } });
           },
           async closeAfterShutdown(release) {

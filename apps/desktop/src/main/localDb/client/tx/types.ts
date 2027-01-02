@@ -153,6 +153,7 @@ export interface SessionTreeRehydrateArgs {
 }
 
 export interface ForkSessionArgs {
+  copyDeletedUserHeads?: boolean;
   sourceAnchorClientId?: string;
   sourceMessagesDigest?: string;
   sourceSessionId: string;
@@ -547,6 +548,7 @@ export interface SessionImportShareSessionRow {
   effort: string;
   permissionMode: string;
   providerId: string | null;
+  agentDeviceId?: string;
   status: string;
   shareOriginId?: string;
   sdkSessionId: string | null;

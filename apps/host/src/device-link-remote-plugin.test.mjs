@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
+import { AgentNetWorkerSocket } from '@cindy/agent-net';
+import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy/agent-net-relay';
 import {
+  PROTOCOL_VERSION,
   REMOTE_PLUGIN_CALL_INVOKE_CHANNEL,
   REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
   REMOTE_PLUGIN_CATALOG_CHANNEL,
+  REMOTE_PLUGIN_RECEIPT_CHANNEL,
 } from '@cindy/device-link';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
@@ -390,4 +395,407 @@ test('standalone Host A discovers and invokes ready plugins on standalone Host B
 
   hostA.setDelegatedToDaemon(false, null, null);
   hostB.setDelegatedToDaemon(false, null, null);
+});
+
+test('Host preserves compatibility-connection remote plugin peers on primary disconnect and cleans them up when compatibility disconnects', async (t) => {
+  const isolatedProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-remote-plugin-scoped-'));
+  class Wire extends EventEmitter {
+    sent = [];
+    bufferedAmount = 0;
+    send(data) {
+      const frame = JSON.parse(data);
+      this.sent.push(frame);
+      if (frame.kind === 'hello') {
+        queueMicrotask(() => this.push({
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: 'host-scoped',
+            userId: OWNER_ID,
+            capabilities: ['background-link-v1'],
+          },
+        }));
+      } else if (frame.kind === 'link-open' && frame.dst && frame.id) {
+        queueMicrotask(() => this.push({
+          kind: 'link-accept',
+          src: frame.dst,
+          dst: 'host-scoped',
+          id: frame.id,
+          payload: {
+            accepted: true,
+            protocolVersion: PROTOCOL_VERSION,
+            deviceName: frame.dst,
+            platform: 'darwin',
+            appVersion: 'test',
+            capabilities: ['background-link-v1'],
+          },
+        }));
+      } else if (frame.kind === 'push' && frame.dst && frame.payload?.channel === REMOTE_PLUGIN_CATALOG_CHANNEL) {
+        const pushPayload = frame.payload.payload;
+        if (pushPayload?.kind === 'authorize' && typeof pushPayload.nonce === 'string') {
+          queueMicrotask(() => {
+            this.push({
+              kind: 'push',
+              src: frame.dst,
+              payload: {
+                channel: REMOTE_PLUGIN_CATALOG_CHANNEL,
+                payload: {
+                  version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+                  kind: 'authorized',
+                  nonce: pushPayload.nonce,
+                },
+              },
+            });
+            this.push({
+              kind: 'push',
+              src: frame.dst,
+              payload: {
+                channel: REMOTE_PLUGIN_CATALOG_CHANNEL,
+                payload: {
+                  version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+                  kind: 'snapshot',
+                  deviceName: frame.dst,
+                  catalogVersion: `cat-${frame.dst}`,
+                  revocationEpoch: 1,
+                  plugins: [{
+                    ghostId: 'feishu',
+                    namespace: null,
+                    name: `飞书-${frame.dst}`,
+                    catalogVersion: `cat-${frame.dst}`,
+                    approvalToken: 'approved:rev-1:fp-1',
+                  }],
+                },
+              },
+            });
+          });
+        }
+      } else if (frame.kind === 'invoke' && frame.dst && frame.id && frame.payload?.channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL) {
+        const req = frame.payload.args?.[0];
+        if (req?.op === 'call-submit') {
+          queueMicrotask(() => this.push({
+            kind: 'invoke-result',
+            src: frame.dst,
+            id: frame.id,
+            payload: {
+              ok: true,
+              result: { ok: true, accepted: true, callId: req.callId },
+            },
+          }));
+        }
+      }
+    }
+    push(frame) {
+      this.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, ...frame }));
+    }
+    close(code = 1000) {
+      this.emit('close', code);
+    }
+    knowsPeer(peer) {
+      return peer === 'desktop-primary';
+    }
+    supports(peer) {
+      return this.knowsPeer(peer);
+    }
+    pathTo() {
+      return 'relay';
+    }
+    peerSnapshot() {
+      return null;
+    }
+  }
+  const openWire = () => {
+    const socket = new Wire();
+    setImmediate(() => socket.emit('open'));
+    return socket;
+  };
+  const { root: netRoot, bootstrap } = createPrivateNetwork('Host remote plugin test net', generateIdentity('root-rp'));
+  const secrets = new Map();
+  let primary;
+  let compatibility;
+  t.mock.method(AgentNetWorkerSocket, 'open', async () => {
+    if (primary) return new Wire();
+    primary = openWire();
+    return primary;
+  });
+  const scopedHost = createHostDeviceLink({
+    ...makeBaseHostDeps(isolatedProfile, 'synthetic-host-scoped', () => ({
+      listLocalReadyPluginSnapshots: async () => [],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: 'none' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'GHOST_NOT_FOUND', message: 'none' }),
+    })),
+    getWsUrl: () => 'ws://127.0.0.1:9',
+    createWebSocket: () => {
+      if (compatibility) return new Wire();
+      compatibility = openWire();
+      return compatibility;
+    },
+    agentNet: {
+      base: () => 'https://test-agent-net.invalid',
+      subject: () => OWNER_ID,
+      deviceId: () => 'host-scoped',
+      deviceName: () => 'Scoped Host',
+      readSecret: async (key) => secrets.get(key) ?? null,
+      writeSecret: async (key, value) => { secrets.set(key, value); },
+      enroll: async (_base, identity) => ({
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: issueCertificate(netRoot, { networkId: 'account:test', subject: OWNER_ID, identity, role: 'member' }),
+      }),
+      fetch: async () => new Response(null, { status: 404 }),
+      createWebSocket: async () => { throw new Error('No real Agent-Net relay in this test'); },
+      workerFile: () => 'fixture-worker.mjs',
+      coreModule: async () => ({}),
+      log: { info() {}, warn() {} },
+    },
+  });
+  t.after(async () => {
+    await scopedHost.stop();
+    fs.rmSync(isolatedProfile, { recursive: true, force: true });
+  });
+
+  await scopedHost.setAgentNetEnabled(true);
+  await scopedHost.setEnabled(true);
+  await waitFor(
+    () => scopedHost.state().status === 'online' && compatibility?.sent.some((f) => f.kind === 'hello'),
+    6_000,
+    'primary and compatibility hello',
+  );
+
+  primary.push({
+    kind: 'presence-changed',
+    payload: { deviceId: 'desktop-primary', deviceName: 'Primary Desktop', platform: 'darwin', online: true, remoteControlEnabled: true },
+  });
+  compatibility.push({
+    kind: 'presence-changed',
+    payload: { deviceId: 'desktop-legacy', deviceName: 'Legacy Desktop', platform: 'darwin', online: true, remoteControlEnabled: true },
+  });
+
+  await waitFor(
+    () => scopedHost.remotePluginCallService.isPeerSupported('desktop-primary')
+      && scopedHost.remotePluginCallService.catalogStore.hasDevice('desktop-primary')
+      && scopedHost.remotePluginCallService.isPeerSupported('desktop-legacy')
+      && scopedHost.remotePluginCallService.catalogStore.hasDevice('desktop-legacy'),
+    6_000,
+    'both primary and legacy peers ready for remote plugins',
+  );
+
+  const primaryCall = scopedHost.remotePluginCallService.callRemotePluginTool(
+    'desktop-primary',
+    { callId: 'call-primary-1', ghostId: 'feishu', namespace: null, tool: 'read_messages', args: {} },
+  );
+  const legacyCall = scopedHost.remotePluginCallService.callRemotePluginTool(
+    'desktop-legacy',
+    { callId: 'call-legacy-1', ghostId: 'feishu', namespace: null, tool: 'read_messages', args: {} },
+  );
+
+  await waitFor(
+    () => primary.sent.some((f) => f.kind === 'invoke' && f.payload?.channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL)
+      && compatibility.sent.some((f) => f.kind === 'invoke' && f.payload?.channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL),
+    6_000,
+    'both call-submit frames sent',
+  );
+
+  primary.close(1006);
+
+  const primaryRes = await primaryCall;
+  assert.equal(primaryRes.ok, false);
+  assert.equal(primaryRes.errorCode, 'REMOTE_RESULT_UNKNOWN');
+  assert.equal(scopedHost.remotePluginCallService.isPeerSupported('desktop-primary'), false);
+  assert.equal(scopedHost.remotePluginCallService.catalogStore.hasDevice('desktop-primary'), false);
+
+  assert.equal(scopedHost.remotePluginCallService.isPeerSupported('desktop-legacy'), true);
+  assert.equal(scopedHost.remotePluginCallService.catalogStore.hasDevice('desktop-legacy'), true);
+
+  compatibility.push({
+    kind: 'push',
+    src: 'desktop-legacy',
+    payload: {
+      channel: REMOTE_PLUGIN_RECEIPT_CHANNEL,
+      payload: {
+        version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+        callId: 'call-legacy-1',
+        response: { ok: true, result: { via: 'legacy' } },
+      },
+    },
+  });
+  assert.deepEqual(await legacyCall, { ok: true, result: { via: 'legacy' } });
+
+  const legacyCall2 = scopedHost.remotePluginCallService.callRemotePluginTool(
+    'desktop-legacy',
+    { callId: 'call-legacy-2', ghostId: 'feishu', namespace: null, tool: 'read_messages', args: {} },
+  );
+  await waitFor(
+    () => compatibility.sent.filter((f) => f.kind === 'invoke' && f.payload?.channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL).length >= 2,
+    6_000,
+    'second legacy call-submit sent',
+  );
+
+  compatibility.close(1006);
+
+  const legacyRes2 = await legacyCall2;
+  assert.equal(legacyRes2.ok, false);
+  assert.equal(legacyRes2.errorCode, 'REMOTE_RESULT_UNKNOWN');
+  assert.equal(scopedHost.remotePluginCallService.isPeerSupported('desktop-legacy'), false);
+  assert.equal(scopedHost.remotePluginCallService.catalogStore.hasDevice('desktop-legacy'), false);
+});
+
+test('Host clears compatibility-connection remote plugin peers on explicit setEnabled(false) shutdown', async (t) => {
+  const shutdownProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-remote-plugin-shutdown-'));
+  class Wire extends EventEmitter {
+    sent = [];
+    bufferedAmount = 0;
+    send(data) {
+      const frame = JSON.parse(data);
+      this.sent.push(frame);
+      if (frame.kind === 'hello') {
+        queueMicrotask(() => this.push({
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: 'host-shutdown',
+            userId: OWNER_ID,
+            capabilities: ['background-link-v1'],
+          },
+        }));
+      } else if (frame.kind === 'push' && frame.dst && frame.payload?.channel === REMOTE_PLUGIN_CATALOG_CHANNEL) {
+        const pushPayload = frame.payload.payload;
+        if (pushPayload?.kind === 'authorize' && typeof pushPayload.nonce === 'string') {
+          queueMicrotask(() => {
+            this.push({
+              kind: 'push',
+              src: frame.dst,
+              payload: {
+                channel: REMOTE_PLUGIN_CATALOG_CHANNEL,
+                payload: {
+                  version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+                  kind: 'authorized',
+                  nonce: pushPayload.nonce,
+                },
+              },
+            });
+            this.push({
+              kind: 'push',
+              src: frame.dst,
+              payload: {
+                channel: REMOTE_PLUGIN_CATALOG_CHANNEL,
+                payload: {
+                  version: REMOTE_PLUGIN_CALL_PROTOCOL_VERSION,
+                  kind: 'snapshot',
+                  deviceName: frame.dst,
+                  catalogVersion: `cat-${frame.dst}`,
+                  revocationEpoch: 1,
+                  plugins: [{
+                    ghostId: 'feishu',
+                    namespace: null,
+                    name: `飞书-${frame.dst}`,
+                    catalogVersion: `cat-${frame.dst}`,
+                    approvalToken: 'approved:rev-1:fp-1',
+                  }],
+                },
+              },
+            });
+          });
+        }
+      } else if (frame.kind === 'invoke' && frame.dst && frame.id && frame.payload?.channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL) {
+        const req = frame.payload.args?.[0];
+        if (req?.op === 'call-submit') {
+          queueMicrotask(() => this.push({
+            kind: 'invoke-result',
+            src: frame.dst,
+            id: frame.id,
+            payload: { ok: true, result: { ok: true, accepted: true, callId: req.callId } },
+          }));
+        }
+      }
+    }
+    push(frame) { this.emit('message', JSON.stringify({ v: PROTOCOL_VERSION, ...frame })); }
+    close(code = 1000) { this.emit('close', code); }
+    knowsPeer(peer) { return peer === 'desktop-primary'; }
+    supports(peer) { return this.knowsPeer(peer); }
+    pathTo() { return 'relay'; }
+    peerSnapshot() { return null; }
+  }
+  const openWire = () => {
+    const socket = new Wire();
+    setImmediate(() => socket.emit('open'));
+    return socket;
+  };
+  const { root: netRoot, bootstrap } = createPrivateNetwork('Host remote plugin shutdown net', generateIdentity('root-rp-stop'));
+  const secrets = new Map();
+  let primary;
+  let compatibility;
+  t.mock.method(AgentNetWorkerSocket, 'open', async () => {
+    if (primary) return new Wire();
+    primary = openWire();
+    return primary;
+  });
+  const shutdownHost = createHostDeviceLink({
+    ...makeBaseHostDeps(shutdownProfile, 'synthetic-host-shutdown', () => ({
+      listLocalReadyPluginSnapshots: async () => [],
+      readRemoteGhostManual: async () => ({ ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: 'none' }),
+      executeRemoteGhostCall: async () => ({ ok: false, errorCode: 'GHOST_NOT_FOUND', message: 'none' }),
+    })),
+    getWsUrl: () => 'ws://127.0.0.1:9',
+    createWebSocket: () => {
+      if (compatibility) return new Wire();
+      compatibility = openWire();
+      return compatibility;
+    },
+    agentNet: {
+      base: () => 'https://test-agent-net.invalid',
+      subject: () => OWNER_ID,
+      deviceId: () => 'host-shutdown',
+      deviceName: () => 'Shutdown Host',
+      readSecret: async (key) => secrets.get(key) ?? null,
+      writeSecret: async (key, value) => { secrets.set(key, value); },
+      enroll: async (_base, identity) => ({
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: issueCertificate(netRoot, { networkId: 'account:test', subject: OWNER_ID, identity, role: 'member' }),
+      }),
+      fetch: async () => new Response(null, { status: 404 }),
+      createWebSocket: async () => { throw new Error('No real Agent-Net relay in this test'); },
+      workerFile: () => 'fixture-worker.mjs',
+      coreModule: async () => ({}),
+      log: { info() {}, warn() {} },
+    },
+  });
+  t.after(async () => {
+    await shutdownHost.stop();
+    fs.rmSync(shutdownProfile, { recursive: true, force: true });
+  });
+
+  await shutdownHost.setAgentNetEnabled(true);
+  await shutdownHost.setEnabled(true);
+  await waitFor(
+    () => shutdownHost.state().status === 'online' && compatibility?.sent.some((f) => f.kind === 'hello'),
+    6_000,
+    'shutdown host primary and compatibility hello',
+  );
+  compatibility.push({
+    kind: 'presence-changed',
+    payload: { deviceId: 'desktop-legacy', deviceName: 'Legacy Desktop', platform: 'darwin', online: true, remoteControlEnabled: true },
+  });
+  await waitFor(
+    () => shutdownHost.remotePluginCallService.isPeerSupported('desktop-legacy')
+      && shutdownHost.remotePluginCallService.catalogStore.hasDevice('desktop-legacy'),
+    6_000,
+    'legacy peer ready before explicit shutdown',
+  );
+  const inFlightBeforeStop = shutdownHost.remotePluginCallService.callRemotePluginTool(
+    'desktop-legacy',
+    { callId: 'call-legacy-shutdown', ghostId: 'feishu', namespace: null, tool: 'read_messages', args: {} },
+  );
+  await waitFor(
+    () => compatibility.sent.some((f) => f.kind === 'invoke' && f.payload?.args?.[0]?.callId === 'call-legacy-shutdown'),
+    6_000,
+    'shutdown call-submit sent',
+  );
+
+  await shutdownHost.setEnabled(false);
+
+  const stopRes = await inFlightBeforeStop;
+  assert.equal(stopRes.ok, false);
+  assert.equal(stopRes.errorCode, 'REMOTE_RESULT_UNKNOWN');
+  assert.equal(shutdownHost.state().status, 'stopped');
+  assert.equal(shutdownHost.remotePluginCallService.isPeerSupported('desktop-legacy'), false);
+  assert.equal(shutdownHost.remotePluginCallService.catalogStore.hasDevice('desktop-legacy'), false);
 });

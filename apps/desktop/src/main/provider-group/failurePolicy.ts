@@ -1,5 +1,5 @@
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
-import { AcpActionRequiredError, AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
+import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
   ACP_ACTION_REQUIRED_REASON,
   ACP_POLICY_REFUSAL_REASON,
@@ -214,8 +214,14 @@ function errorCodeOf(message: string): string | null {
 
 export function providerGroupFailureSignals(error: unknown): InterruptedTurnErrorSignals {
   if (error instanceof Error) {
-    if (error instanceof AcpActionRequiredError || error.cause instanceof AcpActionRequiredError) {
-      return { reason: ACP_ACTION_REQUIRED_REASON };
+    const visited = new Set<unknown>();
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && current instanceof Error && !visited.has(current); depth += 1) {
+      visited.add(current);
+      if (current.name === 'AcpActionRequiredError' || (current as { reason?: unknown }).reason === ACP_ACTION_REQUIRED_REASON) {
+        return { message: ACP_ACTION_REQUIRED_REASON, reason: ACP_ACTION_REQUIRED_REASON };
+      }
+      current = (current as { cause?: unknown }).cause;
     }
     const code = (error as { code?: unknown }).code;
     const message = error.message || (typeof code === 'string' ? `[${code}]` : '');

@@ -7,6 +7,7 @@ import {
   createSessionExecutors, createSessionPatcher, createStatusWriteLock, writeSessionPatch,
   setTerminalSessionStatus, cancelValidatedCreation, validateDeleteTarget, validateDiscardWorktreeChanges, validateSnoozeTime,
 } from './sessionRecordsExecutionCore.js';
+import { assertSessionPinAvailable, writeSessionPin, type SessionPinWrite } from './sessionPinCore.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
 import type { ModelGroupSessionBindingView } from '../../../shared/modelGroups.js';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../shared/worktreeProvisioning.js';
@@ -466,9 +467,9 @@ function getSafeOwnerPushStamp(): ReturnType<typeof broadcastTap.getSafeDataOwne
   }
 }
 
-let sessionStatusPatchedListener: ((sessionId: string) => void) | null = null;
+let sessionStatusPatchedListener: ((sessionId: string, deleted: boolean) => void) | null = null;
 
-export function setSessionStatusPatchedListener(next: ((sessionId: string) => void) | null): void {
+export function setSessionStatusPatchedListener(next: ((sessionId: string, deleted: boolean) => void) | null): void {
   sessionStatusPatchedListener = next;
 }
 
@@ -537,7 +538,7 @@ export function broadcastSessionPatched(
   }
   if (patch.status !== undefined && !isProvisionalSession(sessionId)) {
     try {
-      sessionStatusPatchedListener?.(sessionId);
+      sessionStatusPatchedListener?.(sessionId, patch.status === 'deleted' && isOwnerScopeCurrent(ownerScope ?? null));
     } catch {
     }
   }
@@ -1648,6 +1649,7 @@ export async function updateSessionInDb(
       if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
       assertNotBusyForArchive();
     }, deleteTarget);
+    let pinWrite: SessionPinWrite | undefined;
     let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
     await withStatusWriteLock(
       db,
@@ -1677,6 +1679,9 @@ export async function updateSessionInDb(
             }
             await finalizeSharedTaskClosure(dbClient, prepared);
           }
+        } else if (p.pinnedAt !== undefined && Object.keys(p).length === 1) {
+          if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+          pinWrite = await writeSessionPin(drizzleForWrite(dbClient, moveGuard?.preSend), sid, setObj.pinnedAt ?? null, 'update');
         } else {
           await writeSessionPatch(
             drizzleForWrite(dbClient, moveGuard?.preSend), sid, setObj, p.status,
@@ -1718,7 +1723,19 @@ export async function updateSessionInDb(
     const row = await selectSessionWithCount(db, sid);
     moveGuard?.assertCurrent();
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
-    if (p.pinnedAt !== undefined && row.pinnedAt == null) {
+    if (pinWrite === 'unchanged') {
+      assertSessionPinAvailable(row, setObj.pinnedAt != null);
+      return sessionToCamel(row);
+    }
+    if (pinWrite === 'topic') {
+      const topic = sessionToCamel(row);
+      if (isOwnerScopeCurrent(ownerScope)) {
+        moveGuard?.preSend?.();
+        broadcastSessionPatched(sid, { pinnedAt: topic.pinnedAt }, ownerScope);
+      }
+      return topic;
+    }
+    if (!pinWrite && p.pinnedAt !== undefined && row.pinnedAt == null) {
       await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sid));
       row.summary = null;
     }
@@ -2057,9 +2074,10 @@ export interface SessionStatusChangeRow {
 export async function setSessionsStatusInDb(
   sessionIds: string[],
   status: 'active' | 'archived',
-  { isBusyForArchive, beforeMutation }: {
+  { isBusyForArchive, beforeMutation, requireNoWorktree }: {
     isBusyForArchive: (sessionId: string) => boolean;
     beforeMutation?: () => Promise<void>;
+    requireNoWorktree?: boolean;
   },
 ): Promise<SessionStatusChangeRow[]> {
   if (sessionIds.length === 0) return [];
@@ -2088,6 +2106,9 @@ export async function setSessionsStatusInDb(
         const busyId = sessionIds.find(isBusyForArchive);
         if (busyId !== undefined) {
           throwIpcError('PRECONDITION_FAILED', `Task ${busyId} is still running or preparing to run. No tasks were archived.`);
+        }
+        if (requireNoWorktree && resources.length > 0) {
+          throwIpcError('PRECONDITION_FAILED', 'Task has a worktree');
         }
         for (const id of sessionIds) {
           await requestWorktreeRecycle(id, perSession.get(id));
@@ -2718,7 +2739,7 @@ export async function setSessionProviderIdInDb(
 
 export async function setSessionSourceInDb(
   sessionId: string,
-  source: 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook',
+  source: 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | 'taptap-hook',
 ): Promise<void> {
   invalidateSessionGetFlight(sessionId);
   try {

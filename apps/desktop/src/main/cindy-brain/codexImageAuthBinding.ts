@@ -3,7 +3,8 @@ import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage
 import { createCodexImageChannel, type CreateCodexImageChannelOptions } from './codexImageClient.js';
 import type { ImageChannel, ImageChannelResult } from './imageChannelRegistry.js';
 import type { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement.js';
-import type { acquireSubscriptionAccount } from '../subscription-accounts/runtime.js';
+import { poolReserveHoldError } from '../subscription-accounts/poolSchedulingCore.js';
+import type { acquireSubscriptionAccount, readSubscriptionAccountReserveHold } from '../subscription-accounts/runtime.js';
 import type { getChatgptBridgeAuthForDispatch, invalidateChatgptBridgeAuth } from '../maker-host/anthropic-responses-bridge-host.js';
 
 export interface CodexImageAuthBinding {
@@ -39,6 +40,7 @@ export function getCodexImageAuthBinding(): CodexImageAuthBinding {
 export function createCodexImageAuthAcquirer(ports: {
   resolveSubscriptionPoolProvider: typeof resolveSubscriptionPoolProvider;
   acquireSubscriptionAccount: typeof acquireSubscriptionAccount;
+  readSubscriptionAccountReserveHold: typeof readSubscriptionAccountReserveHold;
   getChatgptBridgeAuthForDispatch: typeof getChatgptBridgeAuthForDispatch;
   invalidateChatgptBridgeAuth: typeof invalidateChatgptBridgeAuth;
   readRemoteReservePercent?: (providerId: string) => number;
@@ -54,6 +56,10 @@ export function createCodexImageAuthAcquirer(ports: {
       ...(reservePercent > 0 ? { reservePercent } : {}),
     });
     if (created && !lease) throw new Error('OpenAI image account is unavailable');
+    if (!lease && ref?.providerId === 'openai' && reservePercent > 0) {
+      const hold = await ports.readSubscriptionAccountReserveHold('openai', 'default', modelId, reservePercent);
+      if (hold) throw poolReserveHoldError([hold]);
+    }
     let proof: (() => boolean) | undefined;
     return {
       async getAuth() {

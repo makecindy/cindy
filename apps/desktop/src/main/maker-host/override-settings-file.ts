@@ -55,6 +55,20 @@ interface Logger {
   warn(message: string, meta?: Record<string, unknown>): void;
 }
 
+export interface SavedTogether<T> {
+  keys: ReadonlyArray<keyof T>;
+  whenMissing: Partial<T>;
+}
+
+export function completeSavedTogether<T>(
+  overrides: Record<string, unknown>,
+  keys: ReadonlyArray<keyof T>,
+  missing: Partial<T>,
+): Record<string, unknown> {
+  if (!keys.some((key) => Object.hasOwn(overrides, key))) return overrides;
+  return { ...Object.fromEntries(keys.map((key) => [key, missing[key]])), ...overrides };
+}
+
 export interface OverrideSettingsState<T> {
   value: T;
   isCustomized: boolean;
@@ -131,6 +145,7 @@ export function createOverrideSettingsFile<T>(options: {
     defaults: T;
     overrides: Record<string, unknown>;
   }) => Record<string, unknown>;
+  savedTogether?: SavedTogether<T>;
   log: Logger;
   label: string;
   scopeKey?: () => string;
@@ -151,6 +166,24 @@ export function createOverrideSettingsFile<T>(options: {
 
   const defaults = (): T =>
     clone(typeof options.defaults === 'function' ? (options.defaults as () => T)() : options.defaults);
+
+  function readSavedTogether(overrides: Record<string, unknown>): Record<string, unknown> {
+    const group = options.savedTogether;
+    return group ? completeSavedTogether(overrides, group.keys, group.whenMissing) : overrides;
+  }
+
+  function writeSavedTogether(
+    overrides: Record<string, unknown>,
+    currentDefaults: T,
+    keepDefaults: boolean,
+  ): Record<string, unknown> {
+    const group = options.savedTogether;
+    if (!group) return overrides;
+    const completed = completeSavedTogether(overrides, group.keys, currentDefaults);
+    if (keepDefaults || !group.keys.every((key) => isEqual(completed[String(key)], currentDefaults[key]))) return completed;
+    const grouped = new Set(group.keys.map(String));
+    return Object.fromEntries(Object.entries(completed).filter(([key]) => !grouped.has(key)));
+  }
 
   function statFileIdentity(): string | null {
     try {
@@ -216,7 +249,7 @@ export function createOverrideSettingsFile<T>(options: {
           malformed = true;
           throw new Error('settings file root must be an object');
         }
-        const overrides = isLoggableObject(parsed) ? parsed : {};
+        const overrides = readSavedTogether(isLoggableObject(parsed) ? parsed : {});
         stage = 'normalize';
         const value = options.normalize({ ...defaults(), ...overrides });
         cachedFileIdentity = fileIdentity(stat);
@@ -296,8 +329,8 @@ export function createOverrideSettingsFile<T>(options: {
       if (text !== undefined) {
         const parsed: unknown = JSON.parse(text);
         if (!isLoggableObject(parsed)) throw new Error('invalid settings');
-        overrides = parsed;
-        options.validateOverrides?.(overrides);
+        options.validateOverrides?.(parsed);
+        overrides = readSavedTogether(parsed);
         readStatus = 'readable';
       }
       const state: CachedState<T> = {
@@ -392,9 +425,10 @@ export function createOverrideSettingsFile<T>(options: {
           }
           return before;
         }
-        const overrides = { ...cached!.overrides };
-        for (const key of change.clear ?? []) delete overrides[String(key)];
-        Object.assign(overrides, change.set ?? {});
+        const changed = { ...cached!.overrides };
+        for (const key of change.clear ?? []) delete changed[String(key)];
+        Object.assign(changed, change.set ?? {});
+        const overrides = writeSavedTogether(changed, before.defaults, false);
         options.validateOverrides?.(overrides);
         const prepared = prepareState(overrides, before.defaults);
         const receipt = { ...clone(toPublicState(prepared)), status: 'ready' as const,
@@ -464,7 +498,7 @@ export function createOverrideSettingsFile<T>(options: {
               overrides[String(key)] = normalizedValue;
             }
           }
-          return overrides;
+          return writeSavedTogether(overrides, currentDefaults, writeOptions?.preserveDefaults === true);
         })();
     if (repairOnWrite) {
       for (const key in currentDefaults) {

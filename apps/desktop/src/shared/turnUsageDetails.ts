@@ -187,7 +187,7 @@ export function aggregateTurnUsageDetails(
   const maxRequestInputTokens =
     inputBearingDetails.length > 0 &&
     inputBearingDetails.every((item) => typeof item.maxRequestInputTokens === 'number' && item.maxRequestInputTokens > 0)
-      ? Math.max(...inputBearingDetails.map((item) => item.maxRequestInputTokens!))
+      ? inputBearingDetails.reduce((max, item) => Math.max(max, item.maxRequestInputTokens!), 0)
       : undefined;
 
   return buildTurnUsageDetails({

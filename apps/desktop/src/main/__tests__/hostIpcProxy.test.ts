@@ -867,6 +867,181 @@ describe('host IPC proxy', () => {
     await expect(proxy().invoke(runNow, ['schedule-1'])).rejects.toMatchObject({ code: 'CONNECTION_FAILED' });
     expect(host.ipc).toHaveLength(0);
   });
+
+  it('upgrades git-review channels to v2/v3 only when repoPath is selected and hides repos on older Hosts', async () => {
+    const multiRepoPairs = [
+      ['git-review:branch-diff', 'git-review:branch-diff:v2'],
+      ['git-review:commit', 'git-review:commit:v2'],
+      ['git-review:commit-diff', 'git-review:commit-diff:v2'],
+      ['git-review:commits', 'git-review:commits:v2'],
+      ['git-review:discard-all', 'git-review:discard-all:v3'],
+      ['git-review:discard-file', 'git-review:discard-file:v3'],
+      ['git-review:discard-hunk', 'git-review:discard-hunk:v2'],
+      ['git-review:file-diff', 'git-review:file-diff:v2'],
+      ['git-review:get', 'git-review:get:v2'],
+      ['git-review:image-preview', 'git-review:image-preview:v2'],
+      ['git-review:markdown-preview', 'git-review:markdown-preview:v2'],
+      ['git-review:open-target', 'git-review:open-target:v2'],
+      ['git-review:push', 'git-review:push:v2'],
+      ['git-review:stage-all', 'git-review:stage-all:v2'],
+      ['git-review:stage-file', 'git-review:stage-file:v2'],
+      ['git-review:stage-hunk', 'git-review:stage-hunk:v2'],
+      ['git-review:summary', 'git-review:summary:v2'],
+      ['git-review:unstage-all', 'git-review:unstage-all:v2'],
+      ['git-review:unstage-file', 'git-review:unstage-file:v2'],
+      ['git-review:unstage-hunk', 'git-review:unstage-hunk:v2'],
+    ] as const;
+
+    const reposEntry = findHostIpcEntry('git-review:repos')!;
+    const getEntry = findHostIpcEntry('git-review:get')!;
+    const stageEntry = findHostIpcEntry('git-review:stage-file')!;
+    const discardAllEntry = findHostIpcEntry('git-review:discard-all')!;
+    const discardAllV2 = findHostIpcEntry('git-review:discard-all:v2')!;
+    const pushEntry = findHostIpcEntry('git-review:push')!;
+    const reviewDataReply = {
+      scope: {
+        sessionId: 's1',
+        workdir: '/repo/beta',
+        worktreePath: null,
+        workingDir: '/repo',
+        repoRoot: '/repo/beta',
+        branch: 'main',
+        headOid: null,
+        isDetached: false,
+        isUnborn: false,
+        source: 'workingDir',
+        aheadBehind: { ahead: 0, behind: 0, upstream: null, stale: false },
+        disabledReason: null,
+        disabledMessage: null,
+        resolutionChain: [],
+      },
+      status: null,
+      diffs: { staged: [], unstaged: [] },
+      summary: {
+        sessionId: 's1',
+        disabledReason: null,
+        disabledMessage: null,
+        totalFiles: 0,
+        stagedFiles: 0,
+        unstagedFiles: 0,
+        untrackedFiles: 0,
+        unmergedFiles: 0,
+        dirty: false,
+      },
+    };
+    const stageReply = (): Reply => ({
+      status: 200,
+      body: { ok: true, result: { data: reviewDataReply, operation: { action: 'stage', succeeded: ['a.txt'], failed: [], partial: false } } },
+    });
+    const discardReply = (): Reply => ({
+      status: 200,
+      body: { ok: true, result: { data: reviewDataReply, operation: { action: 'discard', succeeded: ['a.txt'], failed: [], partial: false } } },
+    });
+    const pushReply = (): Reply => ({
+      status: 200,
+      body: { ok: true, result: { kind: 'pushed', branch: 'main', remote: 'origin', remoteRef: 'refs/heads/main', stdout: '', stderr: '', data: reviewDataReply } },
+    });
+
+    const makeConnectedHost = (offeredEntries: ReadonlyArray<readonly [string, string]>) => {
+      const controller = new AbortController();
+      const owner = { dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true };
+      const stream = { id: 'conn-mr', instance: 'host-a', owner, signal: controller.signal };
+      const doc = { id: 'win-mr', signal: controller.signal };
+      const ipc: Array<{ headers: Record<string, string>; body: { args: unknown[] } }> = [];
+      const replies: Array<() => Reply> = [];
+      const client = createHostIpcProxy({
+        baseUrl: 'http://127.0.0.1:1',
+        token: 'tok',
+        instanceId: stream.instance,
+        modelConnection: () => stream,
+        readOwner: () => owner,
+        applyAuthState: () => {},
+        fetch: async (url, init) => {
+          const pathname = new URL(String(url)).pathname;
+          if (pathname === '/control/ipc-manifest') {
+            return Response.json({
+              protocol: 1,
+              instanceId: stream.instance,
+              entries: offeredEntries.map(([ch, fingerprint]) => ({ channel: ch, fingerprint })),
+            });
+          }
+          if (pathname.endsWith('document-lifetime')) {
+            return Response.json({ ok: true, result: 'ticket' });
+          }
+          const headers = Object.fromEntries(new Headers(init?.headers).entries());
+          const body = JSON.parse(String(init?.body)) as { args: unknown[] };
+          ipc.push({ headers, body });
+          const next = replies.shift();
+          const answer = next ? next() : { status: 200, body: { ok: true, result: reviewDataReply } };
+          return new Response(JSON.stringify(answer.body), { status: answer.status });
+        },
+      });
+      return { client, doc, ipc, replies, close: () => controller.abort() };
+    };
+
+    const fullOffered: Array<readonly [string, string]> = [
+      [reposEntry.channel, hostIpcFingerprint(reposEntry)],
+      [discardAllV2.channel, hostIpcFingerprint(discardAllV2)],
+      ...multiRepoPairs.flatMap(([base, versioned]) => [
+        [base, hostIpcFingerprint(findHostIpcEntry(base)!)] as const,
+        [versioned, hostIpcFingerprint(findHostIpcEntry(versioned)!)] as const,
+      ]),
+    ];
+    const current = makeConnectedHost(fullOffered);
+    try {
+      current.replies.push(() => ({
+        status: 200,
+        body: { ok: true, result: { eligible: true, truncated: false, truncatedReason: null, defaultRepoPath: null, activeAutoRepo: null, repos: [] } },
+      }));
+      await expect(current.client.invoke(reposEntry, [{ sessionId: 's1' }], current.doc)).resolves.toMatchObject({ eligible: true });
+
+      await current.client.invoke(getEntry, [{ sessionId: 's1' }], current.doc);
+      await current.client.invoke(getEntry, [{ sessionId: 's1', repoPath: 'beta' }], current.doc);
+      current.replies.push(stageReply, stageReply, discardReply, discardReply, pushReply);
+      await current.client.invoke(stageEntry, [{ sessionId: 's1', targets: [{ path: 'a.txt', oldPath: null, source: 'unstaged' }] }], current.doc);
+      await current.client.invoke(stageEntry, [{ sessionId: 's1', targets: [{ path: 'a.txt', oldPath: null, source: 'unstaged' }], repoPath: 'beta' }], current.doc);
+      await current.client.invoke(discardAllEntry, [{ sessionId: 's1', targets: [{ path: 'a.txt', oldPath: null, source: 'unstaged' }] }], current.doc);
+      await current.client.invoke(discardAllEntry, [{ sessionId: 's1', targets: [{ path: 'a.txt', oldPath: null, source: 'unstaged' }], repoPath: 'beta' }], current.doc);
+      await current.client.invoke(pushEntry, [{ sessionId: 's1', repoPath: 'beta' }], current.doc);
+
+      expect(current.ipc.map(call => call.headers[HOST_IPC_CONTRACT_HEADER])).toEqual([
+        hostIpcFingerprint(reposEntry),
+        hostIpcFingerprint(getEntry),
+        hostIpcFingerprint(findHostIpcEntry('git-review:get:v2')!),
+        hostIpcFingerprint(stageEntry),
+        hostIpcFingerprint(findHostIpcEntry('git-review:stage-file:v2')!),
+        hostIpcFingerprint(discardAllV2),
+        hostIpcFingerprint(findHostIpcEntry('git-review:discard-all:v3')!),
+        hostIpcFingerprint(findHostIpcEntry('git-review:push:v2')!),
+      ]);
+      expect(current.ipc[2]!.body.args).toEqual([{ sessionId: 's1', repoPath: 'beta' }]);
+      expect(current.ipc[6]!.body.args).toEqual([{ sessionId: 's1', targets: [{ path: 'a.txt', oldPath: null, source: 'unstaged' }], repoPath: 'beta' }]);
+    } finally {
+      current.close();
+    }
+
+    const oldOffered = fullOffered.filter(([channel]) => channel !== 'git-review:push:v2');
+    const old = makeConnectedHost(oldOffered);
+    try {
+      await expect(old.client.invoke(reposEntry, [{ sessionId: 's1' }], old.doc)).resolves.toEqual({
+        eligible: false,
+        repos: [],
+        truncated: false,
+        truncatedReason: null,
+        defaultRepoPath: null,
+        activeAutoRepo: null,
+      });
+      expect(old.ipc).toHaveLength(0);
+      await expect(old.client.invoke(pushEntry, [{ sessionId: 's1', repoPath: 'beta' }], old.doc))
+        .rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(old.ipc).toHaveLength(0);
+      await expect(old.client.invoke(getEntry, [{ sessionId: 's1' }], old.doc)).resolves.toEqual(reviewDataReply);
+      expect(old.ipc).toHaveLength(1);
+      expect(old.ipc[0]!.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(getEntry));
+    } finally {
+      old.close();
+    }
+  });
 });
 
 describe('client-mode registration', () => {

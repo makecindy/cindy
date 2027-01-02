@@ -27,6 +27,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }));
 
 import { ClaudeCodeAgent, setClaudeRateLimitInfoListener, toClaudeSdkContent } from '../index.js';
+import { Session } from '../../../session.js';
 import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const tempDirs: string[] = [];
@@ -2436,5 +2437,124 @@ describe('Plan entry follows the mode Claude last confirmed', () => {
     await handle.setPermissionMode!('ask');
     expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan']);
     await handle.close();
+  });
+
+  it('preserves armed plan mode without emitting plan_mode_changed(false) when preservePlanMode is set', async () => {
+    const { handle } = await startPlanSession(true, {}, 'bypassPermissions');
+    const seen: Array<{ type: string; data?: unknown }> = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    await Promise.resolve();
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('preserves armed plan mode across ExitPlanMode revision and approval when preservePlanMode is set', async () => {
+    const { handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'acceptEdits');
+    const seen: Array<{ type: string; data?: unknown }> = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async (): Promise<InteractionDecision> => {
+      reviewCount += 1;
+      return reviewCount === 1
+        ? { kind: 'plan_review', behavior: 'deny', reason: 'Add tests' }
+        : { kind: 'plan_review', behavior: 'allow' };
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    const canUseTool = queryOptions.canUseTool;
+    if (!canUseTool) throw new Error('expected canUseTool');
+
+    const reviseResult = await canUseTool('ExitPlanMode', { plan: '1. draft' }, { toolUseID: 'tool-1' });
+    expect(reviseResult.behavior).toBe('deny');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const approveResult = await canUseTool('ExitPlanMode', { plan: '1. draft\n2. tests' }, { toolUseID: 'tool-2' });
+    expect(approveResult.behavior).toBe('allow');
+    await vi.waitFor(() => {
+      expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('acceptEdits');
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
+
+  it('keeps preserved armed selection out of execution plan mode after ExitPlanMode approval in Full Access', async () => {
+    const { agent, handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
+    const session = new Session({
+      id: 'claude-plan-exec-snapshot',
+      agentKind: 'claude-code',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createNoopLogger(),
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({
+      kind: 'plan_review',
+      behavior: 'allow',
+    }));
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    const canUseTool = queryOptions.canUseTool;
+    if (!canUseTool) throw new Error('expected canUseTool');
+    const approveResult = await canUseTool('ExitPlanMode', { plan: '1. apply fix' }, { toolUseID: 'tool-approve' });
+    expect(approveResult.behavior).toBe('allow');
+    await vi.waitFor(() => {
+      expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('bypassPermissions');
+    });
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+    expect(await canUseTool('Write', {}, { toolUseID: 'after-approve-write' })).toMatchObject({ behavior: 'allow' });
+
+    await session.close();
   });
 });

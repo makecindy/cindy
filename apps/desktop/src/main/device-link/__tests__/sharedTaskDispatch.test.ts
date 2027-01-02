@@ -483,4 +483,33 @@ describe('sharedTask dispatch scope', () => {
       args: [{ url: 'xdt-file://open?path=/tmp/clip.webm', reusable: 'yes' }],
     })).toThrow('PERMISSION_DENIED');
   });
+
+  it('rejects reserved question-reply clientIds on guest input while keeping ordinary guest messages and live question replies allowed', () => {
+    const guest = capture();
+    for (const channel of ['maker:input:enqueue', 'maker:input:steer']) {
+      for (const clientId of [
+        'question-reply:followup:q1:1',
+        'question-reply:answered:q1:1',
+        'question-reply:q1:1',
+      ]) {
+        expect(() => assertSharedTaskInvoke(guest, {
+          channel,
+          args: ['task', { clientId, content: 'hello' }],
+        })).toThrow('PERMISSION_DENIED');
+        expect(() => assertSharedTaskInvoke(guest, {
+          channel,
+          args: ['task', { clientId: 'guest-msg-1', content: 'hello', chatMessage: { clientId, content: 'hello' } }],
+        })).toThrow('PERMISSION_DENIED');
+      }
+      expect(() => assertSharedTaskInvoke(guest, {
+        channel,
+        args: ['task', { clientId: 'guest-msg-1', content: 'hello', chatMessage: { clientId: 'guest-msg-1', content: 'hello' } }],
+      })).not.toThrow();
+    }
+    setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'ask_user_question' }));
+    expect(() => assertSharedTaskInvoke(guest, {
+      channel: 'maker:resolve-interaction',
+      args: ['q1', { kind: 'ask_user_question', answers: { Q: 'A' } }],
+    })).not.toThrow();
+  });
 });

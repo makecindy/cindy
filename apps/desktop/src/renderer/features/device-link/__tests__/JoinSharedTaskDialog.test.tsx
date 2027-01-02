@@ -358,6 +358,67 @@ it('enters a manually joined task directly from settings', async () => {
   expect(state.openLink).toHaveBeenCalledWith(sharedTaskHostPeer(joinedTask.sharedTaskId, joinedTask.hostDeviceId));
 });
 
+const retryCommands = () => state.account.mock.calls.map(([command]) => command).filter(command => command.action === 'retry');
+it('retries offline hosts when the user refreshes the joined list, not on polling, focus or remount', async () => {
+  vi.useFakeTimers();
+  const view = <MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>;
+  const first = render(view);
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  first.unmount();
+  render(view);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(retryCommands()).toEqual([]);
+  tab('joined');
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(retryCommands()).toEqual([{ action: 'retry' }]);
+  const original = state.account.getMockImplementation()!;
+  state.account.mockImplementation(command => command.action === 'list' ? Promise.reject(new Error('offline')) : original(command));
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  fireEvent(window, new Event('focus'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(retryCommands()).toHaveLength(1);
+  click('retryAction');
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(retryCommands()).toEqual([{ action: 'retry' }, { action: 'retry' }]);
+});
+it.each(['stays', 'closes', 'switches account'])('waits for the early retry before opening a joined task when the user %s', async change => {
+  let finish!: (value: unknown) => void;
+  const original = state.account.getMockImplementation()!;
+  state.account.mockImplementation(command => command.action === 'retry' && command.sharedTaskId
+    ? new Promise(resolve => { finish = resolve; }) : original(command));
+  const view = (open: boolean) => <MemoryRouter><SharedTaskDialog open={open} onOpenChange={vi.fn()} /></MemoryRouter>;
+  const page = render(view(true));
+  tab('joined');
+  const task = await screen.findByRole('button', { name: joinedTask.title });
+  await waitFor(() => expect((task as HTMLButtonElement).disabled).toBe(false));
+  state.openLink.mockClear();
+  fireEvent.click(task);
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(retryCommands().at(-1)).toEqual({ action: 'retry', sharedTaskId: joinedTask.sharedTaskId });
+  await act(async () => {});
+  expect(state.openLink).not.toHaveBeenCalled();
+  if (change === 'closes') page.rerender(view(false));
+  if (change === 'switches account') setDataOwnerGeneration('next');
+  await act(async () => finish({ retried: true }));
+  if (change === 'stays') await waitFor(() => expect(state.openLink).toHaveBeenCalledWith(sharedTaskHostPeer(joinedTask.sharedTaskId, joinedTask.hostDeviceId)));
+  else expect(state.openLink).not.toHaveBeenCalled();
+});
+it('opens a joined task on the next click after a merged retry could not connect', async () => {
+  const close = vi.fn();
+  render(<MemoryRouter><SharedTaskDialog open onOpenChange={close} /></MemoryRouter>);
+  tab('joined');
+  const task = () => screen.findByRole('button', { name: joinedTask.title });
+  await waitFor(async () => expect((await task() as HTMLButtonElement).disabled).toBe(false));
+  state.openLink.mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'));
+  fireEvent.click(await task());
+  await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+  expect(close).not.toHaveBeenCalled();
+  await waitFor(async () => expect((await task() as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(await task());
+  await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+  expect(retryCommands().filter(command => command.sharedTaskId)).toHaveLength(2);
+  expect(toast.error).toHaveBeenCalledOnce();
+});
 it('keeps settings tabs keyboard accessible when switching between owned and joined tasks', async () => {
   render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
   await screen.findByRole('button', { name: owned[0].title });

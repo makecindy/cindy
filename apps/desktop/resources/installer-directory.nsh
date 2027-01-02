@@ -4,7 +4,6 @@
 !include LogicLib.nsh
 !include FileFunc.nsh
 !include UAC.nsh
-!include StrContains.nsh
 
 Var cindyDirectoryElevation
 Var cindyRequestedDirectory
@@ -13,6 +12,7 @@ Var cindyRequestedUserSid
 Var cindyUserSid
 Var cindyDirectoryError
 Var cindyDirectoryMessage
+Var cindyDirectoryInput
 
 !define CINDY_ELEVATION_DIFFERENT_USER 49617
 
@@ -86,7 +86,7 @@ Var cindyDirectoryMessage
             System::Call '*$3(p .r4)'
             System::Call 'advapi32::ConvertSidToStringSidW(p r4, *p .r5) i.r6'
             ${If} $6 != 0
-              System::Call '*$5(&w${NSIS_MAX_STRLEN} .r6)'
+              System::Call 'kernel32::lstrcpynW(w .r6, p r5, i ${NSIS_MAX_STRLEN})'
               StrCpy $cindyUserSid $6
               System::Call 'kernel32::LocalFree(p r5)'
             ${EndIf}
@@ -112,11 +112,89 @@ Var cindyDirectoryMessage
     FunctionEnd
 
     Function CindyNormalizeDirectory
-      ; Match the stock assisted installer's application subdirectory behavior.
-      ${StrContains} $0 "${APP_FILENAME}" $INSTDIR
+      Push $0
+      Push $1
+      Push $2
+      Push $3
+      Push $4
+
+      StrCpy $cindyDirectoryError 0
+      StrCpy $0 ""
+      StrLen $1 $cindyDirectoryInput
+      StrCpy $2 0
+      cindy_norm_slash:
+        ${If} $2 < $1
+          StrCpy $3 $cindyDirectoryInput 1 $2
+          ${If} $3 == "/"
+            StrCpy $3 "\"
+          ${EndIf}
+          StrCpy $0 "$0$3"
+          IntOp $2 $2 + 1
+          Goto cindy_norm_slash
+        ${EndIf}
+
+      cindy_norm_strip:
+        StrCpy $1 $0 1 -1
+        ${If} $1 == "\"
+          StrCpy $0 $0 -1
+          Goto cindy_norm_strip
+        ${EndIf}
+
       ${If} $0 == ""
-        StrCpy $INSTDIR "$INSTDIR\${APP_FILENAME}"
+        StrCpy $INSTDIR ""
+        StrCpy $cindyDirectoryError 3
+        SetErrors
+        Goto cindy_norm_done
       ${EndIf}
+
+      StrCpy $4 0
+      cindy_norm_loop:
+        ${GetRoot} "$0" $1
+        ${If} $0 != $1
+          ${IfNot} ${FileExists} "$0\*.*"
+            ${If} ${FileExists} "$0"
+              StrCpy $cindyDirectoryError 267
+              SetErrors
+              Goto cindy_norm_done
+            ${EndIf}
+          ${EndIf}
+          ${GetFileName} "$0" $1
+          ${If} $1 == "${APP_FILENAME}"
+            ${IfNot} ${FileExists} "$0\*.*"
+              Goto cindy_norm_accept
+            ${Else}
+              ${If} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
+              ${OrIf} ${FileExists} "$0\${UNINSTALL_FILENAME}"
+                Goto cindy_norm_accept
+              ${EndIf}
+              ${DirState} "$0" $2
+              ${If} $2 == 0
+                Goto cindy_norm_accept
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+
+        ${If} $4 >= 4
+          StrCpy $cindyDirectoryError 183
+          SetErrors
+          Goto cindy_norm_done
+        ${EndIf}
+        StrCpy $0 "$0\${APP_FILENAME}"
+        IntOp $4 $4 + 1
+        Goto cindy_norm_loop
+
+      cindy_norm_accept:
+      StrCpy $INSTDIR $0
+      StrCpy $cindyDirectoryError 0
+      ClearErrors
+
+      cindy_norm_done:
+      Pop $4
+      Pop $3
+      Pop $2
+      Pop $1
+      Pop $0
     FunctionEnd
 
     Function CindyDirectoryPre
@@ -132,10 +210,13 @@ Var cindyDirectoryMessage
     FunctionEnd
 
     Function CindyDirectoryLeave
-      ; NSIS commits the edit control to INSTDIR AFTER this callback. Read the
-      ; current text so the probe checks the new choice, not the old directory.
-      ${NSD_GetText} $mui.DirectoryPage.Directory $INSTDIR
+      ${NSD_GetText} $mui.DirectoryPage.Directory $cindyDirectoryInput
       Call CindyNormalizeDirectory
+      ${If} ${Errors}
+        !insertmacro cindyDirectoryMessage cindyDirectoryNotWritable
+        MessageBox MB_OK|MB_ICONEXCLAMATION "$cindyDirectoryMessage$\r$\n$\r$\n$cindyDirectoryInput$\r$\n($cindyDirectoryError)" /SD IDOK
+        Abort
+      ${EndIf}
       ${NSD_SetText} $mui.DirectoryPage.Directory $INSTDIR
       Call CindyEnsureDirectoryWritable
       ${If} ${Errors}
@@ -144,7 +225,16 @@ Var cindyDirectoryMessage
     FunctionEnd
 
     Function CindyDirectoryBeforeInstall
-      Call CindyNormalizeDirectory
+      ${IfNot} ${isUpdated}
+        StrCpy $cindyDirectoryInput $INSTDIR
+        Call CindyNormalizeDirectory
+        ${If} ${Errors}
+          !insertmacro cindyDirectoryMessage cindyDirectoryNotWritable
+          MessageBox MB_OK|MB_ICONEXCLAMATION "$cindyDirectoryMessage$\r$\n$\r$\n$cindyDirectoryInput$\r$\n($cindyDirectoryError)" /SD IDOK
+          SetErrorLevel 5
+          Quit
+        ${EndIf}
+      ${EndIf}
       Call CindyEnsureDirectoryWritable
       ${If} ${Errors}
         ; Abort in an instfiles PRE would skip to the finish page. Quit instead.

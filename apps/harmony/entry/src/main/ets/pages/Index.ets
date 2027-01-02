@@ -548,6 +548,15 @@ struct Index {
     finally { this.busy = false; }
   }
 
+  private respond(action: () => Promise<void>): void {
+    const task = this.view.task;
+    this.notice = '';
+    action().catch((error: Error) => {
+      if (this.view.task !== task) return;
+      this.notice = error.message || this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.operation_failed').id);
+    });
+  }
+
   @State private pageVisible: boolean = true;
 
   private scheduleRoutes(): void {
@@ -885,13 +894,24 @@ struct Index {
     }
   }
 
+  private togglePlan(): void {
+    if (this.busy) return;
+    this.panel = '';
+    this.run(() => this.workspace.taskActions().plan(!this.view.planEnabled));
+  }
+
+  private stopReplacesSend(): boolean {
+    return !!this.view.stoppable && !this.view.voice &&
+      (!!this.view.sending || (!this.view.draft.trim() && !this.view.attachments.length && !this.view.uploadPending));
+  }
+
   @Builder
   trailingActions() {
     if (this.view.paused) {
-      PillAction({ label: $r('app.string.resume'), available: !this.busy && this.view.linked,
-        onTap: () => this.run(() => this.workspace.control(true)) })
+      PillAction({ label: $r('app.string.resume'), available: this.view.linked,
+        onTap: () => this.respond(() => this.workspace.control(true)) })
     }
-    if (this.view.running && (this.view.voice || this.view.draft.trim() || this.view.attachments.length || this.view.uploadPending)) {
+    if (this.view.stoppable && !this.stopReplacesSend()) {
       this.stopAction()
     }
     if (this.view.voice && !this.voiceHeld) {
@@ -915,12 +935,12 @@ struct Index {
           if (!this.voiceHeld && !this.busy && !this.composing && !this.panel && this.pageVisible) this.voiceHeld = this.workspace.startHeldVoice();
         }).onActionEnd(() => this.releaseVoice(false)).onActionCancel(() => this.releaseVoice(true)))
     }
-    if (this.view.running && !this.view.voice && !this.view.draft.trim() && !this.view.attachments.length && !this.view.uploadPending) {
+    if (this.stopReplacesSend()) {
       this.stopAction()
     } else if (!this.voiceHeld && (this.view.voice || this.view.draft.trim() || this.view.attachments.length || this.view.uploadPending || (this.creating && this.view.shareLabel))) {
       ComposerButton({ icon: $r('app.media.composer_send'), glyphSize: 18, label: this.view.voice ? $r('app.string.voice_send') :
         this.view.editingMessage ? $r('app.string.message_resend') : this.creating && this.view.shareLabel ? $r('app.string.share_new') : $r('app.string.send'),
-        controlId: this.creating ? 'create-send' : 'send', prominent: true, available: !this.busy && !this.composing && this.view.linked &&
+        controlId: this.creating ? 'create-send' : 'send', prominent: true, available: !this.busy && !this.view.sending && !this.composing && this.view.linked &&
           (!this.view.transfer || !!this.view.uploadPending) && !this.view.failedFile && !this.view.delivery && (!this.view.voice || this.view.voice === '录音中'),
         onTap: () => this.run(() => this.sendFromComposer()) })
     }
@@ -929,7 +949,7 @@ struct Index {
   @Builder
   stopAction() {
     ComposerButton({ label: $r('app.string.stop'), controlId: 'stop', prominent: true,
-      available: !this.busy && this.view.linked, onTap: () => this.run(() => this.workspace.control(false)) })
+      available: this.view.linked, onTap: () => this.respond(() => this.workspace.control(false)) })
   }
 
   private firstAttachmentPreview(): string {
@@ -1127,15 +1147,17 @@ struct Index {
             available: !this.busy && this.view.linked && !this.view.pickingFiles && (!this.view.transfer || !!this.view.uploadPending),
             onTap: () => this.openAddMenu() })
           if (this.view.permission) {
-            ComposerButton({ icon: permissionIcon(this.view.permission), label: permissionLabel(this.view.permission), controlId: 'choose-permission',
+            ComposerButton({ icon: permissionIcon(this.view.choosingPermission || this.view.permission),
+              label: permissionLabel(this.view.choosingPermission || this.view.permission), controlId: 'choose-permission',
               available: !this.busy && this.view.linked, onTap: () => this.run(() => this.showChoices('permission')) })
           }
           Row() {
             if (this.view.model || this.creating) {
-              ComposerModelButton({ model: this.view.model || '', option: this.view.modelInfo,
-                modelGroupName: this.view.modelGroupName || '', effort: this.view.effort || '',
-                fast: !!this.view.fastMode && this.view.modelInfo?.supportsFast !== false,
-                warning: this.view.modelWarning || '', locale: this.interfaceLocale,
+              ComposerModelButton({ model: this.view.choosingModel?.model || this.view.model || '', option: this.view.choosingModel || this.view.modelInfo,
+                modelGroupName: this.view.choosingModel ? (this.view.choosingModel.kind === 'group' ? this.view.choosingModel.title : '') : this.view.modelGroupName || '',
+                effort: (this.view.choosingModel ? this.view.choosingModel.effort : this.view.effort) || '',
+                fast: !this.view.choosingModel && !!this.view.fastMode && this.view.modelInfo?.supportsFast !== false,
+                warning: this.view.choosingModel ? '' : this.view.modelWarning || '', locale: this.interfaceLocale,
                 available: !this.busy && this.view.linked && !this.view.running,
                 open: () => this.run(() => this.showChoices('model')),
                 changeEffort: (effort: string) => { this.run(() => this.workspace.setComposerEffort(effort)); } })
@@ -1437,8 +1459,8 @@ struct Index {
             dismissable: true,
             busy: this.busy,
             linked: this.view.linked,
-            onRetry: () => this.run(() => this.workspace.retryTaskError()),
-            onDismiss: () => this.run(() => this.workspace.clearTaskError()),
+            onRetry: () => this.respond(() => this.workspace.retryTaskError()),
+            onDismiss: () => this.respond(() => this.workspace.clearTaskError()),
           })
         }.padding({ left: 16, right: 16, top: 14, bottom: 14 })
       }
@@ -1484,21 +1506,21 @@ struct Index {
         }
         ForEach(this.view.cards.slice(this.cardIndex, this.cardIndex + 1), (card: Card) => {
           if (card.kind === 'ask_user_question') {
-            TaskQuestionForm({ card: this.view.cards[this.cardIndex], reveal: this.revealQuestion, jump: (id: string) => this.jumpFromQuestion(id), available: !this.busy && this.view.linked,
+            TaskQuestionForm({ card: this.view.cards[this.cardIndex], reveal: this.revealQuestion, jump: (id: string) => this.jumpFromQuestion(id), available: this.view.linked,
               edit: (key: string, value: string | null, selected: boolean) => this.workspace.editAnswer(card.id, key, value, selected),
-              submit: () => this.run(() => this.workspace.decide(card.id, 'answer')),
-              close: () => this.run(() => this.workspace.decide(card.id, 'close')) })
+              submit: () => this.respond(() => this.workspace.decide(card.id, 'answer')),
+              close: () => this.respond(() => this.workspace.decide(card.id, 'close')) })
           } else {
-            InteractionPanel({ card: this.view.cards[this.cardIndex], available: !this.busy && this.view.linked,
+            InteractionPanel({ card: this.view.cards[this.cardIndex], available: this.view.linked,
               openLink: (url: string) => this.run(() => this.openPolicy(url)),
-              decide: (choice: string, key?: string) => this.run(() => this.workspace.decide(card.id, choice, key)) })
+              decide: (choice: string, key?: string) => this.respond(() => this.workspace.decide(card.id, choice, key)) })
           }
         }, (card: Card) => card.id + (card.formIdentity || ''))
       } else {
-        if (!this.sharingRows && this.view.running) {
+        if (!this.sharingRows && (this.view.running || this.view.stopping)) {
           Row({ space: 8 }) {
             MessageActionGlyph({ icon: $r('app.media.task_prompt_sparkle'), glyphSize: 14, tint: (this.colorBlind ? $r('app.color.accessible_running') : $r('app.color.running')) })
-            Text($r('app.string.composer_thinking')).fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontWeight(FontWeight.Medium).fontColor((this.colorBlind ? $r('app.color.accessible_running') : $r('app.color.running'))).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+            Text(this.view.stopping ? $r('app.string.stopping') : $r('app.string.composer_thinking')).fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontWeight(FontWeight.Medium).fontColor((this.colorBlind ? $r('app.color.accessible_running') : $r('app.color.running'))).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
             if (this.view.metrics) {
               Button({type:ButtonType.Normal}) { WorkElapsed({ metrics:this.view.metrics }) }
                 .id('task-token-rate').padding({left:4,right:4}).height(32).backgroundColor(Color.Transparent)
@@ -1940,6 +1962,15 @@ struct Index {
     if (level === 'critical' || level === 'empty') return $r('app.color.danger');
     if (level === 'low' || level === 'warning') return $r('app.color.warning');
     return $r('app.color.faint');
+  }
+
+  private applyChoice(kind: string, id: string): void {
+    if (this.busy) return;
+    if (!this.creating && this.panel === kind) this.panel = '';
+    this.run(async () => {
+      await this.workspace.applyPreference(kind, id);
+      if (this.panel === kind) this.panel = '';
+    });
   }
 
   private async showChoices(kind: string): Promise<void> {
@@ -2615,7 +2646,7 @@ struct Index {
         Text($r('app.string.mode_group')).fontColor($r('app.color.muted')).fontSize(13*this.uiScale)
         if (this.modes.plan) {
           OptionRow({label:$r('app.string.session_plan'),value:'',checked:this.view.planEnabled,leadingIcon:$r('sys.symbol.list_bullet'),control:'task-plan',
-            action:() => this.run(async () => { await this.workspace.taskActions().plan(!this.view.planEnabled); this.panel = ''; })})
+            action:() => this.togglePlan()})
         }
         OptionRow({label:$r('app.string.session_goal'),value:this.goalLabel(),leadingIcon:$r('sys.symbol.flag'),action:() => this.openAction('goal'),control:'task-goal'})
         if (this.modes.collab) {
@@ -2839,7 +2870,7 @@ struct Index {
       })
     } else if (this.panel.startsWith('x-')) {
       TaskActionPanel({kind:this.panel,projectEditor:this.homeProjectEditor,queued:this.view.queue || [],running:!!this.view.running,directory:this.view.taskDirectory || '',openFiles:() => { this.linkedFile = undefined; this.openChild('task-files'); },session:this.sessionPanel,openUrl:(url: string) => this.openPolicy(url),metrics:this.view.metrics,parentTask:this.view.sideParent || '',
-        draft:this.view.draft,close:() => { this.panel = ''; }})
+        draft:this.view.draft,failed:(message:string) => { this.notice = message; },close:() => { this.panel = ''; }})
     } else if (this.panel === 'detail') {
       Scroll() {
         Column() {
@@ -3037,18 +3068,13 @@ struct Index {
                 selected: selectedModel(opt, this.view.model, this.view.provider, this.view.agent, this.view.agentDeviceId, this.view.modelGroupId),
                 available: !this.busy && this.view.linked && !this.view.running,
                 locale: this.interfaceLocale,
-                choose: () => this.run(async () => {
-                  await this.workspace.applyPreference('model', opt.id);
-                  if (this.panel === 'model') this.panel = '';
-                }),
+                choose: () => this.applyChoice('model', opt.id),
                 configure: () => this.run(() => this.showModelSettings(opt)),
                 quickChange: (patch: ModelParameterChange) => { this.run(() => this.quickChangeModelParameter(opt, patch)); } })
             } else {
               ChoiceRow({ label: permissionLabel(opt.id, opt.title), detail: opt.summary || '', description: opt.summary || '',
                 control: 'pref-' + opt.id, group: 'permission', selected: opt.id === this.view.permission,
-                available: !this.busy && this.view.linked && !this.view.running, action: () => this.run(async () => {
-                  await this.workspace.applyPreference('permission', opt.id); this.panel = '';
-                }) })
+                available: !this.busy && this.view.linked && !this.view.running, action: () => this.applyChoice('permission', opt.id) })
             }
           }.sheetInset()
         }, (opt: PreferenceOption) => opt.listKey || opt.id)
@@ -3998,7 +4024,7 @@ struct Index {
         openDesktop:(id:string)=>{this.managementDesktopId=id;this.panel='manage-desktop';},
         showDeviceTasks:(id:string)=>this.run(async()=>{const owner=this.view.account;await this.selectHost(id);if(this.view.account===owner && this.view.device===id)this.changeScope(id);}),close:()=>this.closePanel()})
     } else if (page === 'shared-guest') {
-      SharedGuestPage({workspace:this.workspace,locale:this.interfaceLocale, revision:this.view.guestRevision || 0, lost:this.view.guestLost||0, incoming:this.view.invitationRevision||0, close:()=>this.closePanel()})
+      SharedGuestPage({workspace:this.workspace,locale:this.interfaceLocale, revision:this.view.guestRevision || 0, stopping:!!this.view.guestStopping, lost:this.view.guestLost||0, incoming:this.view.invitationRevision||0, close:()=>this.closePanel()})
     } else if (page === 'task-files') {
       TaskFilesPage({ workspace: this.workspace, initial: this.linkedFile, rootTitle: this.view.taskDirectory?.split(/[\\/]/).filter((name: string) => !!name).pop() || '',
         locale: this.interfaceLocale, close: () => this.closePanel(), addToDraft: (path:string) => {

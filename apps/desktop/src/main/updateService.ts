@@ -12,7 +12,7 @@ import {
   requestStopAllPiSubagentRunsSync,
   stopAllPiSubagentRunsForExit,
 } from '@cindy/maker-core/pi-subagent-runs';
-import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
+import { BRAND_IDENTITY, brandExecutableName } from '@cindy/maker-shared/brand-identity';
 
 import { supportsBetaUpdateChannel } from '../shared/updateChannelCapability';
 import {
@@ -25,7 +25,8 @@ import {
   clearCachedManifest,
 } from './manifestService';
 import { isRunningUnderArm64Translation } from './arm64Translation';
-import type { Manifest } from './manifestService';
+import type { Manifest, PlatformAsset } from './manifestService';
+import { packageHasManagedHost } from './updateHostPackage';
 import { download, DownloadError } from './downloader/index';
 import { stageBetaRelease, verifyBetaRelease, type PreparedBetaRelease } from './betaRelease';
 import { sameBetaBuild } from './betaBuildState';
@@ -1214,7 +1215,18 @@ function isMacAppTranslocated(): boolean {
   return !isDev() && process.platform === 'darwin' && !app.isInApplicationsFolder();
 }
 
-function resolveUpdateAsset(manifest: Manifest): { file: string; sha256: string; size: number } | undefined {
+let requiresManagedHost = false;
+const hostlessPackageHashes = new Set<string>();
+
+function resolveUpdateAsset(manifest: Manifest): PlatformAsset | undefined {
+  const asset = resolveManifestAsset(manifest);
+  if (!asset || !requiresManagedHost) return asset;
+  if (asset.managedHost === true && !hostlessPackageHashes.has(asset.sha256.toLowerCase())) return asset;
+  log.warn('ignoring update %s: this computer needs a package with the managed Host', asset.file);
+  return undefined;
+}
+
+function resolveManifestAsset(manifest: Manifest): PlatformAsset | undefined {
   if (process.platform === 'linux') {
     const installer = manifest.app.installer;
     if (!installer?.file || !installer.sha256) return undefined;
@@ -2077,6 +2089,29 @@ async function executeRelaunchUnguarded(
     return;
   }
 
+  const stagedPackage = () => {
+    const info = readPatchInfo(getUpdatesDir());
+    return {
+      file: readyFilePath,
+      sha256: readyFilePath && info?.fileName === path.basename(readyFilePath) ? info.sha256?.toLowerCase() : undefined,
+    };
+  };
+  const sameStagedPackage = (other: ReturnType<typeof stagedPackage>): boolean => {
+    const current = stagedPackage();
+    return current.file === other.file && current.sha256 === other.sha256;
+  };
+  const checkedPackage = requiresManagedHost ? stagedPackage() : undefined;
+  if (checkedPackage?.file && !(await packageHasManagedHost(
+    checkedPackage.file, process.platform, brandExecutableName(CURRENT_CINDY_REGION),
+  ))) {
+    log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(checkedPackage.file));
+    if (checkedPackage.sha256 && fs.existsSync(checkedPackage.file)) hostlessPackageHashes.add(checkedPackage.sha256);
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    if (sameStagedPackage(checkedPackage)) discardStagedPatchFiles();
+    return;
+  }
+
   if (!ensureWindowsUpdaterPrerequisites()) return;
 
   let linuxInstallation: LinuxUserInstallation | null = null;
@@ -2153,6 +2188,13 @@ async function executeRelaunchUnguarded(
     || (options?.shouldProceed && !options.shouldProceed())
   ) {
     log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    return;
+  }
+
+  if (checkedPackage && !sameStagedPackage(checkedPackage)) {
+    log.info('executeRelaunch() cancelled — the staged package changed after the managed Host check');
     isRelaunching = false;
     autoRelaunchInProgress = false;
     return;
@@ -2396,6 +2438,7 @@ function evaluateManifestForAgent(manifest: Manifest | null, currentVersion: str
         targetArch: getAppUpdateTargetArch(manifest),
       };
     }
+    if (requiresManagedHost) return { kind: 'no_installable_update' };
     return { kind: 'manual_download', targetVersion: manifest.app.version };
   }
   return { kind: 'no_installable_update' };
@@ -2656,11 +2699,14 @@ export function writeAutoUpdatePolicyForPeer(patch: {
 
 export function initUpdateService({
   hostClientMode = false,
+  requiresManagedHost: needsManagedHost = false,
   getMainWindow,
   currentOwnerId,
 }: {
-  hostClientMode?: boolean; getMainWindow?: () => BrowserWindow | null; currentOwnerId?: () => string | null;
+  hostClientMode?: boolean; requiresManagedHost?: boolean;
+  getMainWindow?: () => BrowserWindow | null; currentOwnerId?: () => string | null;
 } = {}): void {
+  requiresManagedHost = needsManagedHost;
   if (currentOwnerId) readUpdateOwnerId = currentOwnerId;
   if (getMainWindow) getScheduledRelaunchPromptWindow = getMainWindow;
   if (process.platform === 'win32' && app.isPackaged && !isDev() && !isCindyPersonalRuntime()) {

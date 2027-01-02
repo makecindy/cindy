@@ -60823,6 +60823,50 @@
         }
       },
       {
+        "id": "deepseek-v4.1-flash-1214",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "upstream": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        "contextWindow": 1000000,
+        "maxOutput": 393216,
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "supportsImageInput": true,
+        "reasoning": true,
+        "efforts": [
+          "high",
+          "max"
+        ],
+        "defaultEffort": "high",
+        "execution": {
+          "pi": {
+            "api": "openai-completions",
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": null,
+              "medium": null,
+              "high": "high",
+              "xhigh": null,
+              "max": "max"
+            },
+            "compat": {
+              "supportsStrictMode": true,
+              "thinkingFormat": "qwen",
+              "supportsDeveloperRole": false,
+              "supportsStore": false,
+              "supportsReasoningEffort": true
+            }
+          }
+        }
+      },
+      {
         "id": "deepseek-v4.1-flash-1017",
         "name": "DeepSeek V4.1 Flash 1017",
         "upstream": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",

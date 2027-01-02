@@ -12,6 +12,9 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 
+const PRODUCT_MESSAGE = { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'prompt' }] };
+const withProduct = (input: unknown[]) => [PRODUCT_MESSAGE, ...input];
+
 vi.mock('../../mcp-integrations/codexEnvironment.desktop.js', () => ({
   hasAttestedCodexDescendantMcpContext: () => false,
   canCodexDescendantCallGhost: async () => false,
@@ -818,7 +821,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       'x-codex-parent-thread-id': 'collab-live-root',
     };
     await expectUpgradeStatus(wsUrl(endpoint), headers, 426);
-    const send = async (expected: string) => {
+    const send = async (expected: string, injected = true) => {
       const response = await fetch(`${endpoint}/v1/responses`, {
         method: 'POST',
         headers: { ...headers, 'content-type': 'application/json' },
@@ -826,7 +829,14 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       });
       expect(response.status).toBe(200);
       await response.text();
-      expect(upstream.httpReceived.at(-1)).toMatchObject({ input: [{ output: expected }] });
+      expect(upstream.httpReceived.at(-1)).toMatchObject({
+        input: injected
+          ? [
+            { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'prompt' }] },
+            { type: 'function_call_output', call_id: 'call_1', output: expected },
+          ]
+          : [{ type: 'function_call_output', call_id: 'call_1', output: expected }],
+      });
     };
     await send('original-payload');
     expect(screen).not.toHaveBeenCalled();
@@ -840,7 +850,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     probe.mockRejectedValueOnce(new Error('tool probe failed'));
     await send('original-payload');
     probe.mockResolvedValue(true);
-    await send('folded-pointer');
+    await send('folded-pointer', false);
     current = false;
     await send('original-payload');
     expect(upstream.httpReceived).toHaveLength(6);
@@ -1126,7 +1136,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
       body: JSON.stringify({ model, input: [toolAudio] }),
     });
     expect(await response.json()).toMatchObject({ id: 'resp_http' });
-    expect(upstream.httpReceived.map(body => body.input)).toEqual([[toolAudio]]);
+    expect(upstream.httpReceived.map(body => body.input)).toEqual([withProduct([toolAudio])]);
   });
 
   it.each([
@@ -1168,7 +1178,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     await replay([toolAudio]);
     const omitted = { ...toolAudio, output: [{ type: 'input_text', text: '[Audio omitted: this model does not accept audio input.]' }] };
     expect(upstream.httpReceived.map(body => body.input)).toEqual(
-      mode === 'same' ? [[omitted], [omitted]] : [first, [toolAudio]],
+      mode === 'same' ? [withProduct([omitted]), withProduct([omitted])] : [withProduct(first), withProduct([toolAudio])],
     );
   });
 

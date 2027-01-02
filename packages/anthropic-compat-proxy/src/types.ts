@@ -170,6 +170,10 @@ export interface ProxyOptions {
   recoveryRules?: RecoveryRule[];
   host?: string;
   maxRequestBodyBytes?: number;
+  attestLocalRequestBodyLimit?: (
+    request: Pick<RequestTransformCtx, 'method' | 'url' | 'headers'>,
+    limit: { observedBytes: number; limitBytes: number; measurement: 'exact' | 'lower-bound' },
+  ) => string | undefined;
   oversizedRequestRecovery?: OversizedRequestRecovery;
   oversizedRequestCompactor?: OversizedRequestCompactor;
   requestSizeController?: RequestSizeController;

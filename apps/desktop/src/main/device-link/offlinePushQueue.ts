@@ -1,3 +1,5 @@
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline';
+
 export interface OfflinePushQueueItem {
   channel: string;
   payload: unknown;
@@ -54,15 +56,15 @@ export function createOfflinePushQueue(options: OfflinePushQueueOptions = {}): O
   const maxItems = options.maxItems ?? DEFAULT_MAX_ITEMS;
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
-  const now = options.now ?? Date.now;
+  const now = options.now ?? (() => performance.now());
   const autoSweep = options.now === undefined || options.now === Date.now;
   const estimateBytes = options.estimateBytes ?? defaultEstimateBytes;
   const byDevice = new Map<string, DevicePushBucket>();
-  let sweepTimer: ReturnType<typeof setTimeout> | null = null;
+  let sweepTimer: (() => void) | null = null;
 
   const clearSweepTimer = (): void => {
     if (sweepTimer !== null) {
-      clearTimeout(sweepTimer);
+      sweepTimer();
       sweepTimer = null;
     }
   };
@@ -97,14 +99,12 @@ export function createOfflinePushQueue(options: OfflinePushQueueOptions = {}): O
       if (head && head.queuedAt < earliestQueuedAt) earliestQueuedAt = head.queuedAt;
     }
     if (!Number.isFinite(earliestQueuedAt)) return;
-    const delayMs = Math.max(1, earliestQueuedAt + ttlMs - now() + 1);
-    sweepTimer = setTimeout(() => {
+    sweepTimer = scheduleUnrefDeadline(() => {
       sweepTimer = null;
       const cutoff = now() - ttlMs;
       for (const deviceId of [...byDevice.keys()]) pruneBucket(deviceId, cutoff);
       scheduleSweep();
-    }, delayMs);
-    (sweepTimer as { unref?: () => void }).unref?.();
+    }, earliestQueuedAt + ttlMs + 1, now);
   };
 
   const prune = (deviceId: string): DevicePushBucket | undefined => {

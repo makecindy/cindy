@@ -1,3 +1,4 @@
+import type { TurnStopTrigger } from '@cindy/maker-shared/turn-end';
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
@@ -158,7 +159,7 @@ interface UseCCAgentChatReturn {
     },
   ) => Promise<boolean>;
   steerQueuedMessage: (clientId: string) => Promise<boolean>;
-  stopSession: () => void;
+  stopSession: (trigger: TurnStopTrigger) => void;
   clearSession: () => void;
   clearError: () => Promise<boolean>;
   cancelUsageLimitWait: () => void;
@@ -166,7 +167,7 @@ interface UseCCAgentChatReturn {
     confirmedRecoveryClientId?: string,
     expected?: { expectedQueueHeadClientId: string; expectedSwitchRevision: number },
   ) => Promise<void>;
-  continueAfterSilentStop: () => void;
+  continueAfterSilentStop: () => Promise<void>;
   insertSystemCard: (
     cardType: 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'cmd' | 'learn',
     data?: Record<string, unknown>,
@@ -183,6 +184,7 @@ interface UseCCAgentChatReturn {
   outputLimit: OutputLimitDetails | null;
   errorIsRecoverable: boolean;
   errorRetryText: string | null;
+  activeTurnRecovery: boolean;
   queueHeadRetry: boolean;
   inputNotDispatched: boolean;
   blockedQueueHeadClientId: string | null;
@@ -564,9 +566,9 @@ export function useCCAgentChat(
     [sessionId],
   );
 
-  const stopSession = useCallback(() => {
+  const stopSession = useCallback((trigger: TurnStopTrigger) => {
     if (!sessionId) return;
-    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true, stopTrigger: trigger });
   }, [sessionId]);
 
   const clearSession = useCallback(() => {
@@ -584,10 +586,9 @@ export function useCCAgentChat(
     makerChatStore.cancelUsageLimitWait(sessionId);
   }, [sessionId]);
 
-  const continueAfterSilentStop = useCallback(() => {
-    if (!sessionId) return;
-    makerChatStore.continueAfterSilentStop(sessionId);
-  }, [sessionId]);
+  const continueAfterSilentStop = useCallback((): Promise<void> => (
+    sessionId ? makerChatStore.continueAfterSilentStop(sessionId) : Promise.resolve()
+  ), [sessionId]);
 
   const retryLastError = useCallback((
     confirmedRecoveryClientId?: string,
@@ -961,6 +962,7 @@ export function useCCAgentChat(
     outputLimit: lightState.error ? (lightState.outputLimit ?? null) : null,
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
+    activeTurnRecovery: lightState.activeTurnRecovery,
     queueHeadRetry: lightState.queueHeadRetry,
     inputNotDispatched: lightState.inputNotDispatched,
     blockedQueueHeadClientId: lightState.blockedQueueHeadClientId,

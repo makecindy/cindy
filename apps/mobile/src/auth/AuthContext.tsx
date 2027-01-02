@@ -164,6 +164,7 @@ import { clearAllMobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { clearComposerDrafts } from '@/session/composerDraftStore';
 import { clearSyncedComposerDrafts } from '@/session/syncedComposerDraftStore';
 import { clearPersistedMessageReadingPositions } from '@/session/messageReadingPosition';
+import { clearPersistedBotGroupDrafts } from '@/session/botGroupDraftStore';
 import { clearAllMobileVoiceCredentials } from '@/session/mobileVoiceCredentialStore';
 import { clearMobileSpeakerFilterForAccount, retryPendingMobileSpeakerFilterCleanup } from '@/session/mobileSpeakerFilterStorage';
 import {
@@ -468,6 +469,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const pendingPersonalLoginRef = useRef<{
     outcome: Extract<LoginOutcome, { status: 'ok' }>;
     realm: AuthRegion;
+    newAccount?: boolean;
   } | null>(null);
   const accountDeletionReceiptRealmRef = useRef<AuthRegion | null>(null);
   const pendingAccountDeletionRestoredRef = useRef(false);
@@ -1102,7 +1104,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           : null;
         assertLoginFlowCurrent(expectedLoginFlowEpoch);
         if (discovery && providers) {
-          pendingPersonalLoginRef.current = { outcome, realm: personalRealm };
+          pendingPersonalLoginRef.current = {
+            outcome,
+            realm: personalRealm,
+            newAccount: Boolean(options.newAccount || pendingNewAccountOnboardingRef.current),
+          };
           updateLoginState(reduceAuthFlow(loginStateRef.current, {
             type: 'realm-switch-required',
             targetRegion: discovery.region,
@@ -2338,6 +2344,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               throw authCodeError('INVALID_AUTH_ACTION');
             }
             if (confirmation.personalLoginAvailable) {
+              pendingNewAccountOnboardingRef.current = false;
               pendingAccountTokenRef.current = null;
               pendingAccountRefreshTokenRef.current = null;
               pendingAccountMembershipsRef.current = [];
@@ -2380,6 +2387,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               pendingAuthRealmRef.current = personal.realm;
               await acceptOutcome(personal.outcome, did, expectedLoginFlowEpoch, {
                 skipOrganizationDiscovery: true,
+                ...(personal.newAccount ? { newAccount: true } : {}),
               });
               return true;
             }
@@ -2730,6 +2738,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             code === 'AUTH_FLOW_SUPERSEDED' ||
             code === 'USER_CANCELLED'
           ) {
+            pendingNewAccountOnboardingRef.current = false;
             pendingAccountTokenRef.current = null;
             pendingAccountRefreshTokenRef.current = null;
             pendingAccountMembershipsRef.current = [];
@@ -3134,6 +3143,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (loginFlowEpochRef.current === cancelledEpoch) setIsBusy(false);
     }
     if (loginFlowEpochRef.current !== cancelledEpoch) return;
+    pendingNewAccountOnboardingRef.current = false;
     pendingAccountTokenRef.current = null;
     pendingAccountRefreshTokenRef.current = null;
     pendingAccountMembershipsRef.current = [];
@@ -3182,6 +3192,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     applyUser(null);
     updateLoginState(null);
     setAccountDeletionRestored(false);
+    pendingNewAccountOnboardingRef.current = false;
     pendingAccountTokenRef.current = null;
     pendingAccountRefreshTokenRef.current = null;
     pendingAccountMembershipsRef.current = [];
@@ -3235,6 +3246,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearComposerDrafts().catch(() => undefined),
         clearSyncedComposerDrafts().catch(() => undefined),
         clearPersistedMessageReadingPositions().catch(() => undefined),
+        clearPersistedBotGroupDrafts(cleanupAccountKey || undefined).catch(() => undefined),
         clearRemoteResourceCache().catch(() => undefined),
         clearPersistedDeviceDirectoryCache().catch(() => undefined),
         clearPersistedAutomationsCache().catch(() => undefined),
@@ -3307,6 +3319,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       oauthCancelledRef.current = true;
       loginInitializationRef.current = null;
       const epoch = ++loginFlowEpochRef.current;
+      pendingNewAccountOnboardingRef.current = false;
       pendingAccountTokenRef.current = null;
       pendingAccountRefreshTokenRef.current = null;
       pendingAccountMembershipsRef.current = [];

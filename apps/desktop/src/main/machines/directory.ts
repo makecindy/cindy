@@ -1,4 +1,5 @@
 import type { ProviderLocalLoadDeps } from '../provider-group/localLoad.js';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { MACHINE_STATUS_CHANNEL, parseMachineStatus, type MachineStatus } from '@cindy/device-link';
 import type { DeviceLinkDeviceView, DeviceLinkWolStatusSnapshot } from '../../shared/deviceLinkIpc.js';
@@ -24,6 +25,7 @@ export interface ComputerMachine {
   modelLabel: string | null;
   osVersion: string | null;
   availability: MachineAvailability;
+  unreachableReason?: 'app_not_running';
   status: MachineStatus | null;
   wol?: {
     canWake: boolean;
@@ -98,7 +100,7 @@ async function probeSsh(host: Awaited<ReturnType<MachineDirectoryDeps['listSsh']
   }
 }
 
-async function probe(device: DeviceLinkDeviceView, deps: MachineDirectoryDeps): Promise<Pick<ComputerMachine, 'availability' | 'status'>> {
+async function probe(device: DeviceLinkDeviceView, deps: MachineDirectoryDeps): Promise<Pick<ComputerMachine, 'availability' | 'unreachableReason' | 'status'>> {
   if (device.isSelf) return { availability: 'available', status: await deps.readLocal() };
   if (!device.online) return { availability: 'offline', status: null };
   if (!device.remoteControlEnabled) return { availability: 'remote_control_off', status: null };
@@ -108,6 +110,7 @@ async function probe(device: DeviceLinkDeviceView, deps: MachineDirectoryDeps): 
     const status = parseMachineStatus(value);
     return status ? { availability: 'available', status } : { availability: 'update_required', status: null };
   } catch (error) {
+    if (isPeerAppNotRunningError(error)) return { availability: 'unreachable', unreachableReason: 'app_not_running', status: null };
     return { availability: /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY/.test(message(error)) ? 'update_required' : 'unreachable', status: null };
   }
 }

@@ -29,13 +29,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
-  checkAccountLeave,
-  promptRunningTaskInterruption,
-  type AccountLeaveCheck,
-  type AccountLeaveIntent,
+  runAccountLeave,
 } from '@/lib/accountLeaveNotice';
 import { toast } from '@/lib/toast';
-import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
+import { hostProfileHoldI18nKey } from '@/utils/ipcError';
 import type { DesktopSavedAccount } from '@/lib/authService';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { shouldLabelRegion } from '../../../shared/regionCode';
@@ -80,7 +77,7 @@ function AccountMenuAvatar({ account }: { account: DesktopSavedAccount }) {
 }
 
 export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSectionProps) {
-  const { user, mode, dataOwnerId, isCanary, listAccounts, syncAccounts, switchAccount } =
+  const { user, mode, dataOwnerId, isCanary, listAccounts, syncAccounts, switchAccount, prepareAddAccount } =
     useAuth();
   const confirmDialog = useOptionalConfirmDialog();
   const navigate = useNavigate();
@@ -162,7 +159,10 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     if (addingAccount) return;
     setAddingAccount(true);
     try {
-      if ((await checkLocalLeave('add-account')) === 'cancelled') return;
+      if (!await runAccountLeave({
+        action: { leaveAction: 'add-account' }, confirm: confirmDialog?.confirm, t,
+        commit: async options => { if (options) await prepareAddAccount(options); },
+      })) return;
       await navigate('/add-account', {
         state: { returnTo: `${location.pathname}${location.search}` },
       });
@@ -201,11 +201,6 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     }
   };
 
-  const confirmRunningTaskInterruption = async (): Promise<boolean> =>
-    confirmDialog ? promptRunningTaskInterruption(confirmDialog.confirm, t) : false;
-
-  const checkLocalLeave = (intent: AccountLeaveIntent): Promise<AccountLeaveCheck> =>
-    checkAccountLeave(confirmDialog?.confirm, t, intent);
 
   const switchSavedAccount = async (account: DesktopSavedAccount) => {
     if (
@@ -216,29 +211,23 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     )
       return;
     setSwitchingAccountKey(account.accountKey);
-    let progressToast: string | undefined;
     try {
-      const localCheck = await checkLocalLeave('switch');
-      if (localCheck === 'cancelled') return;
-      progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
-      try {
-        await switchAccount(account.accountKey);
-      } catch (error) {
-        if (extractIpcError(error)?.code !== 'RUNNING_TURNS_CONFIRMATION_REQUIRED') throw error;
-        if (progressToast) {
-          toast.dismiss(progressToast);
-          progressToast = undefined;
-        }
-        const confirmed = localCheck === 'confirmed' || (await confirmRunningTaskInterruption());
-        if (!confirmed) return;
-        progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
-        await switchAccount(account.accountKey, { interruptConfirmed: true });
-      }
+      if (!await runAccountLeave({
+        action: { leaveAction: 'switch', accountKey: account.accountKey }, confirm: confirmDialog?.confirm, t,
+        commit: async options => {
+          const progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
+          try {
+            if (options) await switchAccount(account.accountKey, options);
+            else await switchAccount(account.accountKey);
+          } finally {
+            if (progressToast) toast.dismiss(progressToast);
+          }
+        },
+      })) return;
     } catch (error) {
       const holdKey = hostProfileHoldI18nKey(error);
       toast.error(t(holdKey ?? 'sidebar.accountSwitcher.switchFailed'));
     } finally {
-      if (progressToast) toast.dismiss(progressToast);
       setSwitchingAccountKey(null);
     }
   };

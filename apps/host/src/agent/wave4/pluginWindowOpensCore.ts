@@ -52,6 +52,14 @@ interface ActiveCall {
 }
 
 const UNAVAILABLE = { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'The original Cindy window is unavailable' };
+const UNSUPPORTED_MOBILE = { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'This Host cannot open a desktop window from a phone plugin page' };
+
+function hasMobilePageId(payload: unknown): boolean {
+  return Boolean(
+    payload && typeof payload === 'object' && 'mobilePageId' in payload &&
+      (payload as { mobilePageId?: unknown }).mobilePageId !== undefined,
+  );
+}
 
 export function createHostPluginWindowOpens(ports: HostPluginWindowOpensPorts): HostPluginWindowOpens {
   let active: ActiveCall | null = null;
@@ -145,10 +153,16 @@ export function createHostPluginWindowOpens(ports: HostPluginWindowOpensPorts): 
 
   return {
     handleScheduleRequest: (id, payload, call) =>
-      run(id, call, true, () => schedule.handleRequest(id, payload), UNAVAILABLE),
+      hasMobilePageId(payload)
+        ? UNSUPPORTED_MOBILE
+        : run(id, call, true, () => schedule.handleRequest(id, payload), UNAVAILABLE),
     handleTaskViewRequest: (id, payload, call) =>
-      run(id, call, false, () => taskView.handleRequest(id, payload), UNAVAILABLE),
+      hasMobilePageId(payload)
+        ? UNSUPPORTED_MOBILE
+        : run(id, call, false, () => taskView.handleRequest(id, payload), UNAVAILABLE),
     handlePreviewRequest: (id, payload, call) =>
-      run(id, call, false, () => preview.handleRequest(id, payload), UNAVAILABLE),
+      hasMobilePageId(payload)
+        ? UNSUPPORTED_MOBILE
+        : run(id, call, false, () => preview.handleRequest(id, payload), UNAVAILABLE),
   };
 }

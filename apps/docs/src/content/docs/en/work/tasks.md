@@ -21,9 +21,22 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/closedTabs.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/lib/reopenClosedSidebarTab.ts"
+  - "apps/desktop/src/shared/appShortcuts.ts"
+  - "apps/desktop/src/main/git-review/commitOpsCore.ts"
+  - "apps/desktop/src/renderer/lib/commitFailurePrompt.ts"
+  - "apps/desktop/src/renderer/features/right-sidebar/plugins/review/ReviewRepoSelector.tsx"
+  - "apps/desktop/src/main/git-review/multiRepoCore.ts"
+  - "apps/desktop/src/main/git-review/ipc.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
   - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
+  - "apps/desktop/src/main/maker-ipc/memoryTidyChangesCore.ts"
+  - "apps/desktop/src/main/maker-ipc/globalMemoryTidy.ts"
+  - "apps/desktop/src/renderer/components/settings/MemorySection.tsx"
+  - "apps/desktop/src/renderer/components/settings/MemoryTidyRunDiff.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -34,6 +47,8 @@ sources:
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/WorktreeManager.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
+  - "apps/desktop/src/main/worktree/checkout.ts"
+  - "apps/desktop/src/main/worktree/checkoutCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
   - "apps/desktop/src/main/hook-control/session-runner.ts"
@@ -109,8 +124,15 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-27
-verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
+  - "apps/desktop/src/renderer/features/cc-agent/lib/bulkArchiveUndo.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useBulkSessionArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/hooks/useSessionGroupArchive.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionShareExportDialog.tsx"
+  - "apps/desktop/src/renderer/lib/sessionMarkdownExport.ts"
+  - "apps/desktop/src/main/sessionMarkdownSave.ts"
+  - "apps/desktop/src/shared/sessionMarkdownFileName.ts"
+verified: 2026-12-31
+verifiedRevision: 67b245a2283bc8b05c34e6f3fcdbd201b85ab8f3
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -118,6 +140,8 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 For long-running work across projects, see [Coordinate tasks across projects](/docs/en/work/parallel-tasks/) to learn how to report results, review them and take over unfinished work.
+
+On desktop, **Save and switch** stops before stashing changes in the parent repository if a submodule has uncommitted changes or untracked files. Handle those files in the submodule and try again.
 
 On desktop, the input box is centered by default in a new chat. To keep it at the bottom before and after sending your first message, choose **Bottom** under **Settings → Appearance → New chat input position**. Task suggestions or setup instructions appear above the input box. Scroll to see them in a smaller window.
 
@@ -156,7 +180,9 @@ The desktop and mobile apps each remember your choice for the project. For remot
 
 With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
 
-**Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry. If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
+**Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. You can also change the model or provider while the session is archived. It stays archived, and your choice takes effect with the next message. If recovery fails, follow the recovery prompt and retry. If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
+
+After archiving a group or multiple selected sessions in the desktop sidebar, the notice offers an **Undo** button for 8 seconds to restore only the sessions archived in that batch; sessions already restored, deleted, or archived again stay unchanged.
 
 If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
 
@@ -195,6 +221,10 @@ Cindy doesn’t guess when a project has lockfiles for several package managers 
 In a writable desktop task, open **Review** in the right sidebar and expand a file. Click a line number to add a comment. To quote a selection, select code within one side of a diff hunk, then click a line number in the selection. Use the old file for deletions and the new file for additions.
 
 Add comments across files and edit or remove them below the diff. **Send comments** sends one message to the current task and leaves your chat draft intact. Uncheck **Clear after sending** to keep the comments. If sending fails, check the task and retry. Comments stay in this window until cleared or the window reloads.
+
+## Reopen a closed right sidebar tab
+
+On desktop, press **Cmd+Shift+T** on macOS or **Ctrl+Shift+T** on Windows and Linux to reopen the most recently closed browser, file, media preview, or review tab in the current task. Press it repeatedly to restore up to 10 recently closed tabs in reverse order. If the right sidebar is collapsed and a closed tab is available, Cindy expands the sidebar and restores it. In group chats, this shortcut still toggles the topic list. You can change the shortcut in **Settings > Keyboard Shortcuts**.
 
 ## Continue a project task from chat
 
@@ -259,6 +289,16 @@ In desktop branch review for a local worktree task, select a local target indepe
 
 If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
 
+## Hand off a failed commit to the Agent
+
+When a commit from the desktop Review tab is rejected by a pre-commit check or Git hook, the failure notice shows the reason and offers **Fix with Agent**. Selecting it adds the condensed, redacted output to the current task’s composer without sending it, keeping any existing draft and attachments so you can review before sending.
+
+## Switch repositories in a multi-repository folder
+
+In a local desktop task whose project folder isn’t a Git or SVN repository itself, Cindy scans up to two levels below it for Git repositories. When two or more repositories are available, a repository selector appears at the top of **Review** (when only one is found and the task isn’t working in another repository, **Review** opens it directly without a selector). Each item shows the relative path, branch and changed file count when available, with a notice if the scan reached its limit or timed out.
+
+Before you manually pick a repository, if the task is already working in a worktree, deeper directory or another repository outside the scanned list, **Review** keeps following it and pins **Current task repository** (with name and branch) at the top of the selector so you can switch away and back at any time. Diffs, commit history, branch comparison, previews, opening files, staging, discarding, committing and pushing all follow the selected repository. Review comments, expanded states and commit drafts stay isolated per repository. Each task remembers its last chosen repository; if the list is truncated or timed out, Cindy keeps your selection and only falls back to the default when the directory is confirmed removed or no longer a repository. Switching is disabled while a Git write operation is running. SSH tasks, tasks on another computer and shared-task guests keep the existing single-repository view without a selector.
+
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
@@ -276,6 +316,10 @@ After the first reply finishes in your main one-to-one chat with a buddy, use **
 ## Merge queued messages
 
 In a local task on desktop, open a queued message’s menu and choose **Merge into previous message**. This option appears only when adjacent messages can be sent together. Replies to async questions stay queued separately, and consecutive merges do not cross them.
+
+## Edit the latest queued message with Up Arrow
+
+In a desktop task, press `↑` when the input box is completely empty (no text, chips, quotes or attachments) and you are not browsing history or editing another queued message. Cindy opens the latest editable queued message for editing with the caret at the end, matching **Edit** in the message menu. When no queued message is editable, `↑` browses input history as before. Pressing `↑` while editing a queued message leaves your edit in place.
 
 ## Collapse a long update
 
@@ -313,9 +357,11 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 
 - By default the task continues as soon as it arrives. To have it wait for your next message instead, clear **Continue automatically when it arrives** in the dialog; Cindy remembers your choice.
 - If a moved Pi task reports that its model source is disconnected, open the task on the destination computer, choose a connected source in the model picker, and select **Retry**. The original continuation is still at the front of the queue.
-- If the task is running, choose whether to move it when the current turn ends or to stop it now and move it. Sending a new message while it waits keeps the task where it is.
-- If the banner says the move was interrupted after the turn ended or stopped, check the reason it shows. If the other computer is offline or Cindy is undergoing maintenance, select **Try again** once it is available. To cancel the move, select **Keep it here**. If you lost permission to control the other computer, the task stays here. Restore access before starting a new move.
-- The model, reasoning effort and permission mode stay the same. If the other computer doesn’t have the same model, the task continues with one that is available, and the divider in the conversation says so.
+- If the task is running, choose whether to move it when the current turn ends or to stop it now and move it. Sending a new message while it waits keeps the task where it is. If messages are still queued, the task moves once they’re all done.
+- If another task is using the same folder, Cindy waits for it to finish and then moves the task. You can keep using the task while it waits.
+- Pick an offline computer marked **Wakes up automatically** and Cindy wakes it first, then moves the task once it’s online. This needs another Cindy computer online on the same local network.
+- If the banner says the move was interrupted after the turn ended or stopped, check the reason it shows. If files change while packing or the transfer drops, Cindy retries a few times on its own. If it still fails, select **Try again**. To cancel the move, select **Keep it here**. If you lost permission to control the other computer, the task stays here. Restore access before starting a new move.
+- The model, reasoning effort and permission mode stay the same, and the other computer doesn’t need to have the same model. Without it, the task first keeps using the model from the original computer, which needs remote control turned on and has to stay on and online. Otherwise it switches to a model for the same engine on the other computer, then to another engine there. The divider in the conversation says so. If no model is available, the task still moves and waits for you to choose one.
 - Automations and the goal attached to the task move with it and keep working on the new computer; on the original computer those automations are removed and the goal stops. Script automations and automations that run a command before starting, use a custom webhook, or send results to a configured Cindy group stay paused on the original computer. Teammate routines also stay there and skip the moved task when they run. The dialog lists what moves along and what stays.
 - Messages other tasks send to the original task are forwarded to the task on the new computer, and the sender is told the new address. Messages to the original task from an IM conversation, an official bot or a Feishu / Lark card get a reply saying which computer the task moved to. Share links are closed when the task moves.
 - When the project is a Git repository with a remote, only the code changes go: commits not yet pushed, staged and unstaged edits, new files, and the ignored files listed in `.worktreeinclude` (such as `.env`). If the other computer already has the same repository, the task gets a new worktree in it; otherwise the repository is cloned there first. Dependencies, build output and other files Git ignores stay behind, and the task reinstalls what it needs. If the other computer can’t get the repository (for example, it has no access), the whole project folder goes instead.
@@ -323,7 +369,7 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
 - If the destination computer declines the session, check its remote control permissions. If it’s low on space, free up space there. If the version is too old, update Cindy on both computers. Then try again.
 - If a self-hosted relay blocks attachments, check the relay settings and use a connection that supports attachments. Cindy won’t switch routes automatically.
-- If delivery is unconfirmed, wait for the destination computer to come online and look for the session there. Then select **Retry** on the original computer. Cindy checks the receipt first. The original session may stay locked until delivery is resolved.
+- If delivery is unconfirmed, the original session stays locked for now. While it’s open, Cindy checks the receipt on its own and continues once it’s clear. Select **Try again** to check right away.
 - If the move is cancelled, you can keep working on the original computer. On your phone, a moved task’s input box says it now continues on another computer.
 
 ## Dictate a message
@@ -335,6 +381,8 @@ On desktop, you can choose a different shortcut in **Settings > Voice Input**. O
 ## What if a group message stays gray?
 
 If a gray message in a desktop group chat says delivery hasn’t been confirmed yet, keep the message and avoid resending it. You can check the same group or topic on your phone to see whether the message has appeared. Its absence alone doesn’t mean delivery failed. If the message says an earlier message couldn’t be sent, check the earlier message for details.
+
+If the earlier message says “Not sent,” select **Retry**, or select **Delete** if you no longer want to send it. If Cindy couldn’t save the message locally before sending it, Cindy automatically resumes sending in order once it can write to local storage again.
 
 ## Start a thread from a message
 
@@ -350,7 +398,7 @@ If your buddy hands work to another session, click the title after **Handed to**
 
 In a buddy’s main chat on desktop, you’ll see **N waiting for you** above the message box when one of its topics or tasks needs an answer or permission. If a task fails, the same place shows **N failed**. Open it to pick an answer, add a condition, or choose **Allow once** or **Don't allow**. When you need to see images or read something long, choose **View images to choose** or **Open topic** to handle it there.
 
-If it says your choice isn’t confirmed as delivered yet, Cindy can’t tell whether it arrived. Let Cindy check again, or look at the result in the topic, before you submit it a second time.
+If the computer running the task is offline, you can still open the original topic and see content that has already loaded. Reconnect that computer to Cindy before checking the result. If delivery is still unconfirmed, wait for Cindy to check or look for the latest status in the topic. Submit again only if the original request is still waiting for your decision.
 
 ## Change a buddy’s main computer
 
@@ -366,6 +414,20 @@ In the desktop sidebar, click **Switch view style** next to the buddies heading 
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.
 
+## Review and undo buddy memory tidying changes
+
+Open **Settings → Personalization → Memory** and expand **Recent runs** under **Memory & skill tidying**. When a run changed text files inside a buddy’s `.cindy/memory/` or `.agents/skills/` folders, choose **View changes (N)** to inspect file-by-file diffs grouped by buddy. To revert that run, select **Undo** and confirm with **Undo tidying**: edited files return to their prior content, deleted files are restored, and newly added files are removed.
+
+Cindy keeps detailed change records for the **5 most recent** runs that modified files. Older runs remain in the list without diff or undo actions. Undo isn’t available, or skips specific files, in the following cases:
+
+- Undo runs per buddy as a whole: before writing anything, Cindy verifies every changed file for that buddy. If any file was edited, deleted, or recreated after tidying, or hits a symbolic link, that buddy is skipped completely without modifying its files (so content moved between files is never lost), and the blocking files are listed. Other buddies in the same run are unaffected. Verified buddies are restored in order (deleted files first, then modified files, then added files removed); if a write fails or the account switches mid-way, already-restored files for that buddy are rolled back to their pre-undo state (without overwriting newer external edits or marking the run undone).
+- If a buddy already had a task running when tidying started, had other activity during the run, or its running state or activity couldn’t be verified, you can still view its changes, but undo isn’t offered for that buddy.
+- If any file for a buddy is larger than 128 KiB, exceeds the 1 MiB per-run recording limit, involves a binary, non-UTF-8, hidden file, or symbolic link, or if a snapshot hit the scan limit, you can still inspect the recorded changes (hidden files record metadata only without storing content and don’t block undo when unchanged; uncertain additions or deletions are omitted when truncated), but undo isn’t offered for that buddy as a whole.
+- If pre-tidying content couldn’t be captured, tidying still runs and the entry shows **No change record available**.
+- Each run can be undone only once, and tidying and undo can’t run at the same time.
+- If a buddy was deleted, its project folder is missing or moved, or a path hits a symbolic link, undo stops or skips those files rather than writing elsewhere.
+- When connected to an older Host that doesn’t support change records, view and undo buttons are hidden.
+
 ## Remove empty local projects
 
 Open any local project’s settings in the sidebar and choose **Remove empty local projects**. Each entry shows **No sessions** or **Archived sessions only**. Active sessions hidden by filters still count.
@@ -377,3 +439,7 @@ Select projects and choose **Review selection**. Check the folder paths and choo
 Open Settings → General → Collaboration → Buddy main chat rotation. Enter a current context token limit and save. Leave it blank to disable this condition. When the underlying session has no current reading, message count, size and age still apply. Rotation preserves the chat, history, schedules and bindings.
 
 Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.
+
+## Export a session
+
+Open a local session’s menu on desktop and choose **Export session…**. Keep **Session bundle** to save a `.cshare` package for another Cindy desktop, or switch to **Markdown text** to save your messages and AI replies as a `.md` file without tool logs, reasoning, or image files.

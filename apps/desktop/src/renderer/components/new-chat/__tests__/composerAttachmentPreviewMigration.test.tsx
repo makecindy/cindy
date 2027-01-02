@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { useEffect, useState } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -60,6 +60,37 @@ function waitForThumb(name: string, expected: string) {
   return waitFor(() => {
     const thumb = document.querySelector<HTMLImageElement>(`img[alt="${name}"]`);
     expect(thumb?.getAttribute('src')).toContain(expected);
+  });
+}
+
+async function showImage(src: string) {
+  await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(src));
+  loadImage(lightboxImage());
+}
+
+async function openImage(name: string, src: string) {
+  fireEvent.click(screen.getByRole('button', { name: `Preview ${name}` }));
+  await showImage(src);
+}
+
+async function nextImage(src: string) {
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('attachmentPreview.next') }));
+  await showImage(src);
+}
+
+function annotate() {
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.media.annotate') }));
+}
+
+async function saveAnnotation(switchKey?: 'ArrowLeft' | 'ArrowRight') {
+  if (switchKey) {
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: switchKey });
+    });
+  }
+  const dialog = switchKey ? await screen.findByRole('alertdialog') : null;
+  await act(async () => {
+    fireEvent.click((dialog ? within(dialog) : screen).getByRole('button', { name: i18n.t('chat.media.annotateSave') }));
   });
 }
 
@@ -289,4 +320,85 @@ it('keeps left and right attachment switching working across migration', async (
   await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(OTHER_URL));
   fireEvent.click(screen.getByRole('button', { name: i18n.t('attachmentPreview.previous') }));
   await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(OLD_URL));
+});
+
+const A_URL = 'cindy-media://blobs/gallery-a.png';
+const B_URL = 'cindy-media://blobs/gallery-b.png';
+const C_URL = 'cindy-media://blobs/gallery-c.png';
+const D_URL = 'cindy-media://blobs/gallery-d.png';
+
+function galleryHarness(initial: AttachedFile[], migrated = initial) {
+  const onUpdate = vi.fn();
+  const { gate, release } = deferredGate();
+  render(<Harness initial={initial} migrated={migrated} gate={gate} onUpdate={onUpdate} />);
+  return { onUpdate, gate, release };
+}
+
+it('keeps a saved second-image annotation and adds another stroke after returning', async () => {
+  const a = imageFile('a', 'a.png', A_URL);
+  const b = imageFile('b', 'b.png', B_URL);
+  const { onUpdate } = galleryHarness([a, b]);
+  await openImage('a.png', A_URL);
+  await nextImage(B_URL);
+  annotate();
+  drawStroke({ x: 20, y: 20 }, { x: 100, y: 50 });
+  await saveAnnotation('ArrowLeft');
+  await showImage(A_URL);
+  await nextImage(B_URL);
+  annotate();
+  expect(committedStrokes()).toHaveLength(1);
+  drawStroke({ x: 150, y: 60 }, { x: 180, y: 80 });
+  expect(committedStrokes()).toHaveLength(2);
+  await saveAnnotation();
+  await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(2));
+  expect(onUpdate.mock.calls[1]?.[0]).toBe('b');
+  const strokes = onUpdate.mock.calls[1]?.[1].annotationStrokes as Array<{ points: Array<{ x: number }> }>;
+  expect(strokes).toHaveLength(2);
+  expect(strokes[0]?.points[0]?.x).toBeCloseTo(0.1, 5);
+});
+
+it('keeps an unsaved stroke when an external annotation update and URL migration arrive', async () => {
+  const a = imageFile('a', 'a.png', A_URL);
+  const b = imageFile('b', 'b.png', B_URL);
+  const external = { ...b, url: C_URL, annotationStrokes: [
+    { points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.5 }] },
+    { points: [{ x: 0.6, y: 0.6 }, { x: 0.7, y: 0.7 }] },
+  ] };
+  const { onUpdate, gate, release } = galleryHarness([a, b], [a, external]);
+  await openImage('a.png', A_URL);
+  await nextImage(B_URL);
+  annotate();
+  drawStroke({ x: 20, y: 20 }, { x: 100, y: 50 });
+  await act(async () => {
+    release();
+    await gate;
+  });
+  await waitForThumb('b.png', C_URL);
+  expect(lightboxImage().getAttribute('src')).toBe(B_URL);
+  expect(committedStrokes()).toHaveLength(1);
+  await saveAnnotation();
+  await waitFor(() => expect(onUpdate).toHaveBeenCalledOnce());
+  expect(onUpdate.mock.calls[0]?.[0]).toBe('b');
+  expect(onUpdate.mock.calls[0]?.[1].annotationStrokes).toHaveLength(1);
+});
+
+it('keeps the current image when the list is reordered, added to, or loses that image', async () => {
+  const a = imageFile('a', 'a.png', A_URL);
+  const b = imageFile('b', 'b.png', B_URL);
+  const c = imageFile('c', 'c.png', C_URL);
+  const d = imageFile('d', 'd.png', D_URL);
+  const { onUpdate, gate, release } = galleryHarness([a, b, c], [c, d, a]);
+  await openImage('a.png', A_URL);
+  await nextImage(B_URL);
+  await act(async () => {
+    release();
+    await gate;
+  });
+  await waitForThumb('d.png', D_URL);
+  expect(lightboxImage().getAttribute('src')).toBe(B_URL);
+  annotate();
+  drawStroke({ x: 20, y: 20 }, { x: 100, y: 50 });
+  await saveAnnotation();
+  await waitFor(() => expect(onUpdate).toHaveBeenCalledOnce());
+  expect(onUpdate.mock.calls[0]?.[0]).toBe('b');
 });

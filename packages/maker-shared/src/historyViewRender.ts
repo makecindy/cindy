@@ -240,8 +240,9 @@ export function renderHistoryView<T extends HistoryMessageSource, TItem>(options
           chainStart--;
         }
         if (beforeWork < chainStart) {
-          const moved = rows.splice(chainStart, current - chainStart + 1);
-          rows.splice(beforeWork, 0, ...moved);
+          const moved = rows.slice(chainStart, current + 1);
+          rows.copyWithin(beforeWork + moved.length, beforeWork, chainStart);
+          for (const [offset, movedRow] of moved.entries()) rows[beforeWork + offset] = movedRow;
         }
       }
     }

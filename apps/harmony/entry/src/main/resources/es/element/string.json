@@ -241,6 +241,10 @@
       "value": "Detener"
     },
     {
+      "name": "stopping",
+      "value": "Deteniendo…"
+    },
+    {
       "name": "resume",
       "value": "Reanudar la cola"
     },
@@ -2506,6 +2510,14 @@
     {
       "name": "feedback_send_receipt",
       "value": "Esperando confirmación de entrega"
+    },
+    {
+      "name": "feedback_stop_not_delivered",
+      "value": "No se pudo enviar la detención al ordenador. Es posible que la tarea siga ejecutándose."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "Esta solicitud ha caducado o se gestionó en otro dispositivo"
     },
     {
       "name": "feedback_send_not_received",

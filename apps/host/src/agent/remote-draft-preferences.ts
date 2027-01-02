@@ -14,7 +14,10 @@ import { normalizeBotModelChain } from '../../../desktop/src/shared/botModelChai
 import {
   isExpandedModelGroupId,
   sanitizeLocalDraftModelGroupSelection,
+  sanitizeModelGroupSelection,
 } from '../../../desktop/src/shared/modelGroups.js';
+import { normalizeCompanionModelRoute } from '@cindy/maker-shared/model-route';
+import type { AppDefaultModelOverlay } from '../../../desktop/src/shared/appDefaultModelSelection.js';
 import {
   isPluginEngineEffort,
   isPluginEnginePermissionModeId,
@@ -28,13 +31,19 @@ import {
 import { ownerScopedPath, isOwnerBoundaryPending } from '../../../desktop/src/main/ownerContext.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createAsyncJsonSettings } from './async-json-settings.js';
+import {
+  mergeWindowNewMakerDefaults,
+  type HostNewMakerDraftRecord,
+} from './windowPreferencesMigrationCore.js';
 
-const emptySnapshot = (): NewMakerDraftSnapshot => ({
+const emptySnapshot = (): HostNewMakerDraftRecord => ({
   worktreeEnabled: true,
   worktreeMode: 'on-demand',
   lastByVendor: {},
   fastModeByModel: {},
   effortByModel: {},
+  providerModelMemory: {},
+  agentDeviceModelMemory: {},
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -99,7 +108,33 @@ function normalizeBuiltInRoute(raw: unknown): NewMakerDraftSnapshot['selectedRou
     : undefined;
 }
 
-function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
+function normalizeProviderMemory(raw: unknown): ProviderModelMemorySnapshot {
+  const out: ProviderModelMemorySnapshot = {};
+  if (!isRecord(raw)) return out;
+  for (const [key, entry] of Object.entries(raw)) {
+    if (!isRecord(entry) || !isStringRecord(entry.effortByModel) || !isFastRecord(entry.fastByModel) ||
+      (entry.thinkingByModel !== undefined && !isBooleanRecord(entry.thinkingByModel))) continue;
+    out[key] = {
+      effortByModel: entry.effortByModel,
+      fastByModel: entry.fastByModel,
+      ...(entry.thinkingByModel !== undefined ? { thinkingByModel: entry.thinkingByModel } : {}),
+    };
+  }
+  return out;
+}
+
+function normalizeOverlay(raw: unknown): AppDefaultModelOverlay | undefined {
+  if (!isRecord(raw)) return undefined;
+  const rawPluginModel = isRecord(raw.pluginModel) ? raw.pluginModel : null;
+  const modelGroupId = typeof raw.modelGroupId === 'string' && raw.modelGroupId.trim()
+    && raw.modelGroupId.trim().length <= 64 ? raw.modelGroupId.trim() : null;
+  const pluginModel = rawPluginModel && typeof rawPluginModel.pluginId === 'string' && rawPluginModel.pluginId.trim()
+    && typeof rawPluginModel.modelId === 'string' && rawPluginModel.modelId.trim()
+    ? { pluginId: rawPluginModel.pluginId.trim(), modelId: rawPluginModel.modelId.trim() } : null;
+  return { modelGroupId, pluginModel };
+}
+
+function normalizeSnapshot(raw: unknown): HostNewMakerDraftRecord {
   if (!isRecord(raw)) return emptySnapshot();
   const lastByVendor: NewMakerDraftSnapshot['lastByVendor'] = {};
   if (isRecord(raw.lastByVendor)) {
@@ -117,24 +152,24 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
       };
     }
   }
-  const providerModelMemory: ProviderModelMemorySnapshot = {};
-  if (isRecord(raw.providerModelMemory)) {
-    for (const [key, entry] of Object.entries(raw.providerModelMemory)) {
-      if (!isRecord(entry) || !isStringRecord(entry.effortByModel) || !isFastRecord(entry.fastByModel) ||
-        (entry.thinkingByModel !== undefined && !isBooleanRecord(entry.thinkingByModel))) continue;
-      providerModelMemory[key] = {
-        effortByModel: entry.effortByModel,
-        fastByModel: entry.fastByModel,
-        ...(entry.thinkingByModel !== undefined ? { thinkingByModel: entry.thinkingByModel } : {}),
-      };
+  const providerModelMemory = normalizeProviderMemory(raw.providerModelMemory);
+  const agentDeviceModelMemory: Record<string, ProviderModelMemorySnapshot> = {};
+  if (isRecord(raw.agentDeviceModelMemory)) {
+    for (const [deviceId, entry] of Object.entries(raw.agentDeviceModelMemory)) {
+      const parsed = normalizeProviderMemory(entry);
+      if (Object.keys(parsed).length > 0) agentDeviceModelMemory[deviceId] = parsed;
     }
   }
   const selectedRoute = normalizeBuiltInRoute(raw.selectedRoute);
-  const selectedModelGroup = sanitizeLocalDraftModelGroupSelection(raw.selectedModelGroup);
+  const selectedAppDefaultRoute = normalizeCompanionModelRoute(raw.selectedAppDefaultRoute);
+  const selectedOverlay = normalizeOverlay(raw.selectedOverlay);
+  const selectedModelGroup = sanitizeModelGroupSelection(raw.selectedModelGroup);
   const selectedPluginEngine = sanitizeRemoteSelectedPluginEngine(raw.selectedPluginEngine);
   const permissionMode = isPersistableDraftPermissionMode(raw.permissionMode) ? raw.permissionMode : undefined;
   return {
     ...(selectedRoute ? { selectedRoute } : {}),
+    ...(selectedAppDefaultRoute ? { selectedAppDefaultRoute } : {}),
+    ...(selectedOverlay ? { selectedOverlay } : {}),
     ...(selectedModelGroup ? { selectedModelGroup } : {}),
     ...(permissionMode ? { permissionMode } : {}),
     ...(selectedPluginEngine ? { selectedPluginEngine } : {}),
@@ -143,13 +178,16 @@ function normalizeSnapshot(raw: unknown): NewMakerDraftSnapshot {
     fastModeByModel: isFastRecord(raw.fastModeByModel) ? raw.fastModeByModel : {},
     effortByModel: isStringRecord(raw.effortByModel) ? raw.effortByModel : {},
     providerModelMemory,
+    agentDeviceModelMemory,
     worktreeEnabled: raw.worktreeEnabled === undefined || raw.worktreeEnabled === true,
     ...(raw.worktreeEnabled === undefined || (raw.worktreeEnabled === true && raw.worktreeMode === 'on-demand')
       ? { worktreeMode: 'on-demand' as const } : {}),
+    ...(raw.worktreeCustomized === true ? { worktreeCustomized: true as const } : {}),
+    ...(raw.windowImported === true ? { windowImported: true as const } : {}),
   };
 }
 
-const store = createAsyncJsonSettings<NewMakerDraftSnapshot>({
+const store = createAsyncJsonSettings<HostNewMakerDraftRecord>({
   filePath: () => ownerScopedPath('host-new-maker-defaults.json'),
   defaults: emptySnapshot,
   normalize: normalizeSnapshot,
@@ -157,7 +195,7 @@ const store = createAsyncJsonSettings<NewMakerDraftSnapshot>({
   label: 'Host New Maker draft preferences',
 });
 
-let loaded: { scope: string; snapshot: NewMakerDraftSnapshot } | null = null;
+let loaded: { scope: string; snapshot: HostNewMakerDraftRecord } | null = null;
 
 function currentScope(): string {
   if (isOwnerBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account is changing');
@@ -168,7 +206,7 @@ function assertScope(scope: string): void {
   if (currentScope() !== scope) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
 }
 
-function adopt(scope: string, snapshot: NewMakerDraftSnapshot): void {
+function adopt(scope: string, snapshot: HostNewMakerDraftRecord): void {
   loaded = { scope, snapshot };
   setProviderModelMemoryCache(snapshot.providerModelMemory ?? {});
   setNewMakerDraftCache(snapshot, scope);
@@ -197,10 +235,57 @@ export async function getHostNewTaskDraftSelection(agent: 'claude-code' | 'codex
   return getNewTaskDraftSelection(currentScope(), agent);
 }
 
+export interface HostWindowDefaultsSnapshot {
+  selectedRoute: NewMakerDraftSnapshot['selectedRoute'] | null;
+  selectedAppDefaultRoute: NewMakerDraftSnapshot['selectedAppDefaultRoute'] | null;
+  selectedOverlay: NonNullable<NewMakerDraftSnapshot['selectedOverlay']>;
+  selectedModelGroup: NewMakerDraftSnapshot['selectedModelGroup'] | null;
+  permissionMode: string | null;
+  selectedPluginEngine: NewMakerDraftSnapshot['selectedPluginEngine'] | null;
+  lastByVendor: NewMakerDraftSnapshot['lastByVendor'];
+  modelChosenByVendor: NonNullable<NewMakerDraftSnapshot['modelChosenByVendor']>;
+  fastModeByModel: NewMakerDraftSnapshot['fastModeByModel'];
+  effortByModel: NewMakerDraftSnapshot['effortByModel'];
+  providerModelMemory: NonNullable<NewMakerDraftSnapshot['providerModelMemory']>;
+  agentDeviceModelMemory: NonNullable<NewMakerDraftSnapshot['agentDeviceModelMemory']>;
+  worktreeEnabled: boolean;
+  worktreeMode: NewMakerDraftSnapshot['worktreeMode'] | null;
+  worktreeCustomized: boolean;
+  windowImported: boolean;
+}
+
+function toWindowDefaultsSnapshot(record: HostNewMakerDraftRecord): HostWindowDefaultsSnapshot {
+  return structuredClone({
+    selectedRoute: record.selectedRoute ?? null,
+    selectedAppDefaultRoute: record.selectedAppDefaultRoute ?? null,
+    selectedOverlay: record.selectedOverlay ?? { modelGroupId: null, pluginModel: null },
+    selectedModelGroup: record.selectedModelGroup ?? null,
+    permissionMode: record.permissionMode ?? null,
+    selectedPluginEngine: record.selectedPluginEngine ?? null,
+    lastByVendor: record.lastByVendor ?? {},
+    modelChosenByVendor: record.modelChosenByVendor ?? {},
+    fastModeByModel: record.fastModeByModel ?? {},
+    effortByModel: record.effortByModel ?? {},
+    providerModelMemory: record.providerModelMemory ?? {},
+    agentDeviceModelMemory: record.agentDeviceModelMemory ?? {},
+    worktreeEnabled: record.worktreeEnabled !== false,
+    worktreeMode: record.worktreeMode ?? null,
+    worktreeCustomized: record.worktreeCustomized === true,
+    windowImported: record.windowImported === true,
+  });
+}
+
+export async function getHostNewMakerDraftSnapshot(): Promise<HostWindowDefaultsSnapshot> {
+  const scope = currentScope();
+  await loadSnapshot();
+  assertScope(scope);
+  return toWindowDefaultsSnapshot(loaded!.snapshot);
+}
+
 let updates = Promise.resolve();
-function serializeDraftUpdate(work: () => Promise<void>): Promise<void> {
+function serializeDraftUpdate<T>(work: () => Promise<T>): Promise<T> {
   const run = updates.then(work);
-  updates = run.catch(() => {});
+  updates = run.then(() => undefined, () => undefined);
   return run;
 }
 
@@ -227,24 +312,98 @@ export function syncHostProviderModelMemory(raw: unknown, assertWrite: () => voi
   });
 }
 
-function mutate(change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
+function mutate(change: (next: HostNewMakerDraftRecord) => void, assertWritable?: () => void): Promise<void> {
   const scope = currentScope();
   return serializeDraftUpdate(async () => {
     assertScope(scope);
-    await updateStoredDraft(scope, change);
+    assertWritable?.();
+    await updateStoredDraft(scope, change, assertWritable);
   });
 }
 
-async function updateStoredDraft(scope: string, change: (next: NewMakerDraftSnapshot) => void): Promise<void> {
+async function updateStoredDraft(
+  scope: string,
+  change: (next: HostNewMakerDraftRecord) => void,
+  assertWritable?: () => void,
+): Promise<void> {
   const next = await store.update(current => {
     assertScope(scope);
+    assertWritable?.();
     const base = loaded?.scope === scope ? loaded.snapshot : current;
     const copy = structuredClone(base);
     change(copy);
     return { next: copy, result: copy };
-  });
+  }, assertWritable);
   assertScope(scope);
   adopt(scope, next);
+}
+
+export async function importHostNewMakerDefaultsFromWindow(
+  rawWindowSnapshot: unknown,
+  assertWritable?: () => void,
+): Promise<{ snapshot: HostWindowDefaultsSnapshot; changed: boolean }> {
+  if (!isRecord(rawWindowSnapshot)) {
+    throwIpcError('INVALID_PARAMS', 'Window new-maker defaults must be an object');
+  }
+  const scope = currentScope();
+  const normalizedWindow = normalizeSnapshot(rawWindowSnapshot);
+  return serializeDraftUpdate(async () => {
+    assertScope(scope);
+    await loadSnapshot();
+    assertScope(scope);
+    if (loaded?.scope === scope && loaded.snapshot.windowImported) {
+      return { snapshot: toWindowDefaultsSnapshot(loaded.snapshot), changed: false };
+    }
+    assertWritable?.();
+    const outcome = await store.update(current => {
+      assertScope(scope);
+      assertWritable?.();
+      const base = loaded?.scope === scope ? loaded.snapshot : current;
+      const merged = mergeWindowNewMakerDefaults(base, normalizedWindow);
+      return { next: merged.next, result: merged };
+    }, assertWritable);
+    assertScope(scope);
+    adopt(scope, outcome.next);
+    return { snapshot: toWindowDefaultsSnapshot(outcome.next), changed: outcome.changed };
+  });
+}
+
+export async function syncHostNewMakerDefaultsFromWindow(
+  rawWindowSnapshot: unknown,
+  assertWritable?: () => void,
+): Promise<HostWindowDefaultsSnapshot> {
+  if (!isRecord(rawWindowSnapshot)) {
+    throwIpcError('INVALID_PARAMS', 'Window new-maker defaults must be an object');
+  }
+  const scope = currentScope();
+  const normalizedWindow = normalizeSnapshot(rawWindowSnapshot);
+  assertWritable?.();
+  return serializeDraftUpdate(async () => {
+    assertScope(scope);
+    assertWritable?.();
+    const next = await store.update(current => {
+      assertScope(scope);
+      assertWritable?.();
+      const base = loaded?.scope === scope ? loaded.snapshot : current;
+      if (!base.windowImported) {
+        const merged = mergeWindowNewMakerDefaults(base, normalizedWindow);
+        return { next: merged.next, result: merged.next };
+      }
+      const explicitWorktree = normalizedWindow.worktreeCustomized === true
+        || base.worktreeCustomized === true
+        || normalizedWindow.worktreeEnabled === false
+        || (normalizedWindow.worktreeEnabled === true && normalizedWindow.worktreeMode !== 'on-demand');
+      const updated: HostNewMakerDraftRecord = {
+        ...normalizedWindow,
+        windowImported: true,
+        ...(explicitWorktree ? { worktreeCustomized: true as const } : {}),
+      };
+      return { next: updated, result: updated };
+    }, assertWritable);
+    assertScope(scope);
+    adopt(scope, next);
+    return toWindowDefaultsSnapshot(next);
+  });
 }
 
 function requireAgent(value: unknown): 'claude-code' | 'codex' | 'pi' {
@@ -255,7 +414,7 @@ function requireAgent(value: unknown): 'claude-code' | 'codex' | 'pi' {
   return agent;
 }
 
-export async function applyHostNewMakerDraftPref(raw: unknown) {
+export async function applyHostNewMakerDraftPref(raw: unknown, assertWritable?: () => void) {
   const pref = requireObject(raw);
   if (pref.agentDeviceId !== undefined) {
     throwIpcError('INVALID_PARAMS', 'agentDeviceId requires a desktop draft');
@@ -290,14 +449,47 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
   if (pref.agent === undefined && pref.modelId === undefined && (hasModelGroup || hasPermissionMode)) {
     await mutate(next => {
       if (hasModelGroup) {
-        if (modelGroup === null) delete next.selectedModelGroup;
-        else if (modelGroup) {
+        if (modelGroup === null) {
+          delete next.selectedModelGroup;
+          if (next.selectedOverlay) next.selectedOverlay = { ...next.selectedOverlay, modelGroupId: null };
+          if (next.selectedAppDefaultRoute?.modelGroup) {
+            const { modelGroup: _mg, ...rest } = next.selectedAppDefaultRoute;
+            next.selectedAppDefaultRoute = rest;
+          }
+        } else if (modelGroup) {
           next.selectedModelGroup = modelGroup;
-          if (!isExpandedModelGroupId(modelGroup.id)) delete next.selectedPluginEngine;
+          next.selectedOverlay = { modelGroupId: modelGroup.id, pluginModel: null };
+          if (!isExpandedModelGroupId(modelGroup.id)) {
+            delete next.selectedPluginEngine;
+            if (next.selectedAppDefaultRoute?.harness === 'acp') {
+              let fallback = next.selectedRoute;
+              if (!fallback) {
+                const ordered: Array<'cc' | 'codex' | 'pi'> = ['cc', 'codex', 'pi'];
+                const chosenVendor = ordered.find(v => next.modelChosenByVendor?.[v] && next.lastByVendor[v]?.model)
+                  ?? ordered.find(v => next.lastByVendor[v]?.model);
+                const prefs = chosenVendor ? next.lastByVendor[chosenVendor] : undefined;
+                if (chosenVendor && prefs?.model) {
+                  fallback = normalizeBuiltInRoute({
+                    harness: chosenVendor === 'cc' ? 'claude' : chosenVendor,
+                    model: prefs.model,
+                    providerId: prefs.providerId ?? null,
+                    effort: prefs.effort,
+                    fastMode: next.fastModeByModel[prefs.model],
+                  });
+                  if (fallback) next.selectedRoute = fallback;
+                }
+              }
+              if (fallback) next.selectedAppDefaultRoute = { ...fallback, modelGroup: modelGroup.id };
+              else delete next.selectedAppDefaultRoute;
+            }
+          }
+          if (next.selectedAppDefaultRoute) {
+            next.selectedAppDefaultRoute = { ...next.selectedAppDefaultRoute, modelGroup: modelGroup.id };
+          }
         }
       }
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
-    });
+    }, assertWritable);
     return getHostNewMakerDefaults('claude-code');
   }
   if (pref.agent === 'acp') {
@@ -351,16 +543,35 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       };
       if (hasModelGroup && modelGroup && isExpandedModelGroupId(modelGroup.id)) {
         next.selectedModelGroup = modelGroup;
+        next.selectedOverlay = { modelGroupId: modelGroup.id, pluginModel: null };
       } else {
         delete next.selectedModelGroup;
+        next.selectedOverlay = { modelGroupId: null, pluginModel: null };
       }
+      const nextAcpRoute = normalizeCompanionModelRoute({
+        harness: 'acp',
+        providerId,
+        model: modelId,
+        ...(deviceId ? { agentDeviceId: deviceId } : {}),
+        ...(isPluginEngineEffort(resolvedEffort) ? { effort: resolvedEffort } : {}),
+        fastMode: resolvedFast ?? false,
+        ...(next.selectedModelGroup?.id ? { modelGroup: next.selectedModelGroup.id } : {}),
+      });
+      if (nextAcpRoute) next.selectedAppDefaultRoute = nextAcpRoute;
+      else delete next.selectedAppDefaultRoute;
       if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
-    });
+    }, assertWritable);
     return getHostNewMakerDefaults('claude-code');
   }
   const agent = requireAgent(pref.agent);
-  const providerId = pref.providerId === undefined ? undefined : requireString(pref.providerId, 'providerId');
-  if (pref.active !== true && !providerId) throwIpcError('INVALID_PARAMS', 'providerId required');
+  if (pref.providerId !== undefined && typeof pref.providerId !== 'string') {
+    throwIpcError('INVALID_PARAMS', 'providerId must be string');
+  }
+  const rawProviderId = pref.providerId === undefined ? undefined : pref.providerId.trim();
+  if (pref.active !== true && !rawProviderId) throwIpcError('INVALID_PARAMS', 'providerId required');
+  const hasExplicitProviderId = rawProviderId !== undefined;
+  const explicitProviderId = rawProviderId ? rawProviderId : null;
+  const providerId = rawProviderId || undefined;
   const modelId = requireString(pref.modelId, 'modelId');
   if (!modelId) throwIpcError('INVALID_PARAMS', 'modelId required');
   if (pref.effort !== undefined) requireString(pref.effort, 'effort');
@@ -389,6 +600,10 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
       const alreadyChosen = next.modelChosenByVendor?.[vendor] === true;
       const keepsChoice = !marks && alreadyChosen;
       const keepsEffort = keepsChoice && modelId !== previous.model;
+      const sameModel = modelId === previous.model;
+      const nextVendorProviderId = hasExplicitProviderId
+        ? explicitProviderId
+        : (sameModel ? (previous.providerId ?? null) : null);
       const inheritedPermission =
         previous.permissionMode === undefined && isPersistableDraftPermissionMode(next.permissionMode)
           ? resolveVendorPermissionMode(vendor, next.permissionMode)
@@ -397,7 +612,7 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
         ...next.lastByVendor,
         [vendor]: {
           ...previous,
-          ...(keepsChoice ? {} : { model: modelId, providerId: providerId ?? null }),
+          ...(keepsChoice ? {} : { model: modelId, providerId: nextVendorProviderId }),
           effort: effort !== undefined && !keepsEffort ? effort : previous.effort,
           ...(inheritedPermission ? { permissionMode: inheritedPermission } : {}),
         },
@@ -427,30 +642,99 @@ export async function applyHostNewMakerDraftPref(raw: unknown) {
     }
     next.providerModelMemory = memory;
 
+    const harness = agent === 'claude-code' ? 'claude' : agent;
     if (pref.selectDraftAgent === true && pref.active === true && pref.markModelChoice === true && !taskProviderId) {
       next.selectedRoute = normalizeBuiltInRoute({
-        harness: agent === 'claude-code' ? 'claude' : agent,
+        harness,
         model: modelId,
-        providerId: providerId ?? null,
+        providerId: explicitProviderId,
         effort,
         fastMode: pref.fast,
       });
       delete next.selectedPluginEngine;
+      if (next.selectedOverlay) {
+        next.selectedOverlay = { ...next.selectedOverlay, pluginModel: null };
+      }
+      if (next.selectedRoute) {
+        next.selectedAppDefaultRoute = {
+          ...next.selectedRoute,
+          ...(next.selectedModelGroup?.id ? { modelGroup: next.selectedModelGroup.id } : {}),
+        };
+      } else {
+        delete next.selectedAppDefaultRoute;
+      }
+    } else if (pref.active === true && pref.markModelChoice !== false && !taskProviderId
+      && !next.selectedPluginEngine
+      && !next.selectedAppDefaultRoute?.agentDeviceId
+      && next.selectedAppDefaultRoute?.harness !== 'acp'
+      && next.selectedRoute?.harness === harness
+      && (!next.selectedAppDefaultRoute || next.selectedAppDefaultRoute.harness === harness)) {
+      const routeSameModel = modelId === next.selectedRoute.model;
+      const routeProviderId = hasExplicitProviderId
+        ? explicitProviderId
+        : (routeSameModel ? (next.selectedRoute.providerId ?? null) : null);
+      const nextEffort = effort !== undefined
+        ? effort
+        : (routeSameModel ? next.selectedRoute.effort : next.effortByModel[modelId]);
+      const nextFast = pref.fast !== undefined
+        ? pref.fast
+        : (routeSameModel ? next.selectedRoute.fastMode : next.fastModeByModel[modelId]);
+      const nextRoute = normalizeBuiltInRoute({
+        harness,
+        model: modelId,
+        providerId: routeProviderId,
+        ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
+        ...(nextFast !== undefined ? { fastMode: nextFast } : {}),
+      });
+      if (nextRoute) {
+        const modelOrProviderChanged = !routeSameModel
+          || (nextRoute.providerId ?? null) !== (next.selectedRoute.providerId ?? null);
+        next.selectedRoute = nextRoute;
+        if (modelOrProviderChanged && next.selectedOverlay) {
+          next.selectedOverlay = { ...next.selectedOverlay, pluginModel: null };
+        }
+        if (next.selectedAppDefaultRoute) {
+          next.selectedAppDefaultRoute = {
+            ...nextRoute,
+            ...(next.selectedAppDefaultRoute.modelGroup ? { modelGroup: next.selectedAppDefaultRoute.modelGroup } : {}),
+          };
+        }
+      }
     } else if (pref.active === true && !taskProviderId && (effort !== undefined || pref.fast !== undefined)
-      && next.selectedRoute?.harness === (agent === 'claude-code' ? 'claude' : agent)
+      && next.selectedRoute?.harness === harness
       && next.selectedRoute.model === modelId) {
       next.selectedRoute = normalizeBuiltInRoute({
         ...next.selectedRoute,
         ...(effort !== undefined ? { effort } : {}),
         ...(pref.fast !== undefined ? { fastMode: pref.fast } : {}),
       });
+      if (next.selectedRoute && next.selectedAppDefaultRoute && !next.selectedAppDefaultRoute.agentDeviceId
+        && next.selectedAppDefaultRoute.harness === next.selectedRoute.harness
+        && next.selectedAppDefaultRoute.model === next.selectedRoute.model) {
+        next.selectedAppDefaultRoute = {
+          ...next.selectedRoute,
+          ...(next.selectedAppDefaultRoute.modelGroup ? { modelGroup: next.selectedAppDefaultRoute.modelGroup } : {}),
+        };
+      }
     }
     if (hasModelGroup) {
-      if (modelGroup === null) delete next.selectedModelGroup;
-      else next.selectedModelGroup = modelGroup;
+      if (modelGroup === null) {
+        delete next.selectedModelGroup;
+        if (next.selectedOverlay) next.selectedOverlay = { ...next.selectedOverlay, modelGroupId: null };
+        if (next.selectedAppDefaultRoute?.modelGroup) {
+          const { modelGroup: _mg, ...rest } = next.selectedAppDefaultRoute;
+          next.selectedAppDefaultRoute = rest;
+        }
+      } else if (modelGroup) {
+        next.selectedModelGroup = modelGroup;
+        next.selectedOverlay = { modelGroupId: modelGroup.id, pluginModel: null };
+        if (next.selectedAppDefaultRoute) {
+          next.selectedAppDefaultRoute = { ...next.selectedAppDefaultRoute, modelGroup: modelGroup.id };
+        }
+      }
     }
     if (permissionMode) applyPermissionModeToSnapshot(next, permissionMode);
-  });
+  }, assertWritable);
   return getHostNewMakerDefaults(agent);
 }
 
@@ -465,7 +749,7 @@ export async function resetHostDraftPreferencesForTest(): Promise<void> {
   resetHostDraftPreferencesReadCacheForTest();
 }
 
-export async function applyHostNewMakerWorktreePref(raw: unknown) {
+export async function applyHostNewMakerWorktreePref(raw: unknown, assertWritable?: () => void) {
   const pref = requireObject(raw);
   if (typeof pref.worktreeEnabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'worktreeEnabled must be boolean');
@@ -473,8 +757,9 @@ export async function applyHostNewMakerWorktreePref(raw: unknown) {
   const worktreeEnabled = pref.worktreeEnabled;
   await mutate(next => {
     next.worktreeEnabled = worktreeEnabled;
+    next.worktreeCustomized = true;
     if (worktreeEnabled && pref.worktreeMode === 'on-demand') next.worktreeMode = 'on-demand';
     else delete next.worktreeMode;
-  });
+  }, assertWritable);
   return getHostNewMakerDefaultsByVendor();
 }

@@ -1,17 +1,23 @@
+import type { ProviderShareReceived } from '@cindy/device-link';
+import { shareHostRevocationTarget } from '@cindy/maker-shared/device-link-revocation';
 import type { AgentKind } from '@cindy/model-providers';
 import { getActiveDataOwnerPushStamp, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
+import { CONTROLLED_SOURCE_READ_TIMEOUT_MS } from '../../../desktop/src/main/maker-ipc/controlledModelCatalog.js';
 import {
   readDeviceProviderCatalog, resolveRemoteProviderRoute,
 } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import { providerShareIdOfAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import type { HostAgentLocation } from '../agent/agent-location.js';
 import { throwRemoteTargetUnavailable } from '../agent/remoteTargetCore.js';
 import type { GuestExecutionDeviceLink, GuestExecutionSession } from '../agent/wave4/providerShareGuestExecutionCore.js';
 import type { ReceivedShareHostSession } from '../agent/wave4/receivedShareHostLookupCore.js';
+import type { HostModelCatalogPorts } from '../device-link-usage-plugins.js';
 import {
   createHostGroupShareRead, type GroupShareReadLink, type HostGroupShareReadSources,
 } from './provider-group-share-read.js';
+import { createHostSharedModelList } from './shared-model-list.js';
 
 const CATALOG_TIMEOUT_MS = 15_000;
 
@@ -19,6 +25,7 @@ export interface SharedModelLink extends GuestExecutionDeviceLink, Pick<GroupSha
   readonly shareRevocation: NonNullable<GroupShareReadLink['settingsRevocation']>;
   readonly relay: { onChanged(listener: () => void): () => void };
   peerRegionShare(shareId: string): boolean | null;
+  receivedSharesAllowed(): boolean;
   readRelaySettings(): { agentNetEnabled?: boolean; agentNetOnlyEncrypted?: boolean } | null;
 }
 
@@ -79,7 +86,7 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
     const shares = read.ports.receivedShares();
     return shares && { ...shares, removed: (shareId: string) => shares.removed?.(shareId) === true };
   };
-  const shareDirectory = () => { opened = true; return read.ports.shareDirectory(); };
+  const shareDirectory = () => { opened = true; return read.directory(); };
   const runtimeKey = () => { opened = true; return read.runtimeKey(); };
 
   const session: GuestExecutionSession = {
@@ -108,14 +115,25 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
   }
 
   const receivedRow = (shareId: string) => receivedShares()?.list().find(row => row.shareId === shareId);
+  const wasRemoved = (shareId: string) => deviceLink()?.peerRegionShare(shareId) === false && receivedShares()?.removed(shareId) === true;
+
+  function throwRemoved(): never {
+    throwIpcError('REMOTE_AGENT_SHARE_REMOVED', 'This shared provider is no longer shared with you');
+  }
+
+  function canRunHere(share: ProviderShareReceived): boolean {
+    return share.status === 'active' && !pluginEngineKeyFromProviderId(share.providerId)
+      && deviceLink()?.shareRevocation.capture(shareHostRevocationTarget(share)).state !== 'closed';
+  }
 
   function assertStillShared(shareId: string): void {
     const row = receivedRow(shareId);
     if (row?.status === 'paused') throwIpcError('REMOTE_AGENT_SHARE_PAUSED', 'The owner paused this shared provider');
     if (row) return;
-    const peerRegion = deviceLink()?.peerRegionShare(shareId) ?? null;
-    if (peerRegion) throwRemoteTargetUnavailable('share-cross-region', 'Shared providers from another region cannot run on this Host yet');
-    if (peerRegion === false && receivedShares()?.removed(shareId)) throwIpcError('REMOTE_AGENT_SHARE_REMOVED', 'This shared provider is no longer shared with you');
+    if (deviceLink()?.peerRegionShare(shareId)) {
+      throwRemoteTargetUnavailable('share-cross-region', 'Shared providers from another region cannot run on this Host yet');
+    }
+    if (wasRemoved(shareId)) throwRemoved();
   }
 
   async function prepareAccess(agentDeviceId: string): Promise<() => void> {
@@ -154,12 +172,38 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
     },
   };
 
+  const list = createHostSharedModelList({
+    runtimeKey,
+    receivedShares,
+    onReceivedChanged: read.ports.onReceivedChanged,
+    canRunHere,
+    blockedByPolicy: () => deviceLink()?.receivedSharesAllowed() === false,
+    warn: deps.warn,
+  });
+
+  const modelCatalog: HostModelCatalogPorts = {
+    sharedLocations: list.locations,
+    onSharedLocationsChanged: list.onChanged,
+    async readShared(agentDeviceId, channel, args, assertCurrent) {
+      const signal = AbortSignal.timeout(CONTROLLED_SOURCE_READ_TIMEOUT_MS);
+      try {
+        return await directoryFor().readModelSource(shareIdOf(agentDeviceId), channel, args, { signal, assertCurrent });
+      } catch (error) {
+        if (signal.aborted) throwIpcError('DEVICE_LINK_TIMEOUT', 'The shared computer did not answer in time');
+        throw error;
+      }
+    },
+    async retryShared(agentDeviceId) { await prepareAccess(agentDeviceId); },
+    assertSharedNotRemoved(shareId) { if (wasRemoved(shareId)) throwRemoved(); },
+  };
+
   const offHold = deps.onProfileHold(emit);
   const offSession = onAppSessionInvalidated(emit);
 
   return {
     session,
     directorySession,
+    modelCatalog,
     location,
     recheckAccess,
     deviceLink,
@@ -174,6 +218,7 @@ export function createHostSharedModelSource(deps: HostSharedModelSourceDeps) {
       offSession();
       watched?.off();
       watched = null;
+      list.close();
       read.close();
       listeners.clear();
     },

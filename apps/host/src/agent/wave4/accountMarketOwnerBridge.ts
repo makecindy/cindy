@@ -10,7 +10,7 @@ import { AUTH_SESSION_KEY } from '../../../../desktop/src/main/authCredentialKey
 import { runMarketOperation } from '../../../../desktop/src/main/plugin-market/stage5MarketCatalogCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { assembleMarketSharing } from '../../assembly/market-sharing-stage5.js';
-import { hostAccountVaultLock, refreshHostSession } from '../../auth/refresh.mjs';
+import { hostAccountVaultLock, HostRefreshCommitError, refreshHostSession } from '../../auth/refresh.mjs';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { bindMarketReadSources } from '../m7/marketReadSources.js';
 import { registerMarketShareOwner } from '../m7/marketShareOwner.js';
@@ -28,7 +28,10 @@ export interface AccountMarketOwnerPorts extends Omit<LifecycleFlowPorts, 'admis
   Partial<Pick<LifecycleFlowPorts, Branch>> {
   admission(): Lease | null;
   buildRegion: AuthRegion;
-  withRefreshFlight?(account: Account, renew: () => Promise<boolean>): Promise<boolean>;
+  withRefreshFlight?(
+    account: Account,
+    renew: (signals?: { signal?: AbortSignal; inFlightSignal?: AbortSignal }) => Promise<boolean>,
+  ): Promise<boolean>;
   publishAccessToken?(account: Account, token: string): void;
   consumeRestoredNotice?(account: Account): boolean;
   market?(account: Account): {
@@ -162,9 +165,17 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
     return session.refreshToken;
   }
 
-  async function renew(account: Account, write: Check) {
+  async function renew(
+    account: Account,
+    write: Check,
+    signals?: { signal?: AbortSignal; inFlightSignal?: AbortSignal },
+  ) {
     const publish = ports.publishAccessToken ?? unavailable();
     const { realm } = account;
+    const immediateSignal = signals?.signal ? AbortSignal.any([lifetime.signal, signals.signal]) : lifetime.signal;
+    const inFlightSignal = (signals?.inFlightSignal ?? signals?.signal)
+      ? AbortSignal.any([lifetime.signal, (signals?.inFlightSignal ?? signals?.signal)!])
+      : lifetime.signal;
     return vaultLock(async () => {
       write();
       const previous = saved(account);
@@ -182,16 +193,21 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
       const result = await refreshHostSession({
         buildRegion: ports.buildRegion,
         store,
+        signal: immediateSignal,
         async refresh(token) {
           write();
           if (token !== previous || saved(account) !== previous) changed();
-          const pair = await client.refresh(token);
+          const pair = await client.refresh(token, { signal: inFlightSignal });
           if (pair.membership.id !== account.id || pair.membership.passportId !== account.passportId) changed();
           expected = pair.refreshToken;
           return pair;
         },
         withVaultLock: async commit => commit(),
-      }).catch((error: unknown) => { write(); throw error; });
+      }).catch((error: unknown) => {
+        if (error instanceof HostRefreshCommitError) throw error;
+        write();
+        throw error;
+      });
       write();
       if (result.realm !== realm || saved(account) !== expected) changed();
       write();
@@ -212,7 +228,7 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
         for (const waiter of waiters) if (permitted(waiter.write)) return;
         changed();
       };
-      const run = () => renew(scope.account, write);
+      const run = (signals?: { signal?: AbortSignal; inFlightSignal?: AbortSignal }) => renew(scope.account, write, signals);
       const result = Promise.resolve().then(() => {
         write();
         return ports.withRefreshFlight ? ports.withRefreshFlight(scope.account, run) : run();

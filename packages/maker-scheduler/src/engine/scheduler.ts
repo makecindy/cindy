@@ -2001,13 +2001,19 @@ export class Scheduler extends EventEmitter {
       const retryAt = finishedAt + (deferral?.retryMs ?? (deferRetryMs ?? 60_000));
       let updated: Schedule | null | undefined;
       try {
-        updated = await this.updateSchedulingSnapshot(schedule.id, (current) => ({
-          ...(!keepTiming && (!timed || deferReason !== TASK_MOVING_DEFER_REASON || (dispatch.plannedFireAt !== undefined &&
-            current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual))
-            ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
-          ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
-          ...(!timed && current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
-        }));
+        updated = await this.updateSchedulingSnapshot(schedule.id, (current) => {
+          const userRescheduled = current.status === 'active'
+            && !hasExpired(current, finishedAt)
+            && !sameFireTiming(current, schedule)
+            && current.nextFireAt !== undefined;
+          return {
+            ...(!keepTiming && !userRescheduled && (!timed || deferReason !== TASK_MOVING_DEFER_REASON || (dispatch.plannedFireAt !== undefined &&
+              current.status === 'active' && current.nextFireAt === undefined && current.manual === schedule.manual))
+              ? { nextFireAt: beforeDeadline(current, retryAt) } : {}),
+            ...(current.status === 'active' && hasExpired(current, finishedAt) ? { status: 'expired' as const } : {}),
+            ...(!timed && current.lastFiredAt === firedAt ? { lastFiredAt: schedule.lastFiredAt } : {}),
+          };
+        });
       } catch (error) {
         if (!options?.webhook) throw error;
         this.logWebhookDeferredFailure(
@@ -2868,6 +2874,9 @@ export class Scheduler extends EventEmitter {
     }
     const now = this.clock.now();
     const updates = { ...patch, updatedAt: now } as Partial<Schedule>;
+    if (Object.prototype.hasOwnProperty.call(patch, 'intervalMs') && patch.intervalMs == null) {
+      updates.intervalMs = undefined;
+    }
     if (patch.prTrigger) updates.prTrigger = normalizePrTrigger(patch.prTrigger);
     const expiryChanged = Object.prototype.hasOwnProperty.call(patch, 'expireAt');
     if (expiryChanged) updates.expireAt = normalizeExpireAt(patch.expireAt);
@@ -2978,6 +2987,11 @@ export class Scheduler extends EventEmitter {
       updates.status = 'active';
     }
     const intervalKeyPresent = Object.prototype.hasOwnProperty.call(patch, 'intervalMs');
+    const timingChanged = candidate.cronExpr !== existing.cronExpr || candidate.timezone !== existing.timezone ||
+      (candidate.manual ?? false) !== (existing.manual ?? false) ||
+      (candidate.intervalMs ?? undefined) !== (existing.intervalMs ?? undefined);
+    const needsArm = existing.status === 'active' && !candidate.manual && existing.nextFireAt === undefined &&
+      ['cronExpr', 'timezone', 'manual', 'intervalMs'].some(key => Object.prototype.hasOwnProperty.call(patch, key));
     if (
       patch.cronExpr !== undefined ||
       patch.timezone !== undefined ||
@@ -2989,10 +3003,8 @@ export class Scheduler extends EventEmitter {
     }
     const needsRecompute =
       (expiryChanged && existing.nextFireAt === undefined && !this.inflightByschedule.has(id)) ||
-      patch.cronExpr !== undefined ||
-      patch.timezone !== undefined ||
-      patch.manual !== undefined ||
-      intervalKeyPresent ||
+      timingChanged ||
+      needsArm ||
       shouldReactivateExpired;
     let recomputeFromTo: { from: number | undefined; to: number | undefined } | null = null;
     if (needsRecompute) {
@@ -3003,11 +3015,7 @@ export class Scheduler extends EventEmitter {
       if (merged.manual || keepOnceClaim) {
         updates.nextFireAt = undefined;
       } else if (
-        patch.cronExpr !== undefined ||
-        patch.timezone !== undefined ||
-        patch.manual === false ||
-        intervalKeyPresent ||
-        shouldReactivateExpired || expiryChanged
+        timingChanged || needsArm || shouldReactivateExpired || expiryChanged
       ) {
         updates.nextFireAt =
           merged.intervalMs !== undefined
@@ -3048,10 +3056,12 @@ export class Scheduler extends EventEmitter {
           normalNextAt = undefined;
         }
         if (normalNextAt !== undefined && existing.nextFireAt > normalNextAt) {
+          const checkChanged = (['preRunHook', 'preRunPlugin', 'prTrigger', 'webhookTrigger'] as const).some(key =>
+            Object.prototype.hasOwnProperty.call(patch, key) && stableJson(updates[key]) !== stableJson(existing[key]));
           const backedOffInMemory =
             this.persistentPrecheck.get(id)?.state?.backoffUntil === existing.nextFireAt;
           const backedOff =
-            backedOffInMemory ||
+            checkChanged || backedOffInMemory ||
             await this.ownsPersistedPersistentBackoff(id, existing.nextFireAt);
           if (backedOff) {
             updates.nextFireAt = beforeDeadline(merged, normalNextAt);
@@ -3889,7 +3899,7 @@ export class Scheduler extends EventEmitter {
   private wasRunAborted(schedule: Schedule, signal: AbortSignal, runError: string | undefined): boolean {
     if (signal.aborted) return true;
     if ((schedule.executionMode ?? 'agent') === 'script') return false;
-    return runError !== undefined && /abort/i.test(runError);
+    return runError !== undefined && /abort/i.test(omitScheduleRemoteSource(runError));
   }
 
   private registerInflight(scheduleId: string, runId: string, controller: AbortController): void {

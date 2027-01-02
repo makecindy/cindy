@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import { providerShareGuestPeer } from '@cindy/device-link';
 import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
+import { readProjectQueryRules } from '../../hook-control/projectQueryRules';
 
 import {
   collectAncestorInstructionFiles,
@@ -1380,6 +1381,67 @@ describe('shadow on the other computer', () => {
       homedir.mockRestore();
     }
   });
+
+  it.each(['pi', 'claude-code', 'codex'] as const)(
+    'delivers read-only project query rules as input while collecting files only from scratch (%s)',
+    async (kind) => {
+      const project = path.join(root, 'project');
+      const scratch = path.join(root, 'scratch');
+      const marker = 'REMOTE_QUERY_ROOT_RULE_28424_F0E6';
+      write(path.join(project, 'AGENTS.md'), marker);
+      write(path.join(project, 'CLAUDE.md'), 'REMOTE_QUERY_OTHER_RULE_28424_A763');
+      fs.mkdirSync(scratch);
+      const collectProjectFiles = vi.fn(collectProjectInstructionFiles);
+      const send = vi.fn<AgentSessionHandle['send']>(async () => {});
+      const inputs: HostedStartInput[] = [];
+      const host = createRemoteAgentHost({
+        checkHostedReserve: async () => 'ok' as const,
+        isAgentAvailable: () => true,
+        startHosted: async (input) => {
+          inputs.push(input);
+          const { promise: closed, resolve: stop } = Promise.withResolvers<void>();
+          return {
+            ...idleHandle(input),
+            send,
+            async close() { stop(); },
+            events: () => ({
+              async *[Symbol.asyncIterator](): AsyncIterator<AgentEvent> { await closed; },
+            }),
+          };
+        },
+        isControllerAuthorized: () => true,
+        captureOwner: () => 'owner',
+        isOwnerCurrent: () => true,
+        runsRoot: path.join(root, 'host'),
+      });
+      let handle: AgentSessionHandle | undefined;
+      try {
+        handle = await startRemoteAgentSession(kind, {
+          sessionId: 'project-query', workingDir: scratch, projectDir: project, extraDirs: [project],
+          model: 'query-model', readOnlyTools: true, imProjectQuery: { requested: false, imLazyWorktree: true },
+        }, {
+          invoke: async (args) => JSON.parse(JSON.stringify(await host.handle('controller-1', JSON.parse(JSON.stringify(args[0]))) ?? null)),
+          rgPath: RG,
+          prepareMcp: async () => ({ servers: new Map(), dispose() {} }),
+          collectProjectFiles,
+          isGitRepo: async () => false,
+          newId: randomUUID,
+        });
+        const rules = await readProjectQueryRules(project, { warn: vi.fn() });
+        await handle.send({ type: 'user', content: `${rules}\n\nWhich rules apply?` });
+
+        expect(collectProjectFiles).toHaveBeenCalledExactlyOnceWith(scratch);
+        expect(inputs).toHaveLength(1);
+        expect(fs.existsSync(path.join(inputs[0].shadowDir, 'AGENTS.md'))).toBe(false);
+        expect(fs.existsSync(path.join(inputs[0].shadowDir, 'CLAUDE.md'))).toBe(false);
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0][0]).toEqual({ type: 'user', content: `${marker}\n\nWhich rules apply?` });
+      } finally {
+        await handle?.close({ reason: 'navigation' });
+        host.dispose();
+      }
+    },
+  );
 
   it('places ancestor instructions at mirrored levels and personal config without overriding the project', async () => {
     const project = path.join(root, 'work', 'team', 'proj');

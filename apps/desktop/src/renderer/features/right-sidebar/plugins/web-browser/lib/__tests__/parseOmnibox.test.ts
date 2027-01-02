@@ -170,4 +170,35 @@ describe('parseOmnibox', () => {
     );
     expect(parseOmnibox('a:b')).toBe('https://www.google.com/search?q=a%3Ab');
   });
+
+  describe('host:port with path/query/hash', () => {
+    const searchUrl = (query: string) =>
+      'https://www.google.com/search?q=' + encodeURIComponent(query);
+
+    it.each([
+      ['localhost:3000/', 'https://localhost:3000/'],
+      ['localhost:3000/dashboard?tab=1#top', 'https://localhost:3000/dashboard?tab=1#top'],
+      ['localhost:3000?tab=1', 'https://localhost:3000?tab=1'],
+      ['localhost:3000#section', 'https://localhost:3000#section'],
+      ['myhost:18080/api/v1', 'https://myhost:18080/api/v1'],
+      ['intranet/page:2026', 'https://intranet/page:2026'],
+      ['[::1]:3000/dashboard?a=1', 'https://[::1]:3000/dashboard?a=1'],
+      ['user@localhost:3000/home', 'https://user@localhost:3000/home'],
+      ['localhost:3000/文档/搜索?q=测试#章节', 'https://localhost:3000/文档/搜索?q=测试#章节'],
+    ])('opens host:port with suffix %j', (input, expected) => {
+      expect(parseOmnibox(input)).toBe(expected);
+    });
+
+    it.each([
+      ['react hooks', searchUrl('react hooks')],
+      ['localhost:123456/path', searchUrl('localhost:123456/path')],
+      ['localhost:/path', searchUrl('localhost:/path')],
+      [':3000/a', searchUrl(':3000/a')],
+      ['a:b/c', searchUrl('a:b/c')],
+      ['user:pass@localhost:3000/home', searchUrl('user:pass@localhost:3000/home')],
+      ['javascript:alert(1)', searchUrl('javascript:alert(1)')],
+    ])('still searches for %j', (input, expected) => {
+      expect(parseOmnibox(input)).toBe(expected);
+    });
+  });
 });

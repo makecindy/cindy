@@ -188,6 +188,7 @@
       "limitedUntil": "配額用完了，{{reset}} 恢復",
       "belowReserve": "已觸及最低保留配額",
       "belowReservePercent": "已觸及最低保留配額 {{percent}}%",
+      "quotaUnreadable": "暫時讀不到這個模型的配額，為守住最低保留配額先不傳送，請稍後再試",
       "tight": "5 小時配額快滿了，先不用",
       "noVision": "訊息裡有圖片，它看不了圖",
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",

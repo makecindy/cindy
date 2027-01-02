@@ -1,6 +1,7 @@
 import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { createHash } from 'node:crypto';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { profileHandoverEpoch } from '../profileHandoverEpoch.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { stageProviderOrderClear } from '../maker-host/provider-order-store.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -95,7 +96,7 @@ export function normalizePlacementFile(raw: unknown): PlacementFile {
 
 const file = createOverrideSettingsFile<PlacementFile>({
   filePath: () => ownerScopedUserDataPath('subscription-account-placement.json'),
-  scopeKey: activeOwnerScopeKey,
+  scopeKey: () => activeOwnerScopeKey() + profileHandoverEpoch(),
   defaults: { accounts: {}, providers: {}, strategies: {} },
   normalize: normalizePlacementFile,
   log: desktopMakerLogger,
@@ -292,10 +293,11 @@ export async function createSubscriptionProvider(
   return providerId;
 }
 
-export async function discardUnusedSubscriptionAccountPlacement(kind: SubscriptionProvider, accountId: string): Promise<void> {
+export async function discardUnusedSubscriptionAccountPlacement(kind: SubscriptionProvider, accountId: string, assertCurrent?: () => void): Promise<void> {
   const owner = activeOwnerScopeKey();
   await updateAtomically(({ value }) => {
     assertOwner(owner);
+    assertCurrent?.();
     const key = keyOf(kind, accountId);
     const accounts = { ...value.accounts };
     delete accounts[key];
@@ -314,6 +316,7 @@ export async function writeSubscriptionAccountName(
   kind: SubscriptionProvider,
   accountIds: readonly string[],
   label: string | null,
+  assertCurrent?: () => void,
 ): Promise<void> {
   if (accountIds.some(id => !accountIdValid(id))) throw new Error('Invalid subscription account');
   if (accountIds.length === 0) return;
@@ -323,6 +326,7 @@ export async function writeSubscriptionAccountName(
   const owner = activeOwnerScopeKey();
   await updateAtomically(({ value }) => {
     assertOwner(owner);
+    assertCurrent?.();
     const accountNames = { ...(value.accountNames ?? {}) };
     for (const id of accountIds) {
       const key = keyOf(kind, id);
@@ -348,11 +352,12 @@ export async function writeProviderStrategy(providerId: string, strategy: RouteS
   });
 }
 
-export async function deleteCreatedSubscriptionProvider(providerId: string): Promise<void> {
+export async function deleteCreatedSubscriptionProvider(providerId: string, assertCurrent?: () => void): Promise<void> {
   const owner = activeOwnerScopeKey();
   let restoreOrder: (() => boolean) | undefined;
   await updateAtomically(({ value }) => {
     assertOwner(owner);
+    assertCurrent?.();
     if (!value.providers?.[providerId]) return {};
     restoreOrder = stageProviderOrderClear(providerId);
     const providers = { ...value.providers };

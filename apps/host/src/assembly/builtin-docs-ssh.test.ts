@@ -18,6 +18,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createProfileHoldNotifier, holdError, type ProfileHold } from '../agent/profile-hold.js';
 import { createPlatformClientBridge } from '../platform/client-bridge.js';
 import { createHostSshRuntime } from '../ssh/runtime.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostBuiltinDocsProvider } from './builtin-docs.js';
 import { createHostBuiltinSshProvider } from './builtin-ssh.js';
 import { hostReviewPdf } from './review/pdf.js';
@@ -142,7 +143,8 @@ async function connectFakePlatformDesktop(
   return { socket, rpc };
 }
 
-test('Host cindy_docs lists all 6 tools, executes 5 natively in Node, and bridges render_pdf through platformClient', async (t) => {
+test('Host cindy_docs lists all 6 tools, executes 5 natively in Node, and bridges render_pdf through platformClient', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-')));
   const profileDir = path.join(root, 'profile');
   const workDir = path.join(root, 'workspace');
@@ -392,7 +394,8 @@ test('Host cindy_docs lists all 6 tools, executes 5 natively in Node, and bridge
   assert.equal(afterSwitch.errorCode, 'OWNER_SCOPE_CHANGED');
 });
 
-test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/account-switch guards', async (t) => {
+test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/account-switch guards', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-ssh-')));
   const profileDir = path.join(root, 'profile');
   const homeDir = path.join(root, 'home');
@@ -702,7 +705,8 @@ test('Host cindy_ssh reuses hostSsh pool, manages hosts, enforces guest/hold/acc
   assert.equal(afterSwitch.errorCode, 'OWNER_SCOPE_CHANGED');
 });
 
-test('Host cindy_ssh delivers completed ssh_exec result faithfully even if hold fires as exec finishes', async (t) => {
+test('Host cindy_ssh delivers completed ssh_exec result faithfully even if hold fires as exec finishes', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-ssh-complete-')));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir, { recursive: true });
@@ -787,7 +791,8 @@ test('Host cindy_ssh delivers completed ssh_exec result faithfully even if hold 
   assert.equal(res.stdout, 'completed-before-hold');
 });
 
-test('Host cindy_docs aborts in-flight writeDocsOutput child process and inspect_pdf immediately on profile hold', async (t) => {
+test('Host cindy_docs aborts in-flight writeDocsOutput child process and inspect_pdf immediately on profile hold', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-hold-')));
   const profileDir = path.join(root, 'profile');
   const workDir = path.join(root, 'workspace');
@@ -827,6 +832,7 @@ test('Host cindy_docs aborts in-flight writeDocsOutput child process and inspect
       },
       kill() {
         childKilled = true;
+        emitter.emit('exit', 0);
         return true;
       },
       stderr: null,
@@ -901,7 +907,8 @@ test('Host cindy_docs aborts in-flight writeDocsOutput child process and inspect
   assert.equal(inspectAborted, true);
 });
 
-test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_UNKNOWN', async (t) => {
+test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_UNKNOWN', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-ssh-dispatch-')));
   const profileDir = path.join(root, 'profile');
   await fs.mkdir(profileDir, { recursive: true });
@@ -1065,7 +1072,8 @@ test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_
   assert.equal(executedCount, 3);
 });
 
-test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hostReviewPdf', async (t) => {
+test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hostReviewPdf', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-pdf-iso-')));
   const profileDir = path.join(root, 'profile');
   const workDir = path.join(root, 'workspace');
@@ -1140,7 +1148,8 @@ test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hos
   await docsBundle.close();
 });
 
-test('Host cindy_docs delivers completed writes faithfully on late hold while still blocking post-read account switch', async (t) => {
+test('Host cindy_docs delivers completed writes faithfully on late hold while still blocking post-read account switch', async (context) => {
+  const t = lifoCleanup(context);
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-post-')));
   const profileDir = path.join(root, 'profile');
   const workDir = path.join(root, 'workspace');

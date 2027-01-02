@@ -315,6 +315,42 @@ export function piContextTokensFromTree(
   return contextTokens;
 }
 
+export function activePiUserEntryIdsFromTree(data: unknown): string[] {
+  const payload = recordOf(data);
+  const leafId = rawPiSessionTreeLeafId(data);
+  if (!leafId || !Array.isArray(payload?.tree)) return [];
+  const parentById = new Map<string, string | null>();
+  const userIds = new Set<string>();
+  const stack: unknown[] = [...payload.tree];
+  while (stack.length > 0) {
+    const node = recordOf(stack.pop());
+    if (!node) continue;
+    const entry = recordOf(node.entry);
+    if (entry && typeof entry.id === 'string' && entry.id.length > 0) {
+      parentById.set(entry.id, typeof entry.parentId === 'string' ? entry.parentId : null);
+      if (entry.type === 'message' && recordOf(entry.message)?.role === 'user') {
+        userIds.add(entry.id);
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (let i = 0; i < node.children.length; i += 1) {
+        stack.push(node.children[i]);
+      }
+    }
+  }
+  const reversed: string[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = leafId;
+  while (cursor && !seen.has(cursor)) {
+    const parent = parentById.get(cursor);
+    if (parent === undefined) break;
+    seen.add(cursor);
+    if (userIds.has(cursor)) reversed.push(cursor);
+    cursor = parent;
+  }
+  return reversed.reverse();
+}
+
 export function activePiHistoryFromTree(
   data: unknown,
   snapshot: SessionTreeSnapshot = normalizePiSessionTree(data),

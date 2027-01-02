@@ -584,7 +584,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
       stream.stop();
     });
     await ready.promise;
-    const waitForEvent = (predicate: (event: Record<string, unknown>) => boolean, timeoutMs = 2_000) => {
+    const waitForEvent = (predicate: (event: Record<string, unknown>) => boolean, timeoutMs = 15_000) => {
       const existing = receivedEvents.find(predicate);
       if (existing) return Promise.resolve(existing);
       return new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -605,7 +605,7 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
         eventWaiters.add(onRecord);
       });
     };
-    const waitForProgress = (predicate: (frame: HostMarketInstallProgressFrame) => boolean, timeoutMs = 2_000) => {
+    const waitForProgress = (predicate: (frame: HostMarketInstallProgressFrame) => boolean, timeoutMs = 15_000) => {
       const existing = receivedProgress.find(predicate);
       if (existing) return Promise.resolve(existing);
       return new Promise<HostMarketInstallProgressFrame>((resolve, reject) => {

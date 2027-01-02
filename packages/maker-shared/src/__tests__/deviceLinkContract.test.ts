@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  appNotRunningTarget,
   DEVICE_LINK_MEDIA_FETCH_CHANNEL,
   DEVICE_LINK_VOICE_CREDENTIAL_SYNC_CHANNEL,
   DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL,
@@ -299,5 +300,26 @@ describe('device-link shared contract', () => {
     expect(isDeviceUnresponsiveRemoteError(Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' }))).toBe(false);
     expect(describeRemoteError('[DEVICE_UNRESPONSIVE] target device dev-1 is unresponsive'))
       .toBe('电脑端未响应，正在自动重试，请稍后再试。');
+  });
+});
+
+describe('appNotRunningTarget', () => {
+  it.each([
+    ['CINDY_UPSTREAM_DISCONNECTED', 'peer'],
+    ['[IPC_ERROR] CINDY_UPSTREAM_DISCONNECTED', 'peer'],
+    ['同步失败：CINDY_UPSTREAM_DISCONNECTED', 'peer'],
+    [new Error("Error invoking remote method 'x': Error: CINDY_UPSTREAM_DISCONNECTED"), 'peer'],
+    [{ code: 'IPC_ERROR', message: 'CINDY_UPSTREAM_DISCONNECTED' }, 'peer'],
+    [{ code: 'CINDY_UPSTREAM_DISCONNECTED' }, 'peer'],
+    ['[REMOTE_AGENT_UNAVAILABLE] CINDY_UPSTREAM_DISCONNECTED\nrequestedTarget=abc', 'agent'],
+    ['[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_unknown] [SHARED_TASK_CODE_APP_NOT_RUNNING] failed', 'agent'],
+    ['CINDY_UPSTREAM_DISCONNECTED_EXTRA', null],
+    ['OLD_CINDY_UPSTREAM_DISCONNECTED', null],
+    ['ENOENT: /tmp/CINDY_UPSTREAM_DISCONNECTED', null],
+    ['Cannot open CINDY_UPSTREAM_DISCONNECTED.txt', null],
+    ['[IPC_ERROR] CINDY_APP_UPGRADING', null],
+    [null, null],
+  ] as const)('classifies %s as %s', (error, target) => {
+    expect(appNotRunningTarget(error)).toBe(target);
   });
 });

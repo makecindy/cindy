@@ -1,3 +1,4 @@
+import { authorizedDeviceShare, deviceShareService } from './deviceShares.js';
 import { attachPoolRoutes, poolNetworks, authorizedPoolGrant, isPoolResource, poolTransport, poolRequest } from './providerPool.js';
 import type { IncomingMessage } from 'node:http';
 import { AppError, invalidParams, notFound, permissionDenied } from '@cindy/device-link-sharing/errors';
@@ -75,7 +76,8 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
       if (!status) { status = Promise.resolve(host.hostStatus(deviceId, scope)); statuses.set(key, status); }
       return (await status).capabilities;
     };
-    return { tasks: createSharedTaskService(repo.tasks, host.now, { deviceCapabilities }),
+    return { devices: (actor: SharingActor) => deviceShareService(storage, actor, host.now),
+      tasks: createSharedTaskService(repo.tasks, host.now, { deviceCapabilities }),
       providers: createProviderShareService(repo.providers, { ...options.providers, now: host.now,
         async hostStatus(_account, deviceId) {
           const share = state.shares.find(s => s.hostDeviceId === deviceId && s.ownerAccountId === _account && bindings.has(s.shareId));
@@ -145,7 +147,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
   }
   function authorized(d: Delegation): boolean {
     if (isPoolResource(d.resourceId) && (!d.scope || d.executors?.length)) return false;
-    if (!d.scope) return true;
+    if (!d.scope) return d.kind !== 'device-share';
     const revision = host.storage.revision?.();
     if (!authority || !host.storage.revision || cachedRevision !== revision) {
       authority = host.storage.read(); cachedRevision = revision; admissions.clear();
@@ -162,6 +164,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     admissions.set(d.signature, allowed); return allowed;
   }
   function check(d: Pick<Delegation, 'kind' | 'resourceId' | 'networkId' | 'hostDeviceId' | 'guestDeviceId' | 'scope'>, state: ReturnType<SharingStorage['read']>): boolean {
+    if (d.kind === 'device-share') return authorizedDeviceShare(state, d);
     if (d.kind === 'provider-share' && isPoolResource(d.resourceId)) return authorizedPoolGrant(state, d);
     const linked = linkedShare(state, d.kind, d.resourceId, d.networkId);
     if (linked) return linked.hostDeviceId === d.hostDeviceId && d.scope?.memberVersion === linked.generation;
@@ -236,7 +239,22 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
       return poolRequest(host, actor, action, body(action === 'received' ? ['shareId', 'memberId']
         : [action === 'publish' ? 'shareId' : 'sourceShareId', 'entries']));
     }
-    if ((path === '/provider-shares/delegations/prepare' || path === '/provider-shares/delegations/check') && method === 'POST') {
+    if (path === '/device-shares' && method === 'POST') {
+      body(['deviceName']);
+      result = await (await certified()).devices(actor).create(text(input.deviceName));
+    } else if (path === '/device-shares' && method === 'GET') {
+      body([]);
+      result = (await certified()).devices(actor).list(false);
+    } else if (path === '/device-shares/received' && method === 'GET') {
+      body([]);
+      result = ordinary.devices(actor).list(true);
+    } else if (path === '/device-shares/join' && method === 'POST') {
+      body(['invitation']);
+      result = await ordinary.devices(actor).join(text(input.invitation));
+    } else if (/^\/device-shares\/[^/]+\/revoke$/.test(path) && method === 'POST') {
+      body([]);
+      result = await (await certified()).devices(actor).revoke(path.split('/')[2]);
+    } else if ((path === '/provider-shares/delegations/prepare' || path === '/provider-shares/delegations/check') && method === 'POST') {
       body(['shareId', 'memberId', 'guestDeviceId', 'executorDeviceId']);
       const shareId = text(input.shareId), memberId = text(input.memberId), guestDeviceId = text(input.guestDeviceId), executorDeviceId = text(input.executorDeviceId);
       if (![shareId, memberId, guestDeviceId, executorDeviceId].every(value => ID_PATTERN.test(value))) throw invalidParams('Invalid executor request');
@@ -280,7 +298,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
         if (request.networkId !== actor.networkId) throw notFound();
       } else {
         const kind = input.kind, resourceId = text(input.resourceId), memberId = text(input.memberId);
-        if ((kind !== 'shared-task' && kind !== 'provider-share') || !ID_PATTERN.test(resourceId) || !ID_PATTERN.test(memberId))
+        if ((kind !== 'shared-task' && kind !== 'provider-share' && kind !== 'device-share') || !ID_PATTERN.test(resourceId) || !ID_PATTERN.test(memberId))
           throw invalidParams('Invalid resource');
         const initialState = host.storage.read();
         const linked = linkedShare(initialState, kind, resourceId, actor.networkId);
@@ -319,18 +337,18 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
             rootPublicKey: grant.rootPublicKey, certificate: grant.certificate, ...(grant.delegation ? { delegation: grant.delegation } : {}) };
           return result;
         }
-        const pool = kind === 'provider-share' && isPoolResource(resourceId)
-          ? await poolTransport(host, actor, resourceId, memberId) : undefined;
-        if (!pool) scoped(kind, resourceId);
+        const attachedResource = kind === 'device-share' ? await ordinary.devices(actor).connect(resourceId, memberId)
+          : kind === 'provider-share' && isPoolResource(resourceId) ? await poolTransport(host, actor, resourceId, memberId) : undefined;
+        if (!attachedResource) scoped(kind, resourceId);
         const repo = createSharingRepositories(host.storage);
-        const row = pool ?? (kind === 'shared-task' ? await repo.tasks.find(resourceId) : await repo.providers.findShare(resourceId));
+        const row = attachedResource ?? (kind === 'shared-task' ? await repo.tasks.find(resourceId) : await repo.providers.findShare(resourceId));
         if (!row) throw notFound();
-        const attached = pool ?? (kind === 'shared-task' ? await ordinary.tasks.connectDevice(actor, resourceId, memberId, row.hostDeviceId)
+        const attached = attachedResource ?? (kind === 'shared-task' ? await ordinary.tasks.connectDevice(actor, resourceId, memberId, row.hostDeviceId)
           : await ordinary.providers.connectDevice(actor, resourceId, memberId, row.hostDeviceId));
         if (!attached) throw notFound();
         const state = host.storage.read();
-        const binding = pool ?? state.bindings.find(b => b.kind === kind && b.resourceId === resourceId);
-        const member = pool ?? (kind === 'shared-task' ? state.tasks.find(t => t.sharedTaskId === resourceId)?.guests.find(g => g.memberId === memberId)
+        const binding = attachedResource ?? state.bindings.find(b => b.kind === kind && b.resourceId === resourceId);
+        const member = attachedResource ?? (kind === 'shared-task' ? state.tasks.find(t => t.sharedTaskId === resourceId)?.guests.find(g => g.memberId === memberId)
           : state.shares.find(s => s.shareId === resourceId)?.members.find(m => m.memberId === memberId));
         if (!binding || !member) throw notFound();
         const scope = { memberId, guestSubject: actor.accountId, memberVersion: member.version };

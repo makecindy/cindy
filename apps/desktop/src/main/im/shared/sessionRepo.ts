@@ -19,7 +19,11 @@ import {
   resolveImSessionDefaults,
   type ResolvedImSessionDefaults,
 } from '../defaultSessionSettings';
-import { buildImDefaultRouteRecord } from './channelDefaultRoute';
+import {
+  buildImDefaultRouteRecord,
+  parseImWorkspaceOrigin,
+  type ImWorkspaceOrigin,
+} from './channelDefaultRoute';
 import { captureChannelAccount, openChannelSession } from './openChannelSession';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import type { ImOrchestratorConfig, ImSessionNamespace } from './types';
@@ -54,6 +58,7 @@ export interface ImSessionRow {
   workspaceKind?: 'project' | 'dialogue' | null;
   defaultRouteFingerprint?: string;
   laneWorkingDir?: boolean;
+  workspaceOrigin?: ImWorkspaceOrigin;
   modelGroupStart?: string;
 }
 
@@ -182,6 +187,7 @@ export function createImSessionRepo(
     async peekSession(botContextId, userId, scopeKey) {
       const row = await selectActiveChannelRow(botContextId, userId, scopeKey);
       if (!row) return null;
+      const workspaceOrigin = parseImWorkspaceOrigin(row.imDefaultRoute);
       return {
         id: row.id,
         agentKind: toCoreEngineKind(row.agentKind),
@@ -195,6 +201,7 @@ export function createImSessionRepo(
         providerId: row.providerId ?? null,
         agentDeviceId: row.agentDeviceId ?? null,
         workspaceKind: readWorkspaceKind(row.workingDir, row.workspaceKind ?? null, botContextId),
+        ...(workspaceOrigin ? { workspaceOrigin } : {}),
       };
     },
 
@@ -355,7 +362,7 @@ export function createImSessionRepo(
               agentKind: toDbAgentKind(row.agentKind),
               providerId: row.providerId,
               agentDeviceId: row.agentDeviceId ?? null,
-              imDefaultRoute: defaultRouteRecordFor(row),
+              imDefaultRoute: defaultRouteRecordFor(row, row.workspaceKind ?? ns.workspaceKind),
               source: ns.source,
               ...ns.extraInsertColumns(botContextId, userId, scopeKey),
               createdAt: now,
@@ -439,11 +446,31 @@ export function createImSessionRepo(
       return withSessionRouteLock(routeId, async () => {
         const previous = await this.peekSession(botContextId, userId, scopeKey);
         const defaults = prepared ?? (await this.prepareNewSession(botContextId, userId, scopeKey));
+        const hasConfiguredLaneProject =
+          defaults.laneWorkingDir === true && defaults.workspaceKind === 'project';
+        const manualWorkspace = pathImpliesProject && previous?.workspaceOrigin === 'manual';
+        const useDefaultsWorkspace =
+          !manualWorkspace && (
+            hasConfiguredLaneProject ||
+            !pathImpliesProject ||
+            previous?.workspaceOrigin === 'settings'
+          );
+        const workspaceOrigin: ImWorkspaceOrigin | undefined = manualWorkspace
+          ? 'manual'
+          : hasConfiguredLaneProject
+            ? 'settings'
+            : undefined;
         const fresh: ImSessionRow = {
           ...defaults,
           id: randomUUID(),
-          workingDir: previous?.workingDir ?? defaults.workingDir,
-          workspaceKind: previous?.workspaceKind ?? defaults.workspaceKind,
+          workingDir: useDefaultsWorkspace
+            ? defaults.workingDir
+            : (previous?.workingDir ?? defaults.workingDir),
+          workspaceKind: useDefaultsWorkspace
+            ? (defaults.workspaceKind ?? ns.workspaceKind)
+            : (previous?.workspaceKind ?? defaults.workspaceKind ?? ns.workspaceKind),
+          laneWorkingDir: hasConfiguredLaneProject ? true : undefined,
+          ...(workspaceOrigin ? { workspaceOrigin } : {}),
           sdkSessionId: null,
         };
         const rotateAdmitted = async (): Promise<{
@@ -560,15 +587,25 @@ function rowFromDefaults(
   };
 }
 
-function defaultRouteRecordFor(row: ImSessionRow): string | null {
+function defaultRouteRecordFor(
+  row: ImSessionRow,
+  workspaceKind: 'project' | 'dialogue' | null | undefined = row.workspaceKind,
+): string | null {
   if (!row.defaultRouteFingerprint) return null;
-  return buildImDefaultRouteRecord(row.defaultRouteFingerprint, {
-    agentKind: row.agentKind,
-    model: row.model,
-    providerId: row.providerId,
-    ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
-    effort: row.effort,
-  });
+  const workspaceOrigin: ImWorkspaceOrigin | undefined =
+    row.workspaceOrigin ?? (row.laneWorkingDir && workspaceKind === 'project' ? 'settings' : undefined);
+  return buildImDefaultRouteRecord(
+    row.defaultRouteFingerprint,
+    {
+      agentKind: row.agentKind,
+      model: row.model,
+      providerId: row.providerId,
+      ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
+      effort: row.effort,
+    },
+    undefined,
+    workspaceOrigin ? { workspaceOrigin } : undefined,
+  );
 }
 
 export async function touchUserSent(sessionId: string): Promise<void> {
@@ -650,20 +687,23 @@ export async function switchSessionWorkingDir(
   workingDir: string,
   workspaceKind: 'project' | 'dialogue',
 ): Promise<void> {
-  const db = getDbClient().drizzle;
-  await db
-    .update(sessions)
-    .set({
-      workingDir,
-      workspaceKind,
-      sdkSessionId: null,
-      clearedAt: Date.now(),
-      updatedAt: Date.now(),
-      listPreview: null,
-      listPreviewRole: null,
-      listMessageCount: null,
-    })
-    .where(eq(sessions.id, sessionId));
+  await withSessionRouteLock(sessionId, async () => {
+    const db = getDbClient().drizzle;
+    await db
+      .update(sessions)
+      .set({
+        workingDir,
+        workspaceKind,
+        imDefaultRoute: sql`CASE WHEN ${sessions.imDefaultRoute} IS NULL THEN '{"workspaceOrigin":"manual"}' WHEN json_valid(${sessions.imDefaultRoute}) AND json_type(${sessions.imDefaultRoute}) = 'object' THEN json_set(${sessions.imDefaultRoute}, '$.workspaceOrigin', 'manual') ELSE ${sessions.imDefaultRoute} END`,
+        sdkSessionId: null,
+        clearedAt: Date.now(),
+        updatedAt: Date.now(),
+        listPreview: null,
+        listPreviewRole: null,
+        listMessageCount: null,
+      })
+      .where(eq(sessions.id, sessionId));
+  });
   readImRuntimePorts().sessionCreated(sessionId);
 }
 

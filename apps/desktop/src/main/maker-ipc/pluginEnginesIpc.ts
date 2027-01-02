@@ -44,7 +44,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 
-type ModelReadOptions = { allowStale?: boolean; passive?: boolean };
+type ModelReadOptions = { allowStale?: boolean; passive?: boolean; cachedOnly?: boolean };
 
 function discoveredModelsFor(
   harness: PluginHarness,
@@ -335,8 +335,8 @@ function separateProviderViews(harness: PluginHarness, options?: ModelReadOption
   });
 }
 
-export function listPluginEngineViews(options?: { allowStaleModels?: boolean; passive?: boolean }): PluginEngineView[] {
-  const read = { passive: options?.passive !== false, allowStale: options?.allowStaleModels === true };
+export function listPluginEngineViews(options?: { allowStaleModels?: boolean; passive?: boolean; cachedOnly?: boolean }): PluginEngineView[] {
+  const read = { passive: options?.passive !== false, allowStale: options?.allowStaleModels === true, ...(options?.cachedOnly ? { cachedOnly: true } : {}) };
   return getPluginHarnessRegistry().list().flatMap((harness) => [
     toView(harness, harness.key, defaultProviderNameOf(harness), read),
     ...separateProviderViews(harness, read),
@@ -541,7 +541,7 @@ export function pluginEngineDescriptors(
     ],
   }));
   return hostCatalog
-    ? [...standalone, ...hostRoutedEngineDescriptors(views.filter(isPureHostRoutedPluginEngine), hostCatalog)]
+    ? [...standalone, ...hostRoutedEngineDescriptors(views, hostCatalog)]
     : standalone;
 }
 

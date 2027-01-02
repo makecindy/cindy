@@ -1,4 +1,3 @@
-import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Check, ChevronDown, LayoutGrid, Monitor, MessageCircle, GitPullRequest } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -27,7 +26,7 @@ import { prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-share
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { AutomationTimerIcon } from '@/features/cc-agent/sidebar/AutomationTimerIcon';
-import { matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
+import { isPartnerTaskSession, matchesTaskCreators, useTaskCreatorIndex } from './botFollowScopes';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
@@ -412,7 +411,7 @@ function Activity({ bot, onClose }: { bot: BotChatIdentity; onClose(): void }) {
     }
   }, [hostsKey]);
   const tasks = useMemo(() => [...local, ...remote]
-    .filter(task => task.id !== bot.sessionId && isTaskListSession(task)
+    .filter(task => task.id !== bot.sessionId && isPartnerTaskSession(task)
       && (task.status === 'active' || task.status === 'archived')
       && matchesTaskCreators(task, [key], creators))
     .sort((a, b) => sessionActivityMs(b) - sessionActivityMs(a)), [local, remote, creators, key, bot.sessionId]);

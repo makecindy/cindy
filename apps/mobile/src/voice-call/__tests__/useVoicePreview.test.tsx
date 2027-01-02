@@ -216,3 +216,117 @@ it('silences a playing preview at once without another request', async () => {
   expect(h.deleted).toHaveBeenCalledOnce();
   expect(requests()).toHaveLength(1);
 });
+
+it.each(['preparing', 'playing', 'failed'] as const)(
+  'clears %s state when switching computers and starts cleanly on the new computer',
+  async (phase) => {
+    if (phase === 'failed') h.invoke.mockRejectedValueOnce(new Error('VOICE_CONVERSATION_BUSY: busy'));
+    const { result, rerender } = await start('mac');
+    if (phase === 'playing') await push('preview-1', {}, 'mac');
+    expect(result.current.state?.phase).toBe(phase);
+
+    await act(async () => { rerender({ device: 'other-mac' }); });
+    expect(result.current.state).toBeNull();
+    if (phase === 'playing') expect(h.players[0]!.release).toHaveBeenCalledOnce();
+
+    await act(async () => { void result.current.start('alloy', selection); });
+    await flush();
+    expect(result.current.state).toEqual({ id: 'alloy', phase: 'preparing' });
+    expect(h.invoke.mock.calls.at(-1)?.[0]).toBe('other-mac');
+    expect(h.invoke.mock.calls.at(-1)?.[2]?.[0]).toEqual({
+      op: 'preview-voice', callId: 'preview-2', selection, text: 'settings.voice.previewText',
+    });
+
+    await push('preview-2', {}, 'other-mac');
+    expect(result.current.state).toEqual({ id: 'alloy', phase: 'playing' });
+  },
+);
+
+it('resets state when switching away and back to the original computer', async () => {
+  const { result, rerender } = await start('mac');
+  await push('preview-1', {}, 'mac');
+  expect(result.current.state).toEqual({ id: 'alloy', phase: 'playing' });
+
+  await act(async () => { rerender({ device: 'other-mac' }); });
+  expect(result.current.state).toBeNull();
+
+  await act(async () => { void result.current.start('coral', { ...selection, voice: 'coral' }); });
+  await flush();
+  expect(result.current.state).toEqual({ id: 'coral', phase: 'preparing' });
+
+  await act(async () => { rerender({ device: 'mac' }); });
+  expect(result.current.state).toBeNull();
+  expect(h.invoke.mock.calls.at(-1)?.[0]).toBe('other-mac');
+  expect(h.invoke.mock.calls.at(-1)?.[2]?.[0]).toEqual({ op: 'end', callId: 'preview-2' });
+
+  await act(async () => { void result.current.start('alloy', selection); });
+  await flush();
+  expect(result.current.state).toEqual({ id: 'alloy', phase: 'preparing' });
+  expect(h.invoke.mock.calls.at(-1)?.[0]).toBe('mac');
+});
+
+it.each(['resolve', 'reject'] as const)(
+  'ignores late %s from the previous computer after switching computers',
+  async (outcome) => {
+    let settleOpen!: (ok: boolean) => void;
+    h.openLink.mockImplementationOnce(() => new Promise<undefined>((resolve, reject) => {
+      settleOpen = (ok) => (ok ? resolve(undefined) : reject(new Error('VOICE_CONVERSATION_BUSY: busy')));
+    }));
+    const { result, rerender } = await start('mac');
+    expect(result.current.state).toEqual({ id: 'alloy', phase: 'preparing' });
+
+    await act(async () => { rerender({ device: 'other-mac' }); });
+    expect(result.current.state).toBeNull();
+
+    await act(async () => { void result.current.start('coral', { ...selection, voice: 'coral' }); });
+    await flush();
+    expect(result.current.state).toEqual({ id: 'coral', phase: 'preparing' });
+
+    await act(async () => {
+      settleOpen(outcome === 'resolve');
+      await Promise.resolve();
+    });
+    await flush();
+    expect(result.current.state).toEqual({ id: 'coral', phase: 'preparing' });
+    expect(h.invoke.mock.calls.filter(([peer]) => peer === 'mac')).toHaveLength(0);
+  },
+);
+
+it('ignores late invoke rejection from the previous computer after switching computers', async () => {
+  let rejectOldInvoke!: (error: Error) => void;
+  h.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+    rejectOldInvoke = reject;
+  }));
+  const { result, rerender } = await start('mac');
+  expect(result.current.state).toEqual({ id: 'alloy', phase: 'preparing' });
+
+  await act(async () => { rerender({ device: 'other-mac' }); });
+  expect(result.current.state).toBeNull();
+
+  await act(async () => {
+    rejectOldInvoke(new Error('VOICE_QUOTA_EXCEEDED: quota'));
+    await Promise.resolve();
+  });
+  await flush();
+  expect(result.current.state).toBeNull();
+});
+
+it('does not update state after unmount when an in-flight preview settles late', async () => {
+  let rejectOldOpen!: (error: Error) => void;
+  h.openLink.mockImplementationOnce(() => new Promise<undefined>((_resolve, reject) => {
+    rejectOldOpen = reject;
+  }));
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    const { unmount } = await start('mac');
+    act(() => { unmount(); });
+    await act(async () => {
+      rejectOldOpen(new Error('VOICE_CONVERSATION_BUSY: busy'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(errorSpy).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
+});

@@ -84,10 +84,10 @@ describe('mobile optimistic composer while session is not ready', () => {
       'const composerStopDisabled = composerLayout.stop.disabled || remoteStopUnavailable;',
     );
     expect(source).toContain('const remoteRealtimeControlsUnavailable = remoteTransportUnavailable || !companionEntry.ready;');
-    expect(source).toContain('const remoteStopUnavailable = !canUseComposer || sessionSettingsLocked || remoteTransportUnavailable || !companionEntry.stopReady;');
+    expect(source).toContain('const hostStopUnavailable = !canUseComposer || sessionSettingsLocked || remoteTransportUnavailable || !companionEntry.stopReady;');
     expect(source).toContain('remoteStopUnavailable={remoteStopUnavailable}');
     expect(stopButton).toContain('disabled={composerStopDisabled}');
-    expect(stop).toContain('if (remoteStopUnavailable) {');
+    expect(stop).toContain('if (stopHost && hostStopUnavailable) {');
     expect(stop).toContain("'[DEVICE_OFFLINE]'");
     expect(stop).toContain("'[NOT_CONNECTED]'");
     expect(stop).not.toContain('target device unavailable');
@@ -460,7 +460,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(source).toContain('function isRemoteSessionMissing(row: RemoteSession | null | undefined): boolean {');
     expect(source).toContain('return !row || row.pendingLocalCreation === true;');
     expect(source).toContain('const sessionSettingsLocked = isRemoteSessionMissing(currentSession);');
-    expect(source).toContain('disabled={controlBusy || !canUseRemoteSessionControls}');
+    expect(source).toContain('disabled={!canUseRemoteSessionControls}');
     expect(source).toContain('if (!canUseRemoteSessionControls) return false;\n    setControlBusy(true);');
     expect(source).toContain('outboxConnectionBlockedNow() || isRemoteSessionMissing(row)');
     expect(source).not.toContain('const sessionSettingsLocked = currentSession?.pendingLocalCreation === true;');

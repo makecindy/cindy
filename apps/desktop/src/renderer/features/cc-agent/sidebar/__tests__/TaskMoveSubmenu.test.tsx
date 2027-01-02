@@ -282,6 +282,17 @@ it('lists the other computers under Move and opens the move dialog for the one p
   expect(h.request).not.toHaveBeenCalledWith('A', expect.objectContaining({ action: 'start' }));
 });
 
+it('offers a sleeping computer that can be woken up', async () => {
+  Object.assign(window.electronAPI.deviceLink, {
+    getWolStatus: async () => ({ offlineTargets: { offline: { deviceId: 'offline', canWake: true } } }),
+  });
+  await mount(session, h.elsewhere);
+  const asleep = await screen.findByRole('menuitem', { name: /to:offline.*taskMove\.wakes/ });
+  expect(asleep.getAttribute('aria-disabled')).toBeNull();
+  fireEvent.click(asleep);
+  expect(h.elsewhere).toHaveBeenCalledExactlyOnceWith('offline');
+});
+
 it('does not merge a move response into a different account', async () => {
   h.request.mockImplementationOnce(async () => {
     setDataOwnerGeneration('different-owner');
@@ -309,27 +320,15 @@ it('skips listDevices and avoids showing Retry when Device Link is stopped', asy
   expect(screen.queryByRole('menuitem', { name: 'taskMove.retry' })).toBeNull();
 });
 
-it('keeps the other-computers section with a remote-agent explanation while same-machine project move stays usable', async () => {
-  await mount({ ...session, agentDeviceId: 'B' });
+it('offers other computers to a task whose model runs on another computer', async () => {
+  await mount({ ...session, agentDeviceId: 'B' }, h.elsewhere);
   expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
-  expect(screen.getByText('taskMove.remoteAgentUnavailable')).toBeTruthy();
-  expect(h.list).not.toHaveBeenCalled();
-  expect(screen.queryByRole('menuitem', { name: /to:B/ })).toBeNull();
-  expect(screen.queryByRole('menuitem', { name: /to:local/ })).toBeNull();
-
-  fireEvent.click(screen.getByRole('menuitem', { name: /another/ }));
-  await waitFor(() =>
-    expect(h.request).toHaveBeenCalledWith('A', {
-      action: 'move-project',
-      sessionId: 'task',
-      workingDir: '/source/another',
-    }),
-  );
+  fireEvent.click(await screen.findByRole('menuitem', { name: /to:B/ }));
+  expect(h.elsewhere).toHaveBeenCalledWith('B');
 });
 
-it('does not show the remote-agent hint when the task is otherwise ineligible for moving to another computer', async () => {
+it('leaves other computers out for a task that cannot move there', async () => {
   await mount({ ...session, agentDeviceId: 'B', orcaRole: 'worker' });
   expect(screen.queryByText('taskMove.otherComputers')).toBeNull();
-  expect(screen.queryByText('taskMove.remoteAgentUnavailable')).toBeNull();
   expect(h.list).not.toHaveBeenCalled();
 });

@@ -2,8 +2,6 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { DiscordIM, type DiscordIMOptions, type IMHost } from '@cindy/im';
 import type { LiziMcpProvider, LiziMcpSessionContext } from '@cindy/mcps';
 import {
@@ -14,6 +12,8 @@ import {
 import { createImOrchestrator } from '../../../desktop/src/main/im/shared/orchestrator.js';
 import type { ImChannelAdapter } from '../../../desktop/src/main/im/shared/types.js';
 import type { createHostAgentGraph } from '../agent/runtime.js';
+import { connectProvider } from './im-channel-mcp-harness.js';
+import { runFeishuProbe } from './real-host-feishu-mcp-probe.js';
 
 let latestProviders: LiziMcpProvider[] = [];
 let latestGraph: ReturnType<typeof createHostAgentGraph> | null = null;
@@ -66,31 +66,8 @@ export function recordRealHostAgentGraph(graph: ReturnType<typeof createHostAgen
 }
 
 async function connect(provider: LiziMcpProvider, ctx: LiziMcpSessionContext) {
-  const sdk = provider.toClaudeSdkConfig(ctx) as {
-    type: 'sdk';
-    instance: import('@modelcontextprotocol/sdk/server/mcp.js').McpServer;
-  };
-  const client = new Client({ name: 'real-host-im-probe', version: '0.0.0' });
-  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
-  await Promise.all([sdk.instance.connect(serverTx), client.connect(clientTx)]);
-  return {
-    listTools: async () => (await client.listTools()).tools.map((t) => t.name).sort(),
-    callTool: async (name: string, args: Record<string, unknown> = {}) => {
-      const output = await client.callTool({ name, arguments: args });
-      const raw = (output.content as Array<{ type: string; text: string }>)[0]?.text ?? '{}';
-      let body: Record<string, unknown>;
-      try {
-        body = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        body = { raw };
-      }
-      return { isError: output.isError === true, body, raw };
-    },
-    close: async () => {
-      await client.close();
-      await sdk.instance.close();
-    },
-  };
+  const connection = await connectProvider(provider, ctx);
+  return { ...connection, listTools: async () => (await connection.listTools()).sort() };
 }
 
 async function runProbe() {
@@ -352,9 +329,12 @@ async function runProbe() {
     releaseTgGuest();
     await tgConn.close();
 
+    const feishu = await runFeishuProbe({ providers: latestProviders, context: { ...baseCtx, sessionId: session.id, sessionInstanceId: session.instanceId }, workDir, connect });
+
     return {
       ok: true,
       providerNames: names,
+      feishu,
       wechat: {
         tools: wxTools,
         listedRaw: wxList.raw,

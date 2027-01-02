@@ -6,6 +6,17 @@ import type { PluginViewUsageActivation } from './pluginUsage.js';
 import type { SidebarMediaPreview } from './sidebarMediaPreview.js';
 
 export const PLUGIN_PREVIEW_SLOT_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+export const MAX_BACKGROUND_TASK_FOCUS_ID_LENGTH = 256;
+export const MAX_BACKGROUND_TASK_FOCUS_TITLE_LENGTH = 256;
+export const MAX_BACKGROUND_TASK_FOCUS_COMMAND_LENGTH = 4096;
+
+export type BackgroundTaskFocusKind = 'bash';
+
+export function clipBackgroundTaskFocusText(value: string, maxLength: number): string | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+}
 
 export function isValidPluginPreviewSlot(value: unknown): value is string {
   return typeof value === 'string' && PLUGIN_PREVIEW_SLOT_RE.test(value);
@@ -71,6 +82,9 @@ export type RsbWindowCommand =
       type: 'open-background-tasks-tab';
       sessionId: string;
       focusTaskId?: string | null;
+      focusTaskKind?: BackgroundTaskFocusKind | null;
+      focusTaskTitle?: string | null;
+      focusTaskCommand?: string | null;
     }
   | {
       type: 'open-subagents-tab';

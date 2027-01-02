@@ -146,3 +146,29 @@ export async function hasConcurrentTeammateActivity(
   );
   return Boolean(row);
 }
+
+export async function hasRunningTeammateTask(
+  botId: string,
+  workspace: string,
+  isSessionRunning?: ((sessionId: string) => boolean | null) | null,
+  excludeSessionId?: string | null,
+): Promise<boolean> {
+  if (!isSessionRunning) return true;
+  const workspacePrefix = workspace + path.sep;
+  const rows = await getDbClient().query<{ id: string }>(
+    `SELECT DISTINCT session_id AS id
+     FROM (
+       SELECT session_id FROM bot_session_links WHERE bot_id = ?
+       UNION
+       SELECT id AS session_id FROM sessions
+       WHERE working_dir = ? OR project_dir = ? OR substr(working_dir, 1, length(?)) = ?
+     )
+     WHERE session_id IS NOT ?
+       AND session_id NOT LIKE 'global-memory-tidy-%'`,
+    [botId, workspace, workspace, workspacePrefix, workspacePrefix, excludeSessionId ?? null],
+  );
+  for (const row of rows) {
+    if (isSessionRunning(row.id) !== false) return true;
+  }
+  return false;
+}

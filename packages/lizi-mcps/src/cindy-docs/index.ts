@@ -9,7 +9,13 @@ export {
 } from './make_pptx.js';
 export { DOCS_THEMES, resolveDocsTheme, formatDocsDate } from './themes.js';
 export { registerMakeXlsxTool } from './make_xlsx.js';
-export { registerReadSheetTool } from './read_sheet.js';
+export {
+  registerReadSheetTool,
+  MAX_XLSX_ZIP_ENTRIES,
+  sheetReadErrorFromParseError,
+  sheetReadTimeoutError,
+} from './read_sheet.js';
+export { READ_SHEET_RUNTIME_PACKAGES } from './readSheetRuntimeDeps.js';
 export {
   registerRenderPdfTool,
   RENDER_PDF_TIMEOUT_MS,
@@ -57,6 +63,11 @@ export type {
   DocsPdfRenderInput,
   DocsPdfRenderOutput,
   InspectPdfFn,
+  ReadXlsxSheetFn,
+  ReadXlsxSheetInput,
   RenderHtmlToPdfFn,
+  SheetCell,
+  SheetRead,
   WriteDocsOutputFn,
+  XlsxSheetWindow,
 } from './types.js';

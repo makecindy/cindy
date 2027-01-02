@@ -612,7 +612,7 @@ test('a share guest run is booked once as member usage on the share ledger and n
   assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 15);
 });
 
-test('the attribution shell stays dormant and is the only Host production code that can write the party file', () => {
+test('the attribution shell stays dormant, and besides it only the live usage recorder can write the party file', () => {
   const typed = (attribution: HostShareAttribution) => {
     const owner: NonNullable<HostProviderShareOwnerStateDeps['partyUsage']> = attribution.ownerState.partyUsage;
     const insights: Pick<HostShareInsightsSources, 'usage' | 'partyUsage'> = attribution.insights();
@@ -635,6 +635,6 @@ test('the attribution shell stays dormant and is the only Host production code t
   ]);
   const writers = files.filter(file =>
     /createProviderPartyUsageStore|flushProviderPartyUsage|\.replaceReported\(|currentProviderPartyUsageStore\(\)\.(?:record|replaceReported|flush)/.test(read(file)));
-  assert.deepEqual(writers.sort(), ['agent/wave4/providerSharePartyUsageCore.ts', 'assembly/provider-share-attribution.ts'].map(file => path.normalize(file)));
+  assert.deepEqual(writers.sort(), ['agent/provider-party-usage.ts', 'agent/wave4/providerSharePartyUsageCore.ts', 'assembly/provider-share-attribution.ts'].map(file => path.normalize(file)));
   for (const file of users) assert.doesNotMatch(read(file), /\bset(?:Timeout|Interval)\(|registerHostIpc|onEvent\(/);
 });

@@ -347,7 +347,7 @@ export function GhostPluginDetailView({
   if (shareManageEngine) {
     return (
       <main className="app-wallpaper-surface plugin-motion-root h-full min-h-0 w-full overflow-hidden bg-[var(--surface)]">
-        <div className="mx-auto h-full w-full max-w-[824px] px-8 pt-5 max-[760px]:px-6">
+        <div className="mx-auto flex h-full w-full max-w-[824px] flex-col px-3 max-[760px]:px-1">
           <ProviderShareManagePage
             key={`local:${shareManageEngine.providerId}`}
             providerId={shareManageEngine.providerId}

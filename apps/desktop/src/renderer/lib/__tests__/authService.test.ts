@@ -168,14 +168,16 @@ describe('renderer auth service', () => {
     const listener = vi.fn();
     service.onAuthStateChange(listener);
     push({ ...signedOut, hostUnavailable: { reason: 'HOST_DATABASE_LOCKED' } });
+    push({ ...signedOut, hostUnavailable: { reason: 'HOST_SIGN_IN_UNREADABLE', hasMultipleAccounts: true } });
     push({ ...signedOut, hostUnavailable: { reason: 'HOST_SOME_FUTURE_CODE' } } as unknown as AuthState);
     push(signedOut);
     expect(listener.mock.calls.map(([state]) => state.hostUnavailable)).toEqual([
       { reason: 'HOST_DATABASE_LOCKED' },
+      { reason: 'HOST_SIGN_IN_UNREADABLE', hasMultipleAccounts: true },
       { reason: 'HOST_START_FAILED' },
       undefined,
     ]);
-    expect(listener.mock.calls[2][0]).toStrictEqual(signedOut);
+    expect(listener.mock.calls[3][0]).toStrictEqual(signedOut);
   });
 
   it('preserves recoveringSession across normalization', () => {

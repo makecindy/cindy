@@ -584,6 +584,22 @@ it("releases a cancelled image probe immediately without penalizing the next rea
   expect(offers()).toHaveLength(1);
 });
 
+it("opens a verified cached file while the connection is still receiving another file", async () => {
+  state.holdReceive = true;
+  const transfer = state.download("device", "large");
+  await vi.advanceTimersByTimeAsync(0);
+  const receive = state.commands.find(c => c.action === "receive");
+  const cached = { ossKey: "", size: 5, mimeType: "text/plain", version: "a".repeat(64) };
+  state.cache.read.mockResolvedValueOnce(cached);
+  const calls = state.rpc.mock.calls.length;
+  const hit = await state.download("device", "cached", undefined, 1, cached);
+  expect(hit).toBe(cached);
+  expect(state.rpc).toHaveBeenCalledTimes(calls);
+  message({ type: "reply", id: receive.id, ok: true });
+  await expect(transfer).resolves.toMatchObject({ size: 0 });
+  expect(closes()).toHaveLength(0);
+});
+
 it("returns a cache hit without reserving space for another transfer", async () => {
   const cached = { ossKey: "", size: 5, mimeType: "text/html" };
   state.cache.read.mockResolvedValue(cached);

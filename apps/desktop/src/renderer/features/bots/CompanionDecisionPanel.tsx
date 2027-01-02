@@ -12,11 +12,11 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { CONTENT_HEADER_HEIGHT_PX } from '@/components/layout/ContentHeader';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
-import { remoteProjectsStore, useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
+import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { cn } from '@/lib/utils';
 import { CompanionDecisionCard, FailedDot } from './CompanionDecisionCard';
-import { openDecisionTopic } from './companionDecisionActions';
+import { isDecisionSourceOffline, openDecisionTopic } from './companionDecisionActions';
 import {
   decisionCardsShifted,
   decisionPanelPlacement,
@@ -27,6 +27,8 @@ import {
   claimDecisionSubmissions,
   getCompanionDecisionRevision,
   getDecisionSubmission,
+  needsOriginalDecisionTopic,
+  recheckUnconfirmedDecisions,
   releaseDecisionSubmissions,
   subscribeCompanionDecisionStore,
 } from './companionDecisionStore';
@@ -37,10 +39,6 @@ const PANEL_EXIT_MS = 200;
 const PANEL_SETTLED_MS = 750;
 const PANEL_OPEN_GUARD_MS = 250;
 const PANEL_SHIFT_GUARD_MS = 400;
-
-function isDeviceConnected(deviceId: string): boolean {
-  return remoteProjectsStore.getDeviceList().find((device) => device.deviceId === deviceId)?.connected !== false;
-}
 
 function measureCards(list: HTMLElement, growth: DecisionPanelPlacement['growth']): DecisionCardPositions {
   const height = list.offsetHeight;
@@ -54,7 +52,7 @@ function entryLabel(t: ReturnType<typeof useTranslation>['t'], waiting: number, 
   return [
     waiting > 0 ? t('bots.decisions.waiting', { count: waiting }) : null,
     failed > 0 ? t('bots.decisions.failed', { count: failed }) : null,
-  ].filter(Boolean).join(' · ') || t('bots.decisions.allDone');
+  ].filter(Boolean).join(' · ');
 }
 
 function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose }: {
@@ -73,7 +71,7 @@ function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose 
   const [initialIds] = useState(() => new Set(decisions.map((decision) => decision.key)));
   const [overflowed, setOverflowed] = useState(false);
   const growth = overflowed ? 'end' : placement.growth;
-  const nextItems = reconcileDecisionPanel(items, decisions, getDecisionSubmission, growth, isDeviceConnected);
+  const nextItems = reconcileDecisionPanel(items, decisions, getDecisionSubmission, growth, (deviceId) => !isDecisionSourceOffline(deviceId));
   if (nextItems !== items) setItems(nextItems);
 
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -115,8 +113,7 @@ function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose 
     positions.current = next;
   }, [nextItems, revision, growth, placement, t]);
 
-  const pending = nextItems.filter((item) =>
-    item.state === 'waiting' && getDecisionSubmission(item.decision.key)?.status !== 'accepted');
+  const pending = nextItems.filter((item) => item.state === 'waiting' || item.state === 'pendingInTopic');
   const failed = pending.filter((item) => item.decision.kind === 'problem').length;
   const finished = nextItems.length > 0 && pending.length === 0 && nextItems.every((item) => item.state !== 'offline');
   useEffect(() => {
@@ -141,7 +138,7 @@ function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose 
       <div className="flex shrink-0 items-baseline gap-2 border-b border-[var(--border-default)] px-4 py-2.5">
         <h2 className="min-w-0 truncate text-14 font-medium text-[var(--text-primary)]">{name}</h2>
         <span aria-live="polite" className="shrink-0 text-12 tabular-nums text-[var(--text-secondary)]">
-          {entryLabel(t, pending.length - failed, failed)}
+          {finished ? t('bots.decisions.allDone') : entryLabel(t, pending.length - failed, failed)}
         </span>
       </div>
       <div
@@ -157,6 +154,8 @@ function DecisionPanelBody({ name, decisions, placement, mainSessionId, onClose 
               key={item.id}
               item={item}
               submission={getDecisionSubmission(item.decision.key)}
+              useOriginalTopic={needsOriginalDecisionTopic(item.decision)}
+              sourceOffline={isDecisionSourceOffline(item.decision.deviceId)}
               entering={!initialIds.has(item.id)}
               inMainChat={item.decision.contentSessionId === mainSessionId}
               allowClick={allowClick}
@@ -286,12 +285,15 @@ export function CompanionDecisionReminder({ name, decisions, problems, mainSessi
         aria-haspopup="dialog"
         aria-expanded={open}
         data-companion-decision-reminder
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          setOpen(!open);
+          if (!open) recheckUnconfirmedDecisions(decisions);
+        }}
         className="flex h-8 max-w-full animate-fade-in items-center gap-2 self-start rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 text-13 text-[var(--text-primary)] transition-colors hover:bg-[var(--button-secondary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] motion-reduce:animate-none"
       >
         {decisions.length > 0 || problems.length === 0 ? <>
           <WaitingDot />
-          <span className="min-w-0 truncate tabular-nums">{entryLabel(t, decisions.length, 0)}</span>
+          <span className="min-w-0 truncate tabular-nums">{entryLabel(t, decisions.length, 0) || t('bots.decisions.label')}</span>
         </> : null}
         {problems.length > 0 ? <>
           <FailedDot />

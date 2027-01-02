@@ -242,6 +242,7 @@ const LEGACY_WHY: Partial<Record<ModelGroupTraceWhy, ModelGroupTraceWhy>> = {
   tierReserve: 'standby',
   creditsFallback: 'soonest',
   belowReserve: 'limited',
+  cooldown: 'unavailable',
 };
 
 type WithPickWhy<T> = T & { pickWhy?: ModelGroupTraceWhy };
@@ -484,7 +485,7 @@ export type ModelGroupTraceWhy =
   | 'drain' | 'drainNext' | 'headroom' | 'weighted'
   | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback' | 'creditsFallback'
   | 'standby' | 'secondaryReserve' | 'paygReserve' | 'tierReserve'
-  | 'off' | 'unavailable' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
+  | 'off' | 'unavailable' | 'cooldown' | 'limited' | 'belowReserve' | 'tight' | 'noVision';
 
 export interface ModelGroupTraceQuota {
   usedPercent: number;
@@ -504,6 +505,10 @@ export interface ModelGroupTraceEntry {
   why: ModelGroupTraceWhy;
   quota: ModelGroupTraceQuota | null;
   limitedUntilMs?: number | null;
+  coolingUntilMs?: number;
+  cooldownRemainingSeconds?: number;
+  cooldownKind?: 'connection' | 'billing' | 'model' | 'device';
+  cooldownScope?: 'device' | 'provider' | 'account' | 'model';
   reservePercent?: number;
 }
 

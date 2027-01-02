@@ -2,6 +2,11 @@ import type {
   ComposerDraftAnnotationImageSize,
   ComposerDraftAnnotationMark,
   ComposerDraftAttachment,
+  ComposerDraftBrowserComment,
+  ComposerDraftBrowserCommentDesignBaseline,
+  ComposerDraftBrowserCommentScreenshot,
+  ComposerDraftBrowserCommentStyleChange,
+  ComposerDraftBrowserCommentTarget,
   ComposerDraftListResult,
   ComposerDraftMutateResult,
   ComposerDraftRecord,
@@ -24,7 +29,7 @@ declare module './family-ports.js' {
 
 const draftFields = {
   sessionKey: 'required', text: 'required', richDoc: 'optional', richDocText: 'optional', attachments: 'required',
-  revision: 'required', updatedAt: 'required', sourceDeviceId: 'optional',
+  browserComments: 'optional', revision: 'required', updatedAt: 'required', sourceDeviceId: 'optional',
 } satisfies ResultFields<ComposerDraftRecord>;
 const attachmentFields = {
   id: 'required', name: 'required', mimeType: 'required', size: 'required', ext: 'required', category: 'required',
@@ -42,6 +47,29 @@ const annotationPointFields = {
 const annotationImageSizeFields = {
   width: 'required', height: 'required',
 } satisfies ResultFields<ComposerDraftAnnotationImageSize>;
+const browserCommentFields = {
+  id: 'required', markerNumber: 'required', pageUrl: 'required', target: 'required',
+  comment: 'required', screenshot: 'required', styleChanges: 'optional',
+} satisfies ResultFields<ComposerDraftBrowserComment>;
+const browserCommentTargetFields = {
+  kind: 'required', point: 'required', viewport: 'required', region: 'required',
+  selectedText: 'required', immediate: 'required', targetTag: 'required', targetLabel: 'required',
+  targetRole: 'required', targetSelector: 'required', targetPath: 'required', nearbyText: 'required',
+  themeVariant: 'required', designBaseline: 'required', markerNumber: 'required',
+} satisfies ResultFields<ComposerDraftBrowserCommentTarget>;
+const browserCommentRegionFields = {
+  x: 'required', y: 'required', width: 'required', height: 'required',
+} satisfies ResultFields<NonNullable<ComposerDraftBrowserCommentTarget['region']>>;
+const browserCommentDesignBaselineFields = {
+  styles: 'required', editableText: 'required', provenance: 'required',
+} satisfies ResultFields<ComposerDraftBrowserCommentDesignBaseline>;
+const browserCommentScreenshotFields = {
+  id: 'required', name: 'required', mimeType: 'required', size: 'required', ext: 'required', category: 'required',
+  mediaUrl: 'optional', originalName: 'optional', cacheUrlShared: 'optional', addedAt: 'required',
+} satisfies ResultFields<ComposerDraftBrowserCommentScreenshot>;
+const browserCommentStyleChangeFields = {
+  property: 'required', previousValue: 'required', value: 'required',
+} satisfies ResultFields<ComposerDraftBrowserCommentStyleChange>;
 
 const jobFields = {
   result: {
@@ -64,6 +92,14 @@ export const wave4SessionRecords = {
       'result.drafts[].attachments[].annotationStrokes[]': annotationMarkFields,
       'result.drafts[].attachments[].annotationStrokes[].points[]': annotationPointFields,
       'result.drafts[].attachments[].annotationImageSize': annotationImageSizeFields,
+      'result.drafts[].browserComments[]': browserCommentFields,
+      'result.drafts[].browserComments[].target': browserCommentTargetFields,
+      'result.drafts[].browserComments[].target.point': annotationPointFields,
+      'result.drafts[].browserComments[].target.viewport': annotationImageSizeFields,
+      'result.drafts[].browserComments[].target.region': browserCommentRegionFields,
+      'result.drafts[].browserComments[].target.designBaseline': browserCommentDesignBaselineFields,
+      'result.drafts[].browserComments[].screenshot': browserCommentScreenshotFields,
+      'result.drafts[].browserComments[].styleChanges[]': browserCommentStyleChangeFields,
     },
     'maker:composer-draft:mutate': {
       result: {
@@ -74,6 +110,14 @@ export const wave4SessionRecords = {
       'result.draft.attachments[].annotationStrokes[]': annotationMarkFields,
       'result.draft.attachments[].annotationStrokes[].points[]': annotationPointFields,
       'result.draft.attachments[].annotationImageSize': annotationImageSizeFields,
+      'result.draft.browserComments[]': browserCommentFields,
+      'result.draft.browserComments[].target': browserCommentTargetFields,
+      'result.draft.browserComments[].target.point': annotationPointFields,
+      'result.draft.browserComments[].target.viewport': annotationImageSizeFields,
+      'result.draft.browserComments[].target.region': browserCommentRegionFields,
+      'result.draft.browserComments[].target.designBaseline': browserCommentDesignBaselineFields,
+      'result.draft.browserComments[].screenshot': browserCommentScreenshotFields,
+      'result.draft.browserComments[].styleChanges[]': browserCommentStyleChangeFields,
       'result.attachment': attachmentFields,
       'result.attachment.annotationStrokes[]': annotationMarkFields,
       'result.attachment.annotationStrokes[].points[]': annotationPointFields,

@@ -949,6 +949,79 @@ it.each(['message', 'tool-only'])('reads both native estimates for a %s turn aft
   } finally { clearCurrentDbClient(); h.close(); }
 });
 
+it('reads run costs and totals through the visible and rewind indexes without losing historical costs', async () => {
+  const queries: { query: string; params: unknown[] }[] = [];
+  const h = createStorageHarness(queries);
+  try {
+    h.sqlite.exec(`
+      CREATE INDEX idx_messages_session_created ON messages(session_id, created_at);
+      CREATE INDEX idx_messages_session_visible ON messages(session_id, created_at)
+        WHERE role IN ('user','assistant') AND rewind_at IS NULL;
+      CREATE INDEX idx_messages_rewind_at ON messages(rewind_at) WHERE rewind_at IS NOT NULL;
+      INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('task', 'task', 1, 1);
+      WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM seq WHERE x < 5000)
+      INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT x, x, 'task', 'tool_result', '', x FROM seq;
+    `);
+    await h.storage.insert(baseSchedule({ targetSessionId: 'task' }));
+    await h.storage.insertRun({ id: 'run', scheduleId: 'sch-1', sessionId: 'task',
+      firedAt: 10, status: 'success', costAttribution: 'exact' });
+    const insert = h.sqlite.prepare(`INSERT INTO messages
+      (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at)
+      VALUES (?, ?, 'task', ?, '', ?, 10, ?)`);
+    const meta = JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sch-1', runId: 'run' }, turnCostUsd: 0.25 });
+    insert.run('user', 'user', 'user', meta, null);
+    insert.run('old', 'old', 'assistant', meta, 0);
+    insert.run('bad', 'bad', 'assistant', '{', null);
+    insert.run('tool', 'tool', 'tool_result', meta, null);
+    for (const analyze of [false, true]) {
+      if (analyze) h.sqlite.exec('ANALYZE');
+      queries.length = 0;
+      expect(await h.storage.listRuns('sch-1')).toMatchObject([{ costMoney: { amount: 0.5 } }]);
+      expect(await h.storage.listCostSummaries()).toMatchObject([{ totalMoney: { amount: 0.5 } }]);
+      const reads = queries.filter(q => q.query.includes('from "messages"') && q.query.includes('"agent_meta"'));
+      expect(reads).toHaveLength(2);
+      for (const { query, params } of reads) {
+        const plan = h.sqlite.prepare<unknown[], { detail: string }>('EXPLAIN QUERY PLAN ' + query)
+          .all(...params).map(row => row.detail).join(' ');
+        expect(plan).toContain('idx_messages_session_visible');
+        expect(plan).toContain('idx_messages_rewind_at');
+        expect(plan).not.toContain('idx_messages_session_created');
+      }
+    }
+  } finally { h.close(); }
+});
+
+it('keeps paged run costs scoped through the worker when other sessions have more rewinds', async () => {
+  const client = await createDbClient({ useInlineWorker: true });
+  try {
+    for (const statement of SCHEDULER_DDL) await client.exec(statement);
+    const storage = new DrizzleScheduleStorage(() => client.drizzle);
+    await client.exec(`
+      INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('task', 'task', 1, 1), ('elsewhere', 'elsewhere', 1, 1);
+    `);
+    await client.exec(`
+      INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES
+        ('a', 'a', 'task', 'assistant', '', '{"origin":{"kind":"scheduler","scheduleId":"sch-1","runId":"current"},"turnCostUsd":0.5}', 10, 1),
+        ('b', 'b', 'task', 'assistant', '', '{"origin":{"kind":"scheduler","scheduleId":"sch-1","runId":"older"},"turnCostUsd":2}', 5, NULL);
+    `);
+    await storage.insert(baseSchedule({ targetSessionId: 'task' }));
+    for (const [id, firedAt] of [['older', 5], ['current', 10]] as const) {
+      await storage.insertRun({ id, scheduleId: 'sch-1', sessionId: 'task', firedAt, status: 'success', costAttribution: 'exact' });
+    }
+    const verify = async () => {
+      expect(await storage.listRuns('sch-1', 1)).toMatchObject([{ id: 'current', costMoney: { amount: 0.5 } }]);
+      expect(await storage.listCostSummaries()).toMatchObject([{ totalMoney: { amount: 2.5 } }]);
+    };
+    await verify();
+    await client.exec(`
+      INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at)
+        SELECT id || '-copy', client_id, 'elsewhere', role, content, agent_meta, created_at, 1 FROM messages;
+    `);
+    await verify();
+  } finally { await client.dispose(); }
+});
+
 it.each(['api', 'subscription', 'tool-only'])('includes media in both run history and schedule totals for %s runs', async (mode) => {
   const harness = createStorageHarness();
   try {
@@ -1084,7 +1157,7 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
-  it('diagnoses grouped fallbacks only while their group is missing, without changing definitions', async () => {
+  it('ignores stale group previews even after deletion, without changing definitions', async () => {
     const groups = new Set(['daily']);
     const queries: { query: string; params: unknown[] }[] = [];
     const h = createStorageHarness(queries, ':memory:', id => groups.has(id));
@@ -1099,8 +1172,8 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(queries).toHaveLength(2);
       expect(queries.every(({ query }) => query.startsWith('select '))).toBe(true);
       groups.clear();
-      expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
-      expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      expect(await h.storage.list()).toEqual([expect.not.objectContaining({ modelSelectionWarning: expect.anything() })]);
       groups.add('daily');
       expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
       expect(h.sqlite.prepare('SELECT * FROM schedules').all()).toEqual(before);

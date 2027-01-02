@@ -1,7 +1,8 @@
 import { observeRelayEvent } from '../debug/androidCrashWork';
 import * as Network from 'expo-network';
 import { notifyPeerDeliveryRecovery } from './peerDeliveryRecovery';
-import { subscribeAppForegroundState } from '@/platform/appForegroundState';
+import { isFocusedRecoveryDevice, subscribeRecoveryFocus } from './foregroundRecovery';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import {
   AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate,
   resolveUdpServerCandidatesPortable, resolveUdpServerPortable,
@@ -580,6 +581,11 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         updateDeliveryPath(deviceId, relayReconnected && path === 'relay' ? null : path, true);
         notifyReachability();
       },
+      shouldProbeControllerOpen: deviceId => scopeCurrent() && getEffectiveAppState() === 'active'
+        && !isScopedPeer(deviceId) && isFocusedRecoveryDevice(deviceId),
+      onControllerProbe: (outcome, elapsedMs) => {
+        if (scopeCurrent()) mobileDebugLog('info', 'device-link', 'agent-net controller probe', { outcome, elapsedMs });
+      },
       onPeerDialSlow: () => { if (attempt === openAttempt) notifyReachability(); },
       onPeerDial: (deviceId, report) => {
         if (attempt !== openAttempt) return;
@@ -769,6 +775,9 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
       } catch { if (current?.socket === socket) schedule(true); }
       finally { renewing = false; }
     };
+    const releaseFocus = subscribeRecoveryFocus(deviceId => {
+      if (current?.socket === socket && scopeCurrent()) socket.checkControllerOpen?.(deviceId);
+    });
     const foreground = subscribeAppForegroundState(state => { if (state === 'active') {
       void renew();
       if (current?.socket === socket && scopeCurrent()) trackMediaDirectory(socket.refreshDirectory());
@@ -777,7 +786,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     socket.once('close', () => {
       rtc?.dispose();
       if (mobileWebRtc === rtc) mobileWebRtc = undefined;
-      if (renewal) clearTimeout(renewal); foreground.remove();
+      if (renewal) clearTimeout(renewal); foreground.remove(); releaseFocus();
       if (current?.socket === socket) {
         current = null; peerConnectedAt.clear();
         if (attempt === openAttempt) { pendingMediaDirectory.clear(); notifyMediaWaiters(); }

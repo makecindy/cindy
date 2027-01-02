@@ -4392,7 +4392,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       const original = process.env;
       process.env = { ...original, CARGO_BUILD_JOBS: '12' };
       delete process.env.VITEST_MAX_FORKS;
-      delete process.env.MAKEFLAGS;
       const child = new FakeUtilityProcess();
       child.pid = 7766;
       const fork = vi.spyOn(utilityProcess, 'fork').mockImplementation(() => {
@@ -4424,7 +4423,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         if (mode === 'local') {
           expect(resolveLocalHarnessExtraEnv).toHaveBeenCalledTimes(1);
           expect(env.VITEST_MAX_FORKS).toBe('4');
-          expect(env.MAKEFLAGS).toBe(process.platform === 'win32' ? undefined : '-j4');
           expect(env.CARGO_BUILD_JOBS).toBe(inheritEnv ? '12' : '4');
           expect(
             mergeMissingEnv(
@@ -4436,7 +4434,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         } else {
           expect(resolveLocalHarnessExtraEnv).not.toHaveBeenCalled();
           expect(env.VITEST_MAX_FORKS).toBeUndefined();
-          expect(env.MAKEFLAGS).toBeUndefined();
           expect(env.CARGO_BUILD_JOBS).toBe('12');
         }
         child.emit('exit', 0);

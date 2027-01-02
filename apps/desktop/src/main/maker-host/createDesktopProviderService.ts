@@ -853,6 +853,10 @@ export function getDesktopSelectableCatalog(): Catalog {
   return filterLegacyGptContextProfiles(projectSubscriptionPoolCatalog(getDesktopSelectableBaseCatalog()));
 }
 
+export function getDesktopAuxiliaryRoutingCatalog(): Catalog {
+  return filterLegacyGptContextProfiles(projectSubscriptionPoolCatalog(getDesktopSelectableBaseCatalog(), false, undefined, false, true));
+}
+
 function getDesktopSelectableBaseCatalog(): Catalog {
   return filterProviderCatalogForAccount(piGoogleAiUltraCatalog(getActiveCatalog()), {
     canUseCindyGateway: getAppCapabilities().canUseCindyGateway,

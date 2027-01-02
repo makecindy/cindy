@@ -99,7 +99,7 @@ test('the engines and Maker get the Host reviewers under the keys the desktop us
   t.after(() => mcp.close());
   const graph = createHostAgentGraph({
     userDataDir: profile, harnessRoot, gateway: null, mcpRuntime: mcp, mcpProviders: [], storage: {},
-    binaryPath: path.join(profile, 'claude'), codexBinaryPath: path.join(profile, 'codex'), piBinaryPath: path.join(profile, 'pi'),
+    binaryPath: () => path.join(profile, 'claude'), codexBinaryPath: () => path.join(profile, 'codex'), piBinaryPath: path.join(profile, 'pi'),
     providerConfig: {
       grok: { hasGrokOAuthLogin: () => false, grokAccountIdentity: () => null },
       list: async () => [], readKey: () => null,

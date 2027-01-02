@@ -49,8 +49,8 @@ export function createProviderGroupLocalLoad(sources: ProviderGroupLocalLoadSour
   };
 }
 
-export function createProviderGroupRebalanceEligibility(sources: ProviderGroupEligibilitySources, live: () => boolean) {
-  const create = (owned: boolean) => createAutomaticContinueEligibility({
+export function createProviderGroupAutomaticEligibility(sources: ProviderGroupEligibilitySources, owned = true) {
+  return createAutomaticContinueEligibility({
     ownerEpoch: sources.ownerKey,
     isPaused: sources.isPaused,
     readSession: sources.readSession,
@@ -66,7 +66,10 @@ export function createProviderGroupRebalanceEligibility(sources: ProviderGroupEl
     ownsCompanionInput: owned ? sources.ownsCompanionInput : () => false,
     ownsScheduledQuotaInput: owned ? sources.ownsScheduledQuotaInput : () => false,
   });
-  const proven = create(true), unproven = create(false);
+}
+
+export function createProviderGroupRebalanceEligibility(sources: ProviderGroupEligibilitySources, live: () => boolean) {
+  const proven = createProviderGroupAutomaticEligibility(sources), unproven = createProviderGroupAutomaticEligibility(sources, false);
   return async (sessionId: string, context: ProviderGroupHostEligibilityContext = { kind: 'rebalance' }): Promise<boolean> => {
     if (!live()) return false;
     const eligible = context.kind !== 'failure' ? await proven.providerGroup(sessionId, context)

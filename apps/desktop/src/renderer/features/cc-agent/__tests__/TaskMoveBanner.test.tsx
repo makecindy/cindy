@@ -325,6 +325,26 @@ it('shows a move started from the task menu at once, not at the next idle poll',
   expect(screen.getByRole('status').textContent).toContain('taskMove.banner.waiting(Studio)');
 });
 
+it.each([
+  ['queue', 'taskMove.banner.waitingQueue(Studio)'],
+  ['directory', 'taskMove.banner.waitingDirectory(Studio)'],
+] as const)('says what a waiting move is waiting for: %s', async (waitingFor, text) => {
+  taskMigration.mockResolvedValue(move({ stage: 'preparing', waitingForTurn: true, waitingFor }));
+  mountBanner();
+  await advance(0);
+  expect(screen.getByRole('status').textContent).toContain(text);
+});
+
+it('does not ask the user to act on a dropped connection it is already handling', async () => {
+  taskMigration.mockResolvedValue(
+    move({ stage: 'transferring', confirming: true, error: 'MIGRATION_TIMEOUT' }),
+  );
+  mountBanner();
+  await advance(0);
+  expect(screen.getByRole('alert').textContent).toContain('taskMove.banner.confirming(Studio)');
+  expect(screen.getByRole('alert').textContent).not.toContain('taskMigration.errors');
+});
+
 it('lets the user keep a waiting task here', async () => {
   taskMigration.mockResolvedValue(move({ stage: 'preparing', waitingForTurn: true }));
   mountBanner();

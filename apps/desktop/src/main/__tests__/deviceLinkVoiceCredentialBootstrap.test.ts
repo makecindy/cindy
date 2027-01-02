@@ -11,6 +11,7 @@ import {
   DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
   DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM,
   DL_SUBSCRIBE_CHANNEL,
+  isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL,
   isProviderSharePeer,
   isScopedPeer,
   isSharedTaskPeer,
@@ -130,8 +131,8 @@ function providerRecoveryHarness() {
   let accepted!: (peer: string, streamId: string) => void;
   let routeOffline!: (change: { state: string; deviceId: string; connectionEpoch: number; linkGeneration: number }) => void;
   let scopedStatus!: (connection: unknown, status: string) => void;
-  const connection = { getStatus: () => relayOnline ? 'online' : 'disconnected', getConnectionEpoch: () => 3, getPeerLinkGeneration: () => 4 };
-  const otherConnection = { getStatus: () => 'online' };
+  const connection = { getStatus: () => relayOnline ? 'online' : 'disconnected', getConnectionEpoch: () => 3, getPeerLinkGeneration: () => 4, hasOfflineDirectPath: (id: string) => id === retained };
+  const otherConnection = { getStatus: () => 'online', hasOfflineDirectPath: () => false };
   const connectionFor = (id: string) => id === peer || id === retained ? connection : otherConnection;
   const client = { connectionFor, hasOfflineDirectPath: () => false,
     onPeerStreamAccepted: (cb: typeof accepted) => { accepted = cb; },
@@ -144,8 +145,9 @@ function providerRecoveryHarness() {
   const activeDirectTargets = new Set<string>();
   const context = createContext({
     client, routedClient: { connectionFor, onScopedConnectionStatus: (cb: typeof scopedStatus) => { scopedStatus = cb; } },
-    presenceAvailableByDevice: presence, presenceOnlineByDevice: online,
-    isProviderSharePeer, isScopedPeer: (id: string) => isProviderSharePeer(id) || isSharedTaskPeer(id),
+    presenceAvailableByDevice: presence, presenceOnlineByDevice: online, presenceRemoteDesktopByDevice: new Map<string, boolean>(),
+    isAppSessionBoundaryPending: () => false, clearControllerPlatformsExcept: () => {},
+    isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL, isProviderSharePeer, isScopedPeer: (id: string) => isProviderSharePeer(id) || isSharedTaskPeer(id),
     parseProviderSharePeer, parseSharedTaskPeer, shortDeviceRef, isDeviceResponsivenessProbeEligible,
     isProviderShareHostProbeEligible,
     findReceivedShareForExecution: (shareId: string) => activeShares.get(shareId) ?? null,
@@ -156,7 +158,7 @@ function providerRecoveryHarness() {
     isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
     refreshRemoteStatus: vi.fn(),
-    remotePluginCallService: { onPeerOffline: () => {} },
+    remotePluginCallService: { onPeerOffline: () => {}, onTransportDisconnected: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     clearPeerUntrustedTransport: () => {},
     replayActiveSubscriptions: () => {}, deactivateAllControllers: () => {}, transportTimeoutReopen: { disposeWhere: () => {} },
@@ -326,6 +328,7 @@ const subscriptionRegistry = new Script(ts.transpileModule(
 ).outputText);
 function subscriptionRegistryRequire(id: string): unknown {
   if (id === '@cindy/device-link') return deviceLink;
+  if (id === '../utils/scheduleDeadline') return { scheduleUnrefDeadline: () => () => undefined };
   throw new Error(`subscriptions.ts sandbox: unexpected runtime import ${id}`);
 }
 
@@ -394,7 +397,7 @@ class RecoverySocket implements WsLike {
 
 function recoveryDesktop(relay: RecoveryRelay, id: string) {
   const exports = {} as typeof SubscriptionRegistry;
-  subscriptionRegistry.runInNewContext({ exports, require: subscriptionRegistryRequire });
+  subscriptionRegistry.runInNewContext({ exports, require: subscriptionRegistryRequire, performance: { now: () => Date.now() } });
   const registry = exports;
   const diagnostic = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const client = new DeviceLinkClient({
@@ -405,7 +408,7 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
   });
   const noOp = () => {};
   const context = createContext({
-    client, ports: {}, subscriptions: registry, isProviderSharePeer, isSharedTaskPeer,
+    client, ports: {}, subscriptions: registry, isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL, isProviderSharePeer, isSharedTaskPeer,
     viewPackagesEnabled: () => false,
     cancelLinkAcceptRetry: noOp, readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
     isControllerRevoked: () => false, resolveControllerName: (_peer: string, name: string) => name,
@@ -564,7 +567,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
     if (sameStream) sharedHostStreams.set(peer, { streamId: 'accepted-stream', epoch: 1 });
     acceptedRegistration.runInNewContext({
       client: { onPeerStreamAccepted: (callback: typeof callbacks[number]) => callbacks.push(callback) },
-      isProviderSharePeer,
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL, isProviderSharePeer,
       parseSharedTaskPeer,
       shortDeviceRef,
       replayActiveSubscriptions,
@@ -607,7 +610,7 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
     });
     Object.assign(a.context, {
-      isScopedPeer, revokedByRemote: new Set<string>(),
+      isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, isScopedPeer, revokedByRemote: new Set<string>(),
       activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
       sharedTaskTopics, assertNotStandby: () => {}, assertRemoteControlTargetEnabled: () => {},
       assertRemoteControlTargetEnabledAfterReopen: () => {},

@@ -1051,6 +1051,7 @@ function RepositoryField({ repo, anyHost, busy, onSave }: { repo: string; anyHos
   const { t } = useTranslation();
   const [draft, setDraft] = useState(repo);
   const focused = useRef(false);
+  const repoAtFocus = useRef(repo);
   useEffect(() => { if (!focused.current) setDraft(repo); }, [repo]);
   const parsed = draft.trim() ? parseGroupRepository(draft) : null;
   const usable = parsed && (anyHost || parsed.kind === 'github') ? parsed : null;
@@ -1059,12 +1060,16 @@ function RepositoryField({ repo, anyHost, busy, onSave }: { repo: string; anyHos
   const save = () => {
     focused.current = false;
     if (invalid) return;
+    if (value === repoAtFocus.current) {
+      setDraft(repo);
+      return;
+    }
     if (value !== repo) onSave(value || null);
     setDraft(value);
   };
   return <Input size="md" className="w-[280px] max-w-full" mono value={draft} disabled={busy} error={invalid}
     placeholder={anyHost ? t(key('repositoryPlaceholder')) : 'owner/name'} aria-label={t(key(anyHost ? 'repository' : 'githubRepo'))} spellCheck={false} autoComplete="off"
-    onFocus={() => { focused.current = true; }} onChange={setDraft} onBlur={save}
+    onFocus={() => { focused.current = true; repoAtFocus.current = repo; }} onChange={setDraft} onBlur={save}
     onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); (event.target as HTMLInputElement).blur(); } }} />;
 }
 

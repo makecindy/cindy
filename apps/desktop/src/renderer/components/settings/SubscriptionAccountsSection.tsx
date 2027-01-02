@@ -43,6 +43,7 @@ import {
   formatCodexPlanLabel,
 } from '@/lib/subscriptionPlanLabel';
 import { toast } from '@/lib/toast';
+import { remainingPercentLabel } from '@/lib/quotaHeadline';
 import { subscriptionAccountErrorKey } from './subscriptionAccountErrors';
 import { cn } from '@/lib/utils';
 import {
@@ -484,7 +485,7 @@ export function SubscriptionAccountsSection({
       { family: summaryFamily, usage: account.usage, ...(model ? { model } : {}) },
       summaryNow,
     );
-    const remaining = extracted !== null ? Math.round(extracted.usableNowPercent) : null;
+    const remaining = extracted?.usableNowPercent ?? null;
     return {
       id: account.id,
       name: account.label || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 }),
@@ -560,8 +561,8 @@ export function SubscriptionAccountsSection({
             <span key={item.id} className="flex min-w-0 items-center gap-1.5 text-[var(--text-secondary)]">
               <span className="min-w-0 [overflow-wrap:anywhere]">{item.name}</span>
               {item.remaining !== null && (
-                <span className={cn('shrink-0 tabular-nums', QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(100 - item.remaining)] ?? 'text-[var(--text-tertiary)]')}>
-                  {t('quotaCard.remainingPercent', { percent: item.remaining })}
+                <span className={cn('shrink-0 tabular-nums', QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(100 - Math.round(item.remaining))] ?? 'text-[var(--text-tertiary)]')}>
+                  {t('quotaCard.remainingPercent', { percent: remainingPercentLabel(item.remaining) })}
                 </span>
               )}
             </span>

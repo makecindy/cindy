@@ -198,7 +198,7 @@ test('the Codex runtime shares the Google AI Ultra models with the rest of the H
   f.t.after(() => modelAccess.close());
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   f.t.after(() => mcp.close());
-  const runtime = createHostCodexRuntime({ profileDir: f.profile, binaryPath: path.join(f.root, 'no-codex'), config: f.config, modelAccess, mcp,
+  const runtime = createHostCodexRuntime({ profileDir: f.profile, binaryPath: () => path.join(f.root, 'no-codex'), config: f.config, modelAccess, mcp,
     groupStorage: createHostGroupStorage(() => null), publish: () => {} });
   f.t.after(() => runtime.close());
   assert.ok(runtime.modelContext.getSelectableCatalog().providers.some(provider => provider.id === ULTRA));

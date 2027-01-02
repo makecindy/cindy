@@ -48,8 +48,8 @@ sources:
   - "apps/desktop/src/main/loopback-tunnel/webGateway.ts"
   - "apps/desktop/src/main/loopback-tunnel/webTunnelTarget.ts"
   - "docs/faq.md"
-verified: 2026-12-20
-verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
+verified: 2027-01-01
+verifiedRevision: 0cbedd5ffefc88a2b3905062bd48df6b3f50c3f5
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -90,9 +90,11 @@ When you connect from another computer, clipboard sync is on by default. If the 
 
 If the viewer says it can’t control the Windows PC right now, try reconnecting first. If the PC is locked, unlock it locally or check the lock screen control permission. When Cindy can’t tell whether the PC is locked, it does not treat the PC as locked; if the screen stays visible but input is unavailable, try again later.
 
-Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
+Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC, select **Authorize**, and approve the administrator request locally. Canceling leaves regular desktop access available.
 
-Approval lasts only while Cindy is running. The service may remain registered in Windows. If it stops, its version differs, or it refuses the connection, select **Authorize** again or select **Remove service** directly and approve the administrator prompt. If the status is unclear, select **Check again**.
+Check the message under **Lock screen control**. If the current Windows user is authorized, approval survives restarts and routine Cindy updates. If the message says approval lasts only for this session, authorize again after restarting or updating Cindy.
+
+If the service stops, its version differs, or it refuses the connection, select **Authorize** again. To revoke approval, select **Remove service** and approve the administrator prompt. If the status is unclear, select **Check again**.
 
 ## Transfer files between computers
 

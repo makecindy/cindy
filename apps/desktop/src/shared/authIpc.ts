@@ -125,7 +125,15 @@ export interface DesktopSavedAccount {
   isCurrent: boolean;
 }
 
+export type AccountLeavePreview = { leaveAction: 'logout' | 'add-account' } | { leaveAction: 'switch'; accountKey: string };
+export interface SharedExecutionConfirmation {
+  sharedExecutionConfirmed?: true;
+  sharedExecutionReceipt?: string;
+}
+
 export interface DesktopAccountSwitcherSnapshot {
+  hasSharedExecution?: true;
+  sharedExecutionReceipt?: string;
   accounts: DesktopSavedAccount[];
   mutationAllowed: boolean;
 }

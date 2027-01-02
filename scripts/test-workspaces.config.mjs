@@ -68,12 +68,7 @@ const makerPiManagerIntegrationInclude = [
 const desktopE2eInclude = [
   'src/main/maker-host/__tests__/*.e2e.test.ts',
   'src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts',
-  'src/main/remote-agent/__tests__/codexHostedMcp.e2e.test.ts',
-  'src/main/remote-agent/__tests__/execServerDiscovery.e2e.test.ts',
-  'src/main/remote-agent/__tests__/execServerHttp.e2e.test.ts',
-  'src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts',
-  'src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts',
-  'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',
+  'src/main/remote-agent/__tests__/*.e2e.test.ts',
 ];
 const mobileGuardInclude = [
   'src/__tests__/platformFileResolution.test.ts',
@@ -124,6 +119,7 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'scripts/windows-installer-directory.guard.test.mjs',
   'scripts/windows-installer-host-stop.guard.test.mjs',
   'src/main/cindy-brain/__tests__/pluginStorageLock.guard.test.ts',
   'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
@@ -139,6 +135,7 @@ const desktopGuardInclude = [
   'src/main/plugin-market/__tests__/installManifestRead.guard.test.ts',
   'src/main/__tests__/usageCorePortWiring.guard.test.ts',
   'src/main/__tests__/windowsBadgeSkiaIsolation.guard.test.ts',
+  'src/main/__tests__/scheduleDeadlineSites.guard.test.ts',
   'src/main/cindy-brain/__tests__/nodeRuntimePackaging.test.ts',
   'src/renderer/components/settings/__tests__/settingsSearchCatalog.guard.test.ts',
   'src/renderer/components/settings/__tests__/providersPageElectronApi.guard.test.ts',

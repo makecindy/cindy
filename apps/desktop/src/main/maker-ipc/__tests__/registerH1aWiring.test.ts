@@ -58,11 +58,12 @@ vi.mock('ws', async () => {
   } };
 });
 
-const { registerMakerDocuments, registerTaskWriteRecovery, registerCollaborationSettingsWrites } = await import('../register.js');
+const { archiveDesktopGroupLanes, registerMakerDocuments, registerTaskWriteRecovery, registerCollaborationSettingsWrites } = await import('../register.js');
 const { app, ipcMain, net } = await import('electron');
 const { MAKER_SEND, MAKER_INVOKE } = await import('../channels.js');
 const state = await import('../../appSessionState.js');
 const db = await import('../../localDb/client/current.js');
+const broadcastTap = await import('../../device-link/broadcast-tap.js');
 const { withCrossProcessLock } = await import('../../device-link/crossProcessLock.js');
 const { readCollaborationSettingsState } = await import('../../maker-host/collaboration-settings-store.js');
 const { configureUserDataDir } = await import('../../userDataPath.js');
@@ -123,6 +124,31 @@ afterEach(() => {
 });
 
 describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_, i) => i + 1))('maker wiring round %i', () => {
+  it('publishes the persisted archive for a completed group task without an open runtime', async () => {
+    const tx = vi.fn().mockResolvedValue({ archivedSessionIds: ['completed-task'] });
+    const where = vi.fn().mockResolvedValue([{ id: 'completed-task' }]);
+    vi.mocked(db.getDbClient).mockReturnValue({
+      tx, drizzle: { select: () => ({ from: () => ({ where }) }) },
+    } as unknown as ReturnType<typeof db.getDbClient>);
+    const ownerStamp = { dataOwnerId: 'alice', ownerGeneration: 1 };
+    vi.spyOn(state, 'getActiveDataOwnerPushStamp').mockReturnValue(ownerStamp);
+    const broadcast = vi.spyOn(broadcastTap, 'tapWindowBroadcast').mockReturnValue(true);
+    const closeSession = vi.fn(async () => undefined);
+
+    await archiveDesktopGroupLanes(roomId, () => true, closeSession);
+
+    expect(tx).toHaveBeenCalledExactlyOnceWith('botGroups.archiveLanes', {
+      routeKey: `group:${roomId}`,
+      routeKeyPrefix: `group:${roomId}:`,
+      botIds: null,
+      now: expect.any(Number),
+    });
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith('local-db:sessions:patched', {
+      sessionId: 'completed-task', patch: { status: 'archived' },
+    }, ownerStamp);
+    expect(closeSession).toHaveBeenCalledExactlyOnceWith('completed-task');
+  });
+
   it('publishes one memory update and rejects replay on the same frame after navigation', () => {
     const { event, documents, write, notify, navigate } = documentFixture();
     const sync = (e: unknown) => ipcMain.emit(MAKER_SEND.SYNC_PROVIDER_MODEL_MEMORY, e, {});

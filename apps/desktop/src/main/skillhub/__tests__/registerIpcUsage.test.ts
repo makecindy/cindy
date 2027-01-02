@@ -1335,6 +1335,7 @@ describe('registerSkillhubIpc usage handlers', () => {
     expect(getLocalSkillUsageSummary).toHaveBeenCalledWith({
       skillName: 'cindy-skill-creator',
       currentSkillContent: 'built-in body',
+      builtIn: true,
       client: defaultDbClient,
     });
     expect(result).toMatchObject({ success: true });

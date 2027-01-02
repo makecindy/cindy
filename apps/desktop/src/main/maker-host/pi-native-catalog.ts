@@ -1,4 +1,4 @@
-import { copilotModelsUrl, isMiniMaxPlanDeepSeekFlash, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
+import { copilotModelsUrl, isMiniMaxPlanDeepSeekFlash, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi, vertexPublisherModelsUrl } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
 import { PI_REASONING_EFFORTS, discoveredVideoModelMaxOutput, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
@@ -268,6 +268,7 @@ export function buildPiNativeProvidersFromConfigs(
         baseUrl: string;
         wireProtocol?: ProviderWireProtocol;
         requestPath?: string;
+        modelsUrl?: string;
         headers?: Record<string, string>;
         headersState?: 'configured' | 'unknown';
         piCatalogProviderId?: string;
@@ -397,10 +398,14 @@ export function buildPiNativeProvidersFromConfigs(
         (model.id === openaiAddition?.id && !model.route &&
           (!model.piApi || model.piApi === openaiAddition.api) ? openaiAddition : undefined),
     );
+    const vertexCatalog = vertexPublisherModelsUrl(rt.baseUrl);
+    const implicitVertex = rt.wireProtocol === 'google-generative-ai' && !rt.requestPath && vertexCatalog &&
+      (!rt.modelsUrl || rt.modelsUrl.trim() === vertexCatalog);
     const modelApis = rt.models.map(
       (model, index) =>
         model.api ?? model.piApi ??
         (model.route ? wireProtocolToPiApi(model.route.wireProtocol) : undefined) ??
+        (implicitVertex ? 'google-vertex' : undefined) ??
         resolvedCatalog?.providers.find(provider => provider.id === cfg.id)?.models.pi?.find(item => item.id === model.id)?.api ??
         standardModels[index]?.api ??
         runtimeApi ??

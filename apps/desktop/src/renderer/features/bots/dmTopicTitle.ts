@@ -36,6 +36,7 @@ type TopicTitleFollower = (sessionId: string, title: string, deviceId?: string) 
 
 const entries = new Map<string, TopicTitleEntry>();
 const followers = new Set<TopicTitleFollower>();
+const recoveryListeners = new Set<(deviceId?: string) => void>();
 let boundApi: unknown = null;
 let unbind: (() => void) | null = null;
 let ownerBound = false;
@@ -69,15 +70,20 @@ function releaseEntries(released: readonly TopicTitleEntry[]): void {
     entries.delete(key);
     if (entry.title !== undefined) entries.set(key, entry);
   }
+  const isWorthKeeping = (entry: TopicTitleEntry) => Number(Boolean(entry.justRead || entry.renamed));
   const idle = [...entries].filter(([, candidate]) => isIdle(candidate))
-    .sort(([, left], [, right]) => Number(left.justRead ?? false) - Number(right.justRead ?? false));
+    .sort(([, left], [, right]) => isWorthKeeping(left) - isWorthKeeping(right));
   for (const [idleKey] of idle.slice(0, -MAX_IDLE_TITLES)) entries.delete(idleKey);
 }
 
-function applyTitle(entry: TopicTitleEntry, title: string, source: 'read' | 'change' = 'read'): void {
+function setTitle(entry: TopicTitleEntry, title: string, source: 'read' | 'change' = 'read'): void {
   entry.revision += 1;
   entry.renamed = source === 'change' || (entry.title === title && entry.renamed);
   entry.title = title;
+}
+
+function applyTitle(entry: TopicTitleEntry, title: string, source?: 'read' | 'change'): void {
+  setTitle(entry, title, source);
   notify(entry);
 }
 
@@ -118,6 +124,7 @@ function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
 }
 
 function recoverRemoteTitles(deviceId?: string): void {
+  for (const listener of recoveryListeners) listener(deviceId);
   for (const [key, entry] of entries) {
     if (!entry.deviceId || (deviceId && entry.deviceId !== deviceId)) continue;
     entry.justRead = false;
@@ -185,6 +192,12 @@ export function followDmTopicTitles(follower: TopicTitleFollower): () => void {
   startDmTopicTitleSync();
   followers.add(follower);
   return () => { followers.delete(follower); };
+}
+
+export function onDmTopicDeviceRecovered(listener: (deviceId?: string) => void): () => void {
+  startDmTopicTitleSync();
+  recoveryListeners.add(listener);
+  return () => { recoveryListeners.delete(listener); };
 }
 
 export function topicTabTitle(title: string | null | undefined): string | undefined {
@@ -288,13 +301,18 @@ export function useListedDmTopics<T extends { sessionId: string; title: string }
   const listedTitles = useRef(new Map<string, string>());
   useEffect(() => {
     const listed = new Map<string, string>();
+    const listeners = new Set<() => void>();
     for (const topic of topics) {
       const key = entryKey(topic.sessionId, deviceId);
       const entry = entryFor(topic.sessionId, deviceId);
-      if (listedTitles.current.get(key) !== topic.title && entry.title !== topic.title) applyTitle(entry, topic.title);
+      if (!entry.renamed && listedTitles.current.get(key) !== topic.title && entry.title !== topic.title) {
+        setTitle(entry, topic.title);
+        for (const listener of entry.listeners) listeners.add(listener);
+      }
       listed.set(key, topic.title);
     }
     listedTitles.current = listed;
+    for (const listener of listeners) listener();
   }, [deviceId, topics]);
   return useMemo(() => {
     const shown = JSON.parse(titles) as string[];

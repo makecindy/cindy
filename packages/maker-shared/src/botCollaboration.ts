@@ -114,12 +114,15 @@ export function placeBotTaskCardsAfterIntroduction<T>(
       if (kind === 'prose') nextProse = index;
       else if (kind === 'task' && nextProse >= 0) movable.add(index);
     }
-    const pending: T[] = [];
+    let pending: T[] = [];
     for (let index = 0; index < turn.length; index += 1) {
       if (movable.has(index)) pending.push(turn[index]);
       else {
         output.push(turn[index]);
-        if (classify(turn[index]) === 'prose') output.push(...pending.splice(0));
+        if (classify(turn[index]) === 'prose') {
+          for (const message of pending) output.push(message);
+          pending = [];
+        }
       }
     }
     turn = [];

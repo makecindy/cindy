@@ -101,6 +101,41 @@ const feishuChannel = choice('feishu');
 const feishuChatView = object({ ...chatSettingsView.properties, receiveTopicVideos: optional(flag) });
 const feishuChatList = object({ ...chatSettingsList.properties, chats: list(feishuChatView) });
 const feishuChatPatch = object({ ...chatSettingsPatch.properties, receiveTopicVideos: optional(flag) });
+
+const imChannelV3 = choice('feishu', 'telegram', 'discord', 'dingtalk', 'wecom', 'imessage');
+const imChatKeyV3 = { type: 'string', nonBlank: true, maxLength: 512 } as const;
+const memberPermission = choice('default', 'all');
+const optionalConnectionId = optional({ ...connectionId, nullable: true });
+const companionDefaults = {
+  ...object({
+    botId: string,
+    name: string,
+    route: nullableRoute,
+    permissionMode,
+  }),
+  nullable: true,
+} as const;
+const chatSettingsViewV3 = object({
+  ...chatSettingsView.properties,
+  memberPermission: optional(memberPermission),
+  groupActivation: optional(activationMode),
+  receiveTopicVideos: optional(flag),
+});
+const chatSettingsListV3 = object({
+  ...chatSettingsList.properties,
+  'channel': imChannelV3,
+  chats: list(chatSettingsViewV3),
+  companionDefaults: optional(companionDefaults),
+});
+const chatSettingsPatchV3 = object({
+  ...chatSettingsPatch.properties,
+  memberPermission: optional(memberPermission),
+  groupActivation: optional(activationMode),
+  receiveTopicVideos: optional(flag),
+});
+const chatSettingsViewV4 = object({ ...chatSettingsViewV3.properties, inheritedEffort: optional(string) });
+const chatSettingsListV4 = object({ ...chatSettingsListV3.properties, chats: list(chatSettingsViewV4) });
+const chatSettingsPatchV4 = object({ ...chatSettingsPatchV3.properties, inheritedEffort: optional(string) });
 const existingTasks = list(object({
   sessionId: string,
   title: string,
@@ -176,6 +211,18 @@ export const IM_COLD_SETTINGS_IPC = [
     result: feishuChatList,
   },
   {
+    ...read,
+    channel: 'maker:im-chat-settings:list:v3',
+    params: [imChannelV3, object({ refresh: optional(flag), summary: optional(flag), connectionId: optionalConnectionId })],
+    result: chatSettingsListV3,
+  },
+  {
+    ...read,
+    channel: 'maker:im-chat-settings:list:v4',
+    params: [imChannelV3, object({ refresh: optional(flag), summary: optional(flag), connectionId: optionalConnectionId })],
+    result: chatSettingsListV4,
+  },
+  {
     ...write,
     channel: 'maker:im-chat-settings:resume-members',
     params: [imChannel, imChatKey, nullable],
@@ -189,6 +236,18 @@ export const IM_COLD_SETTINGS_IPC = [
   },
   {
     ...write,
+    channel: 'maker:im-chat-settings:resume-members:v3',
+    params: [imChannelV3, imChatKeyV3, nullable, optionalConnectionId],
+    result: chatSettingsViewV3,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:resume-members:v4',
+    params: [imChannelV3, imChatKeyV3, nullable, optionalConnectionId],
+    result: chatSettingsViewV4,
+  },
+  {
+    ...write,
     channel: 'maker:im-chat-settings:set',
     params: [imChannel, imChatKey, chatSettingsPatch, nullable],
     result: chatSettingsView,
@@ -198,6 +257,18 @@ export const IM_COLD_SETTINGS_IPC = [
     channel: 'maker:im-chat-settings:set:v2',
     params: [feishuChannel, imChatKey, feishuChatPatch, nullable],
     result: feishuChatView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:set:v3',
+    params: [imChannelV3, imChatKeyV3, chatSettingsPatchV3, nullable, optionalConnectionId],
+    result: chatSettingsViewV3,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:set:v4',
+    params: [imChannelV3, imChatKeyV3, chatSettingsPatchV4, nullable, optionalConnectionId],
+    result: chatSettingsViewV4,
   },
   {
     ...write,

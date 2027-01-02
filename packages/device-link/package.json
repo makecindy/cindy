@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./cloud-device-id": "./src/cloudDeviceId.ts",
     "./orca-remote-worker": "./src/orcaRemoteWorker.ts",
     "./node-compression": "./src/nodeCompression.ts",
     "./node-relay-crypto": "./src/nodeRelayCrypto.ts",

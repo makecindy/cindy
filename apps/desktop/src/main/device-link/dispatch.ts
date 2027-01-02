@@ -6,9 +6,12 @@ import { viewPackageReplyGuard, viewPackagesEnabled } from '../mcp-apps/viewPack
 import { createHash } from 'node:crypto';
 import { isOrcaWorkerActivityPayload } from '../agent-island/sessionActivityRelay.js';
 import {
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
   orcaWorkerModelSessionIds, readOrcaWorkerModelIdentity,
-  parseSessionDeletionStatusRequest, SESSION_DELETE_STATUS_CHANNEL,
-  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT, type ForegroundHostTaskActivity,
+  parseSessionDeletionStatusRequest, projectComposerDraftChangedEventForRemote,
+  SESSION_DELETE_STATUS_CHANNEL,
+  TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT,
+  type ComposerDraftChangedEvent, type ForegroundHostTaskActivity,
 } from '@cindy/device-link';
 import type { readUsageWidgetSnapshot } from '../quota-overview/service.js';
 import type { configureStandbyGuestCleanup } from './providerShareAvailabilityGuests.js';
@@ -470,6 +473,14 @@ export interface DaemonInboundBridge {
     guard?: { connectionEpoch: number; linkGeneration: number },
     ownerStamp?: PushOwnerStamp,
   ): void;
+}
+
+import { isDeviceSharePeer, DEVICE_SHARE_RELAY_CAPABILITY, DEVICE_SHARE_CHANNEL } from '@cindy/device-link';
+import type { DeviceShareGuest, DeviceShareHost } from './deviceShareCore.js';
+
+interface DeviceShareDispatchHost {
+  capture(peer: string): DeviceShareGuest | null;
+  host(): DeviceShareHost;
 }
 
 export interface InboundDispatchPorts {
@@ -980,8 +991,20 @@ function getCloudPrivateInvokeHandler(channel: string): CloudPrivateInvokeHandle
   return cloudPrivateInvokeHandlers.get(channel);
 }
 
+let deviceShareDispatch: DeviceShareDispatchHost | null = null;
+function setDeviceShareDispatchHost(port: DeviceShareDispatchHost | null) {
+  deviceShareDispatch = port;
+}
+
 function isSameAccountController(src: string): boolean {
-  return !isProviderSharePeer(src) && !isSharedTaskPeer(src);
+  return !isScopedPeer(src);
+}
+
+function admittedDeviceShare(src: string) {
+  const guest = deviceShareDispatch?.capture(src);
+  if (!guest) return null;
+  try { return deviceShareDispatch?.host().policy(guest.shareId) ? guest : null; }
+  catch { return null; }
 }
 let remoteTurnChangeAction: RemoteTurnChangeAction | null = null;
 function setRemoteTurnChangeAction(handler: RemoteTurnChangeAction): void {
@@ -3325,6 +3348,16 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
   if (channel === MAKER_PUSH.INTERACTION_DISMISSED) {
     remotePayload = projectInteractionDismissedForRemote(remotePayload);
   }
+  if (
+    channel === COMPOSER_DRAFT_CHANGED_CHANNEL &&
+    remotePayload &&
+    typeof remotePayload === 'object' &&
+    'draft' in remotePayload
+  ) {
+    remotePayload = projectComposerDraftChangedEventForRemote(
+      remotePayload as ComposerDraftChangedEvent,
+    );
+  }
   const sharedTaskTopic = sharedTaskMetadataTopic(channel, remotePayload);
   const listMessage = isListMessagePush(channel, remotePayload);
   const targetsFor = (known: boolean): string[] => {
@@ -4329,6 +4362,24 @@ function handleLinkOpen(
   authorityReady = false,
 ): void {
   cancelLinkAcceptRetry(src);
+  if (isDeviceSharePeer(src)) {
+    if (!admittedDeviceShare(src) || !sanitizeControllerCapabilities(payload?.capabilities).includes(DEVICE_SHARE_RELAY_CAPABILITY)) {
+      client.closeLink(src, 'revoked', 'inbound');
+      return;
+    }
+    try {
+      client.sendLinkAccept(src, requestId, {
+        appVersion: app.getVersion(), allowlistHash: computeAllowlistHash(),
+        capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_SHARE_RELAY_CAPABILITY],
+      });
+    } catch {
+      scheduleLinkAcceptRetry(client, src, requestId, payload, acceptAttempt + 1);
+      return;
+    }
+    markControllerLinkActive(client, src);
+    flushRemoteInvokeResultOutbox(src);
+    return;
+  }
   if (isProviderSharePeer(src)) {
     if (!authorityReady) {
       const attempt = {};
@@ -4593,6 +4644,11 @@ async function handleInvoke(
 ): Promise<void> {
   if (packageSignal?.aborted) return;
   const cacheKey = `${src}\u0000${requestId}`;
+  if (isDeviceSharePeer(src) && (!acceptedLinkControllers.has(src) || payload?.channel !== DEVICE_SHARE_CHANNEL ||
+    payload.transfer || !Array.isArray(payload.args) || payload.args.length !== 1)) {
+    client.closeLink(src, 'revoked', 'inbound');
+    return;
+  }
   const payloadJson = JSON.stringify(payload) ?? '';
   const fingerprint =
     payload?.channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -5220,6 +5276,7 @@ function admitOrdinaryController(src: string, client?: PeerLinks | null): Invoke
 }
 
 function currentRemoteInvokeAdmissionFailure(src: string, client?: PeerLinks | null): InvokeResultPayload | null {
+  if (isDeviceSharePeer(src)) return admittedDeviceShare(src) ? null : { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Device share unavailable' } };
   if (isProviderSharePeer(src)) {
     if (providerShareGuestAccess(src)) return null;
     logProviderShareDenial(src, 'admission');
@@ -5585,7 +5642,7 @@ function sanitizeMessageInvokeResult(
     const redacted = redactSessionRowForSharedGuest(result.result);
     return redacted === result.result ? result : { ok: true, result: redacted };
   }
-  if (sharedTaskGuest && result.ok && channel === 'maker:input:get-projection') {
+  if (sharedTaskGuest && result.ok && channel?.startsWith('maker:input:')) {
     const projection = redactInputProjectionForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
   }
@@ -6746,6 +6803,7 @@ function handleSubscriptionFrame(
   client?: PeerLinks | null,
   afterAck?: (fn: () => void) => void,
 ): InvokeResultPayload {
+  if (isDeviceSharePeer(src)) return channelNotAllowed(payload.channel);
   if (isProviderSharePeer(src)) return PROVIDER_SHARE_ACCESS_FAILURE;
   if (isSharedTaskPeer(src)) {
     const sharedTask = captureSharedTaskPeer(src);
@@ -6847,6 +6905,19 @@ async function runInvoke(
   payload: InvokePayload | undefined,
   timing = new RemoteInvokeTiming(),
 ): Promise<InvokeResultPayload> {
+  if (isDeviceSharePeer(src)) {
+    const guest = admittedDeviceShare(src);
+    if (!guest || !acceptedLinkControllers.has(src) || payload?.channel !== DEVICE_SHARE_CHANNEL ||
+      !Array.isArray(payload.args) || payload.args.length !== 1 || payload.transfer)
+      return channelNotAllowed(payload?.channel ?? '');
+    try {
+      if (!deviceShareDispatch) return channelNotAllowed(payload.channel);
+      const result = await deviceShareDispatch.host().handle(guest, payload.args[0]);
+      if (guest.isCurrent()) return { ok: true, result };
+    } catch {}
+    return { ok: false, error: { code: 'IPC_ERROR', message: 'Device share operation unavailable' } };
+  }
+  if (payload?.channel === DEVICE_SHARE_CHANNEL) return channelNotAllowed(payload.channel);
   if (isProviderSharePeer(src)) return runProviderShareInvoke(src, payload, timing);
   if (!isSharedTaskPeer(src)) return runAuthorizedInvoke(src, payload, timing);
   const sharedTask = captureSharedTaskPeer(src);
@@ -6913,7 +6984,7 @@ function attachDaemonInboundBridge(bridge: DaemonInboundBridge | null): void {
 function noteDaemonInboundLinkAccepted(link: DaemonInboundLink): void {
   if (!daemonBridgeClient || activeClient !== daemonBridgeClient) return;
   const src = link.srcDeviceId;
-  if (!src || isProviderSharePeer(src) || isSharedTaskPeer(src)) return;
+  if (!src || isScopedPeer(src)) return;
   if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) return;
   if (daemonBridgeClient.getPeerLinkGeneration(src) !== link.linkGeneration) return;
   const capabilities = sanitizeControllerCapabilities(link.capabilities);
@@ -7652,7 +7723,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   if (!payload || typeof payload.channel !== 'string') {
     return { ok: false, error: { code: 'INTERNAL', message: 'malformed invoke payload' } };
   }
-  const ordinaryPeer = !isProviderSharePeer(src) && !isSharedTaskPeer(src);
+  if (isDeviceSharePeer(src)) return channelNotAllowed(payload.channel);
+  const ordinaryPeer = !isScopedPeer(src);
   if (!isSharedTaskPeer(src) && !readDeviceLinkSettings().remoteControlEnabled) {
     if (ordinaryPeer) syncRemoteControlAccessGeneration();
     return { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } };
@@ -8003,6 +8075,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     }
   }
   if (payload.channel === REMOTE_DESKTOP_CHANNEL) {
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
     if (remoteDesktopDelegatedCheck?.() === true) {
       return { ok: false, error: { code: 'IPC_ERROR', message: 'DESKTOP_DELEGATED_TO_DAEMON' } };
     }
@@ -8736,6 +8811,7 @@ return {
   setRemoteWorkingDirGuard,
   setRemoteReviewInputGuard,
   setProviderShareAccess,
+  setDeviceShareDispatchHost,
   notifyProviderShareCatalogChanged,
   invalidateSharedProviderCatalogCache,
   invalidateRemoteTerminalAuthorization,

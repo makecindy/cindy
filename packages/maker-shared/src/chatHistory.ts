@@ -31,6 +31,7 @@ export interface ChatHistoryState {
   mainPageVersion?: number;
   stalePages?: string[];
   staleAggregates?: string[];
+  staleReactions?: string[];
   lookups?: string[];
   staleLookups?: string[];
   historicalMutationCursor?: string;
@@ -57,6 +58,7 @@ const isCursor = (value: unknown): value is string => typeof value === 'string' 
 
 const MAIN_PAGE_VERSION = 1;
 export const DEFAULT_CHAT_HISTORY_MAX_PAGES = 20;
+const MAX_SINGLE_REACTION_REFRESHES = 2;
 
 const ROOM_LOST = ['FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER', 'CONVERSATION_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'];
 const errorCode = (error: unknown) => error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
@@ -223,6 +225,7 @@ export function createChatHistory(input: {
     pendingDeltas.delete(room);
     if (state) {
       if (state.stalePages?.length || state.staleLookups?.length) delete state.staleAggregates;
+      if (state.staleReactions?.length && !state.staleAggregates) state.metadataDirty = true;
       let needsSave = false;
       if (state.mainPageVersion !== MAIN_PAGE_VERSION) {
         state.mainPageVersion = MAIN_PAGE_VERSION;
@@ -284,6 +287,10 @@ export function createChatHistory(input: {
     const retained = new Set([...state.snapshot.messages.map(m => m.id), ...Object.values(state.pages).flat(), ...(state.lookups ?? [])]);
     state.staleLookups = state.staleLookups?.filter(id => state.lookups?.includes(id));
     state.staleAggregates = state.staleAggregates?.filter(id => retained.has(id));
+    if (state.staleReactions?.length) {
+      const shown = new Set(state.snapshot.messages.map(m => m.id));
+      state.staleReactions = state.staleReactions.filter(id => shown.has(id));
+    }
     for (const id of Object.keys(state.messages)) {
       if (!retained.has(id)) {
         delete state.messages[id];
@@ -358,7 +365,7 @@ export function createChatHistory(input: {
         const isCreated = change.type === 'message.created' || change.type === 'message.system.created';
         if (change.type === 'reaction.changed') {
           markAggregate(state, message.id);
-          if (state.snapshot.messages.some(m => m.id === message.id)) state.metadataDirty = true;
+          if (state.snapshot.messages.some(m => m.id === message.id)) markReaction(state, message.id);
           for (const [key, ids] of Object.entries(state.pages)) if (ids.includes(message.id)) stale(state, key);
           staleLookup(state, message.id);
         }
@@ -431,6 +438,7 @@ export function createChatHistory(input: {
       for (const message of joinedSnapshot.messages) merge(room, state, message);
       state.snapshot = joinedSnapshot;
       state.metadataDirty = false;
+      state.staleReactions = undefined;
       dropMissingSystemPages(state);
     }
     state.snapshot.messages = state.snapshot.messages.map(m => state.messages[m.id] ?? m);
@@ -449,9 +457,14 @@ export function createChatHistory(input: {
   function markAggregate(state: ChatHistoryState, id: string) {
     if (state.staleAggregates && !state.staleAggregates.includes(id)) state.staleAggregates.push(id);
   }
+  function markReaction(state: ChatHistoryState, id: string) {
+    if (!state.staleAggregates) { state.metadataDirty = true; return; }
+    if (!state.staleReactions?.includes(id)) state.staleReactions = [...(state.staleReactions ?? []), id];
+  }
   function clearAggregates(state: ChatHistoryState, ids: string[]) {
     if (!state.staleAggregates) return;
     const refreshed = new Set(ids);
+    state.staleReactions = state.staleReactions?.filter(id => !refreshed.has(id));
     state.staleAggregates = state.staleAggregates.filter(id => !refreshed.has(id));
     const outstanding = new Set(state.staleAggregates);
     state.stalePages = state.stalePages?.filter(key => state.pages[key]?.some(id => outstanding.has(id)));
@@ -506,7 +519,8 @@ export function createChatHistory(input: {
     if (connection > 0 && metadataConnection.get(room) !== connection) state.metadataDirty = true;
     const invalidation = metadataDirty.get(room);
     if (invalidation !== undefined) state.metadataDirty = true;
-    if (!force && !state.metadataDirty && !dirty.has(room) && Date.now() - (checked.get(room) ?? 0) < 30_000) return state;
+    if (!force && !state.metadataDirty && !dirty.has(room)
+      && (knownHead === state.cursor || Date.now() - (checked.get(room) ?? 0) < 30_000)) return state;
     const epoch = connection;
     dirty.delete(room);
     try {
@@ -519,6 +533,7 @@ export function createChatHistory(input: {
           for (const message of snapshot.messages) merge(room, state, message);
           state.snapshot = { ...snapshot, cursor: state.cursor, messages: snapshot.messages.map(m => state!.messages[m.id]!) };
           state.metadataDirty = false;
+          state.staleReactions = undefined;
           await save(room, state);
           committed(room, () => { if (metadataDirty.get(room) === invalidation) metadataDirty.delete(room); });
           if (epoch === connection) { checked.set(room, Date.now()); metadataConnection.set(room, epoch); }
@@ -540,6 +555,7 @@ export function createChatHistory(input: {
             for (const message of snapshot.messages) merge(room, state, message);
             state.snapshot = { ...snapshot, cursor: state.cursor, messages: snapshot.messages.map(m => state!.messages[m.id]!) };
             state.metadataDirty = false;
+            state.staleReactions = undefined;
             await save(room, state);
             committed(room, () => { if (metadataDirty.get(room) === invalidation) metadataDirty.delete(room); });
           }
@@ -755,9 +771,16 @@ export function createChatHistory(input: {
         ? { message: found.get(id)! } : { error: failed.get(id) ?? new Error('CHAT_RESPONSE_INVALID') }]));
     }),
     snapshot: <S extends ChatHistorySnapshot>(room: string, knownHead?: string): Promise<S & { cacheGeneration: string }> => serial(room, async () => {
-      const state = await ensure(room, false, knownHead);
+      let state = await ensure(room, false, knownHead);
+      const reactions = state.staleReactions ?? [];
+      if (reactions.length > MAX_SINGLE_REACTION_REFRESHES) {
+        state.metadataDirty = true;
+        state = await ensure(room, false, knownHead ?? state.cursor);
+      } else if (reactions.length) state = await refreshAggregates(room, state, reactions);
       return snapshotView<S>(state);
     }),
+    metadataSnapshot: <S extends ChatHistorySnapshot>(room: string, knownHead?: string): Promise<S & { cacheGeneration: string }> => serial(room, async () =>
+      snapshotView<S>(await ensure(room, false, knownHead))),
     thread: <S extends ChatHistorySnapshot, M extends ChatHistoryMessage>(
       room: string,
       rootId: string,

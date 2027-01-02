@@ -1,12 +1,10 @@
-import { OWNER_TOKEN_LIMIT_UNREADABLE } from '../../shared/providerShareBudget.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderShareHostSnapshot } from './providerShareHost.js';
 import { getProviderShareUsageStore, providerUsageLocalDay, providerShareUsageWindowStart } from './providerShareUsageStore.js';
 import { currentProviderPartyUsageStore } from '../usage/providerPartyUsageStore.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { createMemberBudgetService } from './providerShareBudgetService.js';
-import { memberTokenLimitStatus } from './providerShareBudgetCalculation.js';
-import { throwIpcError } from '../utils/ipcValidate.js';
+import { createOwnerTokenLimit } from './providerShareOwnerTokenLimitCore.js';
 
 export { supportsMemberBudget } from './providerShareModelAccessCore.js';
 
@@ -45,27 +43,14 @@ export const assertMemberTokenLimit = service.assertTokenLimitAllowed;
 export const memberBudgetAllowsCached = service.allows;
 export const memberBudgetDenial = service.denial;
 export const assertMemberBudget = service.assertAllowed;
-function readOwnerTokenLimitPolicy(providerId: string) {
-  const rule = remoteModelAccess.read(providerId);
-  if (rule.ownerTokenLimitUnreadable) throwIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
-  return rule.ownerTokenLimit;
-}
-export function readOwnerTokenLimitStatus(providerId: string) {
-  const policy = readOwnerTokenLimitPolicy(providerId);
-  return memberTokenLimitStatus(readOwnerUsageWindow(providerId, 30), policy);
-}
-export function ownerTokenLimitAllows(providerId: string): boolean {
-  const policy = readOwnerTokenLimitPolicy(providerId);
-  return !policy?.enabled || readOwnerTokenLimitStatus(providerId).blocked === false;
-}
-export function ownerTokenLimitDenial(providerId: string) {
-  if (ownerTokenLimitAllows(providerId)) return null;
-  return { code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED', message: '[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.' };
-}
-export function assertOwnerTokenLimit(providerId: string): void {
-  const error = ownerTokenLimitDenial(providerId);
-  if (error) throw Object.assign(new Error(error.message), { code: error.code });
-}
+const ownerTokenLimit = createOwnerTokenLimit({
+  readRule: providerId => remoteModelAccess.read(providerId),
+  readUsage: providerId => readOwnerUsageWindow(providerId, 30),
+});
+export const readOwnerTokenLimitStatus = ownerTokenLimit.status;
+export const ownerTokenLimitAllows = ownerTokenLimit.allows;
+export const ownerTokenLimitDenial = ownerTokenLimit.denial;
+export const assertOwnerTokenLimit = ownerTokenLimit.assertAllowed;
 export async function memberBudgetAllows(providerId: string, model: string, memberId?: string): Promise<boolean> {
   return service.allows(providerId, model, memberId);
 }

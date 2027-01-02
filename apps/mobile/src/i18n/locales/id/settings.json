@@ -885,5 +885,34 @@
       "unknownOutcome": "Koneksi terputus sebelum konfirmasi. Daftar dimuat ulang untuk status terbaru.",
       "actionFailed": "Gagal memperbarui server MCP. Silakan coba lagi."
     }
+  },
+  "voiceKeyboard": {
+    "label": "Papan ketik suara",
+    "screenTitle": "Papan ketik suara",
+    "openAccessibility": "Buka pengaturan papan ketik suara",
+    "statusAdded": "Ditambahkan",
+    "statusNotAdded": "Belum ditambahkan",
+    "statusSetup": "Atur",
+    "unavailable": "Khusus TestFlight internal",
+    "step1Title": "Langkah 1 · Tambah papan ketik",
+    "systemStatusLabel": "Papan ketik sistem",
+    "step1Line1": "Ketuk “Buka Pengaturan iOS” di bawah, lalu buka “Papan Ketik”",
+    "step1Line2": "Aktifkan “Cindy” dan “Izinkan Akses Penuh”",
+    "openSettings": "Buka Pengaturan iOS",
+    "step1Footer": "“Izinkan Akses Penuh” hanya digunakan untuk menyinkronkan audio dan hasil suntingan dengan Cindy. Ketikan lain tidak pernah direkam.",
+    "step2Title": "Langkah 2 · Aktifkan saluran suara",
+    "channelStatusLabel": "Saluran suara",
+    "channelArmed": "Aktif · sisa {{minutes}} mnt",
+    "channelIdle": "Tidak aktif",
+    "enableChannel": "Aktifkan saluran suara",
+    "extendChannel": "Perpanjang 15 mnt",
+    "disableChannel": "Matikan saluran suara",
+    "armFailed": "Gagal mengaktifkan saluran suara. Izinkan akses Mikrofon untuk Cindy di Pengaturan iOS lalu coba lagi.",
+    "openSettingsForMic": "Buka Pengaturan iOS untuk Mikrofon",
+    "step2Footer": "iOS mewajibkan Cindy menjaga saluran audio tetap aktif. Setelah diaktifkan, saluran siap dipakai selama 15 menit di aplikasi mana pun.",
+    "tryTitle": "Langkah 3 · Coba di sini",
+    "tryPlaceholder": "Ketuk di sini, tahan tombol bola dunia untuk beralih ke “Cindy”, lalu ucapkan kalimat…",
+    "tryFooter": "Tahan untuk dikte dengan polesan AI, ketuk untuk mode bebas genggam, atau geser kanan untuk menerjemahkan.",
+    "clearDraft": "Hapus"
   }
 }

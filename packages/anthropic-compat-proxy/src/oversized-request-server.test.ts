@@ -16,6 +16,39 @@ const recoverInlineAttachments = (body: Parameters<typeof recover>[0], limit: nu
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); await closeTestConnections(); });
 
+it('attests measured local bytes before dispatch and leaves upstream 413 responses unattested', async () => {
+  const upstream = createServer(async (req, res) => {
+    for await (const chunk of req) void chunk;
+    res.writeHead(413, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { type: 'proxy_error', reason: 'request_body_too_large' } }));
+  });
+  const port = await listenOnAvailableLoopbackPort(upstream);
+  cleanup.push(() => new Promise(resolve => upstream.close(() => resolve())));
+  const attest = vi.fn(() => 'fixture-receipt');
+  const dispatch = vi.fn(async () => undefined);
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${port}`, maxRequestBodyBytes: 128, attestLocalRequestBodyLimit: attest,
+    requestGuard: ctx => ctx.url.endsWith('/expand') ? {
+      transformBody: () => Buffer.alloc(243), response: () => new PassThrough(),
+    } : null,
+    routingTransform: (_body, ctx) => ctx.url.endsWith('/expand') ? { localHandler: dispatch } : null,
+  });
+  cleanup.push(() => proxy.dispose());
+  const local = await fetch(`${proxy.url}/v1/responses/expand`, { method: 'POST', body: '{}' });
+  expect(local.status).toBe(413);
+  expect(local.headers.get('x-request-id')).toBe('fixture-receipt');
+  expect(await local.json()).not.toHaveProperty('error.cindy_request_receipt');
+  expect(attest).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST' }), {
+    measurement: 'exact', observedBytes: 243, limitBytes: 128,
+  });
+  expect(dispatch).not.toHaveBeenCalled();
+  const remote = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', body: '{}' });
+  expect(remote.status).toBe(413);
+  expect(remote.headers.get('x-request-id')).toBeNull();
+  expect(await remote.json()).not.toHaveProperty('error.cindy_request_receipt');
+  expect(attest).toHaveBeenCalledOnce();
+});
+
 it('invalidates the spooled parsed body after a text-only guard before local bridging', async () => {
   const received: unknown[] = [];
   const upstream = createServer(async (req, res) => {

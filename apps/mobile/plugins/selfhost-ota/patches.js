@@ -31,7 +31,7 @@ function patches() {
       '    if (didRollBackToEmbedded) {\n      ' + journal + '.rolledBackToEmbedded()'],
     [android + 'procedures/FetchUpdateProcedure.kt',
       '        procedureContext.processStateEvent(UpdatesStateEvent.DownloadCompleteWithUpdate(availableUpdate.manifest))',
-      '        val cindyStoredUpdate = checkNotNull(databaseHolder.database.updateDao().loadUpdateWithId(availableUpdate.id))\n' +
+      '        val cindyStoredUpdate = checkNotNull(database.updateDao().loadUpdateWithId(availableUpdate.id))\n' +
       '        ' + journal + '.downloaded(cindyStoredUpdate, updatesConfiguration)\n' +
       '        procedureContext.processStateEvent(UpdatesStateEvent.DownloadCompleteWithUpdate(availableUpdate.manifest))'],
     [android + 'selectionpolicy/LauncherSelectionPolicyFilterAware.kt',

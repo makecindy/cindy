@@ -1,5 +1,6 @@
 import { poolBoundBelowReserve, type PoolAvailabilityFacts } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import type { SubscriptionPoolConfig, SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
+import type { SubscriptionAccountFactsOptions } from './subscriptionAccountFactsCore.js';
 
 export interface HostBoundReserveBinding {
   accountId: string;
@@ -18,7 +19,7 @@ export interface HostBoundReserveReads {
   readPool(provider: SubscriptionProvider): SubscriptionPoolConfig | null;
   ownerOf(provider: SubscriptionProvider, accountId: string): string;
   defaultBound(provider: SubscriptionProvider, pool: SubscriptionPoolConfig): boolean;
-  facts(provider: SubscriptionProvider, accountId: string, check: () => void): Promise<PoolAvailabilityFacts | null>;
+  facts(provider: SubscriptionProvider, accountId: string, check: () => void, options?: SubscriptionAccountFactsOptions): Promise<PoolAvailabilityFacts | null>;
   now?(): number;
 }
 
@@ -59,10 +60,11 @@ export function createHostBoundReserveReader(
           && ports.binding(bindingKey, kind)?.accountId === binding.accountId;
       };
       if (!current()) return undefined;
-      const facts = await reads.facts(kind, binding.accountId, check);
+      const facts = await reads.facts(kind, binding.accountId, check, { reservePercent }).catch(() => null);
       check();
-      if (!current() || !facts?.authenticated || !facts.usage) return undefined;
-      return poolBoundBelowReserve(kind, facts.usage, model, reservePercent, reads.now?.() ?? Date.now());
+      if (!facts || facts.unavailable) return reservePercent > 0 && current() ? true : undefined;
+      if (!current() || !facts.authenticated) return undefined;
+      return poolBoundBelowReserve(kind, facts.usage ?? {}, model, reservePercent, reads.now?.() ?? Date.now());
     } catch {
       return undefined;
     }

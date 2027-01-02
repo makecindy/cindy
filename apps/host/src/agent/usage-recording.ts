@@ -38,7 +38,7 @@ import { recordSessionAcpTurnUsage } from '../../../desktop/src/main/maker-ipc/s
 import { recordSessionClaudeTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionClaudeTurnUsageCore.ts';
 import { recordSessionCodexTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionCodexTurnUsageCore.ts';
 import { recordSessionPiTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionPiTurnUsageCore.ts';
-import { captureTurnUsageContext, type TurnUsageContext } from '../../../desktop/src/main/maker-ipc/turnUsageContextCore.ts';
+import { captureSessionTurnUsageContext, type TurnUsageContext } from '../../../desktop/src/main/maker-ipc/turnUsageContextCore.ts';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from '../../../desktop/src/main/maker-ipc/piUsageReceiptsCore.ts';
 import { ProductTurnUsageTargetTracker, ProductTurnWallClockTracker } from '../../../desktop/src/main/maker-ipc/turnWallClock.ts';
 import { readSessionModelForUsage, unpricedSubscriptionValueMarker } from '../../../desktop/src/main/maker-ipc/turnUsageSessionDefaults.ts';
@@ -84,9 +84,11 @@ export interface HostUsageRecordingOptions {
   pricing: Pick<HostUsagePricing, 'getGatewayModelPricing' | 'getGatewayModelPricingForModel' | 'getGatewayAccountCurrency'>;
   isOpenAiSubscriptionProviderId(providerId?: string | null): boolean;
   readGatewayKey(): string | null;
+  loadDeviceProviders(deviceId: string): Promise<unknown>;
   codexProxyAuthInjection(): CodexProxyAuthInjection;
   isProfileHeld(): boolean;
   getOwner?: () => CurrentDbClientSnapshot | null;
+  recordPartyUsage?: (session: Session, event: AgentEvent) => void;
   onUsagePush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
 }
 
@@ -177,6 +179,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
   bindTurnUsagePorts({
     isOpenAiSubscriptionProviderId: providerId => options.isOpenAiSubscriptionProviderId(providerId),
     readClaudeApiKey: () => options.readGatewayKey(),
+    loadDeviceProviders: deviceId => options.loadDeviceProviders(deviceId),
     getCodexProxyAuthInjection: () => options.codexProxyAuthInjection(),
     recordSessionTurnSpend: guardedWrite('recordSessionTurnSpend', recordSessionTurnSpend, undefined),
     recordSessionTurnTokens: guardedWrite('recordSessionTurnTokens', recordSessionTurnTokens, undefined),
@@ -243,14 +246,14 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     unpricedSubscriptionValueMarker,
   };
 
-  function retryPending(): Promise<void> {
-    if (!accepting) return Promise.resolve();
+  function retryPending(signal?: AbortSignal): Promise<void> {
+    if (!accepting || signal?.aborted) return Promise.resolve();
     if (options.isProfileHeld()) {
       retryDeferred = true;
       return Promise.resolve();
     }
     retryDeferred = false;
-    return retryPendingPiUsageReceipts();
+    return retryPendingPiUsageReceipts(signal);
   }
   const stopPricingRecovery = onUsagePricingChanged(() => { void retryPending(); });
 
@@ -276,7 +279,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       }
       if ((event.source === 'pi' || event.source === 'codex' || event.source === 'claude-code')
         && (!wasInTurn || !turnUsageContextBySession.has(session.id))) {
-        const turnContext = captureTurnUsageContext(session.id, undefined, event.source, session.model);
+        const turnContext = captureSessionTurnUsageContext(session, event.source);
         if (accepting && !session.remoteHostId && !session.agentDeviceId) {
           beginCompanyTurn(turnContext, turnContext.providerId, event.source);
         }
@@ -322,6 +325,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         recordSessionPiTurnUsage(recorderDeps, session, event, persistId);
         recordSessionAcpTurnUsage(session, event, persistId);
       });
+      options.recordPartyUsage?.(session, event);
     },
 
     clear(sessionId: string): void {

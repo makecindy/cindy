@@ -592,7 +592,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const attachmentCountAtStart = current ? attachmentsRef.current.length
         : operationScope.storageKey ? getComposerDraft(operationScope.storageKey)?.attachments.length ?? 0 : 0;
       if (current) setRejections([]);
-      type RawFile = { name: string; path: string; size: number; file: File };
+      type RawFile = { name: string; path: string; size: number; file: File; index: number };
       const rawFiles: RawFile[] = [];
       const earlyErrors: { name: string; reason: string }[] = [];
       for (const f of Array.from(fileList)) {
@@ -612,7 +612,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           earlyErrors.push({ name: f.name, reason: t('logic.fileTypes.fileEmpty') });
           continue;
         }
-        rawFiles.push({ name: f.name, path: filePath, size: f.size, file: f });
+        rawFiles.push({ name: f.name, path: filePath, size: f.size, file: f, index: rawFiles.length });
       }
 
       const knownRaw: RawFile[] = [];
@@ -642,12 +642,16 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const isDangerousInput = (item: { name: string; path: string }) =>
         isDangerousAttachmentName(item.name) || isDangerousAttachmentName(item.path);
       const pendingIds = new Map<RawFile | AttachedFileInput, string>();
+      const inputOrder = new Map<RawFile | AttachedFileInput, number>([
+        ...knownResult.valid.map((item, index) => [item, knownRaw[index]!.index] as const),
+        ...unknownRaw.map((raw) => [raw, raw.index] as const),
+      ]);
       const needsPreparation = new Set<RawFile | AttachedFileInput>([
         ...unknownRaw, ...webmCandidates,
         ...knownResult.valid.filter(file => file.category === 'image' || isDangerousInput(file)),
       ]);
       if (needsPreparation.size) {
-        for (const item of [...knownResult.valid, ...unknownRaw]) {
+        for (const item of [...knownResult.valid, ...unknownRaw].sort((a, b) => (inputOrder.get(a) ?? 0) - (inputOrder.get(b) ?? 0))) {
           pendingIds.set(item, registerPendingFile(operationScope, item.name, needsPreparation.has(item)));
         }
         setPending([...pendingRef.current.values()]);
@@ -663,6 +667,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       const replacePendingInput = (from: RawFile | AttachedFileInput, to: AttachedFileInput) => {
         const id = pendingIds.get(from);
         if (id) pendingIds.set(to, id);
+        const order = inputOrder.get(from);
+        if (order !== undefined) inputOrder.set(to, order);
         return to;
       };
 
@@ -756,7 +762,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         const overrideMime = webmMimeOverrides.get(`${item.name}\0${item.path}`);
         return overrideMime ? replacePendingInput(item, { ...item, mimeType: overrideMime }) : item;
       });
-      const valid = [...validKnown, ...validInferred];
+      const valid = [...validKnown, ...validInferred].sort((a, b) => (inputOrder.get(a) ?? 0) - (inputOrder.get(b) ?? 0));
       if (valid.length === 0) return;
 
       const newAttachments: AttachedFile[] = [];

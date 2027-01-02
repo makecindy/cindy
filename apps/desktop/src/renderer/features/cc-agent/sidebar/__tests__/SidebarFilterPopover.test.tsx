@@ -109,6 +109,8 @@ async function openSubmenu(name: RegExp) {
 }
 const rowLabels = (rows: HTMLElement[]) =>
   rows.map((row) => row.getAttribute('aria-label')?.split(' ')[0] ?? row.querySelector('span')?.textContent);
+const checkedStates = (menu: HTMLElement) =>
+  within(menu).getAllByRole('menuitemradio').map((row) => [rowLabels([row])[0], row.getAttribute('aria-checked')]);
 beforeEach(() => {
   machine.selection = 'all';
   identityCalls.calls.length = 0;
@@ -159,7 +161,7 @@ describe('sidebar display settings menu', () => {
     const submenu = await openSubmenu(/^排序/);
     expect(invoke).toHaveBeenNthCalledWith(1, 'host', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
     const choose = async (name: RegExp) => {
-      const item = within(submenu).getByRole('menuitem', { name });
+      const item = within(submenu).getByRole('menuitemradio', { name });
       await act(async () => { fireEvent.click(item); });
     };
     for (const call of [2, 3]) {
@@ -188,7 +190,7 @@ describe('sidebar display settings menu', () => {
     const filter = makeFilter();
     render(<Preview filter={filter} />);
     const submenu = await openSubmenu(/^排序/);
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
+    fireEvent.click(within(submenu).getByRole('menuitemradio', { name: /^手动/ }));
     expect(invoke).toHaveBeenCalledExactlyOnceWith('host', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
     expect(filter.setProjectOrder).not.toHaveBeenCalled();
   });
@@ -209,7 +211,7 @@ describe('sidebar display settings menu', () => {
     rerender(<SidebarFilterPopover filter={filter} allKnownProjects={projects} open />);
     expect(enumerate).toHaveBeenCalled();
     const submenu = await openSubmenu(/^排序/);
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^创建时间/ }));
+    fireEvent.click(within(submenu).getByRole('menuitemradio', { name: /^创建时间/ }));
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
   });
 
@@ -266,25 +268,41 @@ describe('sidebar display settings menu', () => {
     expect(within(root).queryAllByRole('radio').map((radio) => radio.textContent)).toEqual(['任务列表', '收件箱']);
     expect(rows[3].textContent).toContain('活跃');
     const status = await openSubmenu(/^任务状态/);
-    expect(rowLabels(within(status).getAllByRole('menuitem'))).toEqual(['活跃', '已归档', '全部']);
-    fireEvent.click(within(status).getByRole('menuitem', { name: '已归档' }));
+    expect(checkedStates(status)).toEqual([['活跃', 'true'], ['已归档', 'false'], ['全部', 'false']]);
+    fireEvent.click(within(status).getByRole('menuitemradio', { name: '已归档' }));
     expect(filter.setStatus).toHaveBeenCalledWith('archived');
     const display = await openSubmenu(/^显示/);
-    fireEvent.click(within(display).getByRole('menuitem', { name: '文字' }));
+    expect(checkedStates(display)).toEqual([['文字', 'false'], ['列表', 'true']]);
+    fireEvent.click(within(display).getByRole('menuitemradio', { name: '文字' }));
     expect(setMainViewMode).toHaveBeenCalledWith('text');
 
     const submenu = await openSubmenu(/^排序/);
     expect(root.contains(submenu)).toBe(false);
     expect(document.body.contains(submenu)).toBe(true);
-    expect(rowLabels(within(submenu).getAllByRole('menuitem'))).toEqual([
+    expect(rowLabels(within(submenu).getAllByRole('menuitemradio'))).toEqual([
       '优先级', '最近活动', '创建时间', '跟随任务', '手动',
     ]);
-    expect(within(submenu).getByRole('menuitem', { name: /^优先级/ }).textContent).toContain('等你处理的在前');
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^创建时间/ }));
+    expect(within(submenu).getByRole('menuitemradio', { name: /^优先级/ }).textContent).toContain('等你处理的在前');
+    fireEvent.click(within(submenu).getByRole('menuitemradio', { name: /^创建时间/ }));
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
+    fireEvent.click(within(submenu).getByRole('menuitemradio', { name: /^手动/ }));
     expect(filter.setProjectOrder).toHaveBeenCalledWith('custom');
     expect(screen.getAllByRole('menu')).toHaveLength(2);
+  });
+
+  it('keeps task sorting and project order as two named groups with one current choice each', async () => {
+    const filter = makeFilter({ sortBy: 'created', projectOrder: 'custom' });
+    const { rerender } = render(<Preview filter={filter} />);
+    const submenu = await openSubmenu(/^排序/);
+    const groups = () => within(submenu).getAllByRole('group').map((group) => [
+      group.getAttribute('aria-label'),
+      checkedStates(group).filter(([, checked]) => checked === 'true').map(([label]) => label),
+    ]);
+    expect(groups()).toEqual([['任务排序', ['创建时间']], ['项目排序', ['手动']]]);
+    expect(within(submenu).getAllByRole('group').flatMap((group) => within(group).getAllByRole('menuitemradio')))
+      .toEqual(within(submenu).getAllByRole('menuitemradio'));
+    rerender(<Preview filter={{ ...filter, groupBy: 'flat' }} />);
+    expect(groups()).toEqual([['任务排序', ['创建时间']]]);
   });
 
   it('toggles the plugin-page grouping in the group submenu while leaving the other checks in place', async () => {
@@ -315,7 +333,7 @@ describe('sidebar display settings menu', () => {
     expect(['Claude Code', 'Codex', 'Pi', 'Engine alpha'].map(checked)).toEqual(['false', 'false', 'true', 'false']);
     fireEvent.click(within(harness).getByRole('menuitemcheckbox', { name: 'Engine alpha' }));
     expect(filter.toggleVendor).toHaveBeenCalledWith(PLUGIN_HARNESS.key);
-    fireEvent.click(within(harness).getByRole('menuitem', { name: '全部' }));
+    fireEvent.click(within(harness).getByRole('menuitemradio', { name: '全部' }));
     expect(filter.setVendor).toHaveBeenCalledWith('all');
     fireEvent.click(within(submenu).getByRole('radio', { name: '7 天' }));
     expect(filter.setLastActivity).toHaveBeenCalledWith('7d');
@@ -404,7 +422,7 @@ describe('sidebar display settings menu', () => {
     expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', 'worktree', '对话', '自动化', '插件']);
     expect(filter.groupDevice).toBe(true);
     const sort = await openSubmenu(/^排序/);
-    expect(within(sort).queryByRole('menuitem', { name: /^跟随任务/ })).toBeNull();
+    expect(within(sort).queryByRole('menuitemradio', { name: /^跟随任务/ })).toBeNull();
   });
   it('offers an explicit worktree grouping mode and switches between project, worktree and flat', async () => {
     const setGroupBy = vi.fn();
@@ -444,9 +462,9 @@ it('keeps the creator submenu open for multiple selections and exposes an all re
   fireEvent.click(within(submenu).getByRole('menuitemcheckbox', { name: 'Dash Laptop' }));
   expect(filter.toggleCreator).toHaveBeenCalledWith('["remote","a"]');
   expect(screen.getAllByRole('menu')).toHaveLength(3);
-  fireEvent.click(within(submenu).getByRole('menuitem', { name: '全部' }));
+  fireEvent.click(within(submenu).getByRole('menuitemradio', { name: '全部' }));
   expect(filter.setCreatorsAll).toHaveBeenCalledOnce();
-  expect(within(submenu).queryByRole('menuitem', { name: '都不显示' })).toBeNull();
+  expect(within(submenu).queryByRole('menuitemradio', { name: '都不显示' })).toBeNull();
 });
 
 it('shows teammate tasks by default without marking filters active, and unhides them from Hide when hidden', async () => {

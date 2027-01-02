@@ -28,11 +28,13 @@ function readWordFadeKey(node?: Element): string | undefined {
   return typeof rawWordFadeKey === 'string' ? rawWordFadeKey : undefined;
 }
 
+const WORD_FADE_ANIMATIONS = new Set(['stream-word-in', 'stream-code-in']);
+
 function removeStreamWordClass(className?: string): string | undefined {
   if (!className) return className;
   const next = className
     .split(/\s+/)
-    .filter((name) => name && name !== 'stream-word')
+    .filter((name) => name && name !== 'stream-word' && name !== 'stream-word-code')
     .join(' ');
   return next || undefined;
 }
@@ -68,12 +70,12 @@ export function StreamFadeSpan({
       !wordFadeState ||
       !wordFadeKey ||
       event.target !== event.currentTarget ||
-      event.animationName !== 'stream-word-in'
+      !WORD_FADE_ANIMATIONS.has(event.animationName)
     ) {
       return;
     }
     markWordFadeSettled(wordFadeState, wordFadeKey);
-    event.currentTarget.classList.remove('stream-word');
+    event.currentTarget.classList.remove('stream-word', 'stream-word-code');
   };
 
   return (

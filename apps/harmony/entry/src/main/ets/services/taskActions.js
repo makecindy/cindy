@@ -59,6 +59,9 @@ export class TaskActions extends TaskInputActions {
         isSharedTaskPeer(this.host) || isSharedTaskPeer(this.row.canonicalDeviceId)) throw unavailable();
     if (ws.state.task !== this.task || !ws.state.taskTools || ws.botSession) throw unavailable();
   }
+  active() {
+    try { this.guard(); return true; } catch { return false; }
+  }
   async call(channel, args) {
     this.guard();
     if (this.scopedHome) {
@@ -377,6 +380,15 @@ export class TaskActions extends TaskInputActions {
     return { supportsOrcaWorkerPermissionMode: !!hostCaps?.supportsOrcaWorkerPermissionMode, planMode: { supported: false }, permissionModes: pluginEnginePermissionModes(engines, this.ws.state.provider || this.row.providerId) };
   }
   async plan(on) {
+    const ws = this.ws, { planEnabled, permission } = ws.state;
+    ws.show({planEnabled:on});
+    try { await this.writePlan(on,permission); }
+    catch (error) {
+      if (this.active()) ws.show({planEnabled,permission});
+      throw error;
+    }
+  }
+  async writePlan(on,previous) {
     const caps = await this.capabilities();
     if (caps?.planMode?.supported === true) {
       await this.call('maker:set-plan-mode',[this.task,on]);
@@ -387,7 +399,6 @@ export class TaskActions extends TaskInputActions {
     const choices = rowsOf(caps?.permissionModes).map(p => p.id);
     if (!choices.includes('plan')) throw unavailable();
     const fallback = choices.find(id => id && id !== 'plan') || 'ask';
-    const previous = this.ws.state.permission;
     const mode = on ? 'plan' : this.ws.legacyPlan?.previous || fallback;
     const reply = await this.call('maker:set-permission-mode',[this.task,mode]);
     if (reply?.ok === false || reply?.superseded || reply?.deferred) throw unavailable();
@@ -550,13 +561,24 @@ export class TaskActions extends TaskInputActions {
     const row = await this.call('local-db:sessions:get',[this.task]);
     if (row?.id === this.task) { this.ws.taskRow = this.row = row; this.ws.show({collabActive:row.orcaRole === 'lead'}); }
   }
+  goalAfter(goal, action) {
+    if (action === 'clear') return {...goal,title:'',state:''};
+    return {...goal,state:action === 'pause' ? 'paused' : 'active',reason:''};
+  }
   async goal(action, objective, limits) {
     const read = () => this.call('maker:goal:get-status',[this.task]);
     if (action === 'set') {
       if (!objective.trim() || await read()) throw unavailable();
       await this.call('maker:goal:set',[{ sessionId:this.task, objective:objective.trim(), ...(limits ? {limits} : {}) }]);
     } else if (['pause','resume','clear'].includes(action)) {
-      await this.call('maker:goal:' + action,[this.task]);
+      const { ws } = this, { goalTitle, goalStatus } = ws.state, epoch = ws.goalEpoch;
+      const next = this.goalAfter({title:goalTitle,state:goalStatus},action);
+      ws.show({goalTitle:next.title,goalStatus:next.state});
+      try { await this.call('maker:goal:' + action,[this.task]); }
+      catch (error) {
+        if (this.active() && ws.goalEpoch === epoch) ws.show({goalTitle,goalStatus});
+        throw error;
+      }
     }
     const epoch = this.ws.goalEpoch, query = (this.ws.goalRead || 0)+1;
     this.ws.goalRead = query;

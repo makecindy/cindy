@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./orca-peer-board-sync": "./src/orcaPeerBoardSync.ts",
     "./orca-saved-teams": "./src/orcaSavedTeams.ts",
     "./plugin-market-categories": "./src/pluginMarketCategories.ts",
     "./model-route": "./src/modelRoute.ts",
@@ -54,6 +55,7 @@
     "./error-redaction": "./src/errorRedaction.ts",
     "./safety-refusal-ui-state": "./src/safetyRefusalUiState.ts",
     "./diagnostic-events": "./src/diagnosticEvents.ts",
+    "./execution-target": "./src/executionTarget.ts",
     "./execution-policy": "./src/executionPolicy.ts",
     "./external-link": "./src/externalLink.ts",
     "./expanded-block-memory": "./src/expandedBlockMemory.ts",
@@ -130,6 +132,7 @@
     "./schedule-types": "./src/scheduleTypes.ts",
     "./session-action-strip": "./src/sessionActionStrip.ts",
     "./session-activity": "./src/sessionActivity.ts",
+    "./turn-end": "./src/turnEnd.ts",
     "./session-controls": "./src/sessionControls.ts",
     "./session-identity": "./src/sessionIdentity.ts",
     "./session-list": "./src/sessionList.ts",
@@ -197,7 +200,8 @@
     "./host-ssh-window": "./src/hostSshWindow.ts",
     "./host-platform-rpc": "./src/hostPlatformRpc.ts",
     "./settings-tabs": "./src/settingsTabs.ts",
-    "./settings-navigation": "./src/settingsNavigation.ts"
+    "./settings-navigation": "./src/settingsNavigation.ts",
+    "./markdown-share-lex": "./src/markdownShareLex.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",

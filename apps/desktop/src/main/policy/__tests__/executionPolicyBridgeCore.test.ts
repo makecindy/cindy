@@ -26,9 +26,11 @@ import {
   resolveCanonicalForceConfirmToolCall,
   resolveExecutionActorFromTurnContext,
   resolveImBotExecutionActor,
+  resolveImBotTurnEffectivePermissionMode,
   resolveImBotTurnPermissionPolicy,
   resolvePeerInboxTurnPermissionPolicy,
   resolveSharedTaskGuestTurnPermissionPolicy,
+  shouldBlockImBotGuestMemoryWithoutTurnPolicy,
   shouldHardDenyChannelDestructive,
 } from '../executionPolicyBridgeCore.js';
 
@@ -434,6 +436,73 @@ describe('executionPolicyBridgeCore wire compatibility and 4-engine invariants',
     expect(resolveImBotExecutionActor({ channel: 'feishu', isOwner: undefined, chatKind: 'group' })).toEqual({
       version: 1,
       kind: 'unknown',
+      surface: 'im-bot',
+    });
+  });
+
+  it('materializes guest-memory-only policy for memberPermission all and signals memory guard in bypass', () => {
+    const autoPolicy = resolveImBotTurnPermissionPolicy({
+      channel: 'feishu',
+      isOwner: false,
+      chatKind: 'group',
+      companion: true,
+      guestCapped: true,
+      memberPermission: 'all',
+      taskPermissionMode: 'auto',
+      origin: { kind: 'im', channel: 'feishu', taskId: 'msg-all-auto' },
+    });
+    expect(autoPolicy?.forceConfirmToolCall).toBe(sharedTaskGuestForceConfirmToolCall);
+    expect(autoPolicy?.autoReviewContext).toBeUndefined();
+    expect(shouldBlockImBotGuestMemoryWithoutTurnPolicy({
+      channel: 'feishu',
+      isOwner: false,
+      chatKind: 'group',
+      companion: true,
+      guestCapped: true,
+      memberPermission: 'all',
+      taskPermissionMode: 'auto',
+    })).toBe(false);
+
+    const bypassPolicy = resolveImBotTurnPermissionPolicy({
+      channel: 'feishu',
+      isOwner: false,
+      chatKind: 'group',
+      companion: true,
+      guestCapped: true,
+      memberPermission: 'all',
+      taskPermissionMode: 'bypassPermissions',
+      origin: { kind: 'im', channel: 'feishu', taskId: 'msg-all-bypass' },
+    });
+    expect(bypassPolicy).toBeUndefined();
+    expect(shouldBlockImBotGuestMemoryWithoutTurnPolicy({
+      channel: 'feishu',
+      isOwner: false,
+      chatKind: 'group',
+      companion: true,
+      guestCapped: true,
+      memberPermission: 'all',
+      taskPermissionMode: 'bypassPermissions',
+    })).toBe(true);
+    expect(resolveImBotTurnEffectivePermissionMode({
+      channel: 'feishu',
+      isOwner: false,
+      chatKind: 'group',
+      companion: true,
+      guestCapped: true,
+      memberPermission: 'all',
+      basePermissionMode: 'ask',
+      configuredPermissionMode: 'bypassPermissions',
+    })).toBe('bypassPermissions');
+    expect(resolveImBotExecutionActor({
+      channel: 'feishu',
+      isOwner: false,
+      chatKind: 'group',
+      companion: true,
+      guestCapped: true,
+      memberPermission: 'all',
+    })).toEqual({
+      version: 1,
+      kind: 'guest',
       surface: 'im-bot',
     });
   });

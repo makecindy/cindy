@@ -431,8 +431,8 @@ function McpCredentials({
   const saveHeader = getAction(item, 'management.setHeader'),
     removeHeader = getAction(item, 'management.removeHeader');
   const submit = (action: Action, values: Record<string, string>) => {
-    setToken('');
-    setHeaderValue('');
+    if (action === saveToken || action === removeToken) setToken('');
+    if (action === saveHeader) setHeaderValue('');
     void run(item, action, values);
   };
   return (

@@ -1943,7 +1943,7 @@ it('keeps a local iframe through a short offscreen interval and resumes it witho
     await act(async () => { version++; changed(); changed(); });
     expect(contextSource.read).not.toHaveBeenCalled();
     expect(controller.context).not.toHaveBeenCalled();
-    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    await act(() => vi.advanceTimersByTimeAsync(14_999));
     await act(async () => callback([{ isIntersecting: true }]));
     expect(state.controllers).toHaveLength(1);
     expect(container.querySelector('iframe')).toBe(frame);
@@ -1954,7 +1954,7 @@ it('keeps a local iframe through a short offscreen interval and resumes it witho
     expect(controller.close).not.toHaveBeenCalled();
     expect(container.querySelector('iframe')).toBe(frame);
     await act(async () => callback([{ isIntersecting: false }]));
-    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    await act(() => vi.advanceTimersByTimeAsync(14_999));
     expect(controller.close).not.toHaveBeenCalled();
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
@@ -1994,7 +1994,7 @@ it('ignores an eviction from the previous offscreen interval and closes the curr
   }
 });
 
-it('closes a local iframe after five seconds offscreen and rebuilds after return', async () => {
+it('closes a local iframe after fifteen seconds offscreen and rebuilds after return', async () => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -2007,7 +2007,7 @@ it('closes a local iframe after five seconds offscreen and rebuilds after return
     await act(async () => callback([{ isIntersecting: true }]));
     const controller = state.controllers[0];
     await act(async () => callback([{ isIntersecting: false }]));
-    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    await act(() => vi.advanceTimersByTimeAsync(14_999));
     expect(controller.close).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(controller.close).toHaveBeenCalledOnce();
@@ -2016,7 +2016,7 @@ it('closes a local iframe after five seconds offscreen and rebuilds after return
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-it.each([false, true])('shares two offscreen slots between plugin and custom MCP cards and evicts the oldest first (v2=%s)', async retentionV2 => {
+it.each([false, true])('shares four offscreen slots between plugin and custom MCP cards and evicts the oldest first (v2=%s)', async retentionV2 => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -2025,7 +2025,7 @@ it.each([false, true])('shares two offscreen slots between plugin and custom MCP
   vi.stubGlobal('electronAPI', { mcpAppRetentionV2: retentionV2, maker: { mcpApps: vi.fn(() => new Promise(() => {})) } });
   const container = document.createElement('div'); document.body.appendChild(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<>{[0, 1, 2].map(index => <McpAppCard key={index} sessionId="evict-task" clientId={`evict-${index}`} title="App"
+    await act(async () => root.render(<>{[0, 1, 2, 3, 4].map(index => <McpAppCard key={index} sessionId="evict-task" clientId={`evict-${index}`} title="App"
         {...(index === 1 ? { plugin: { name: 'Plugin' } } : { customMcp: { name: 'Reports' } })} />)}</>));
     const callbacks = [...state.intersections.values()];
     await act(async () => callbacks.forEach(callback => callback([{ isIntersecting: true }])));
@@ -2044,10 +2044,12 @@ it.each([false, true])('shares two offscreen slots between plugin and custom MCP
     }
     expect(evictions).toEqual(['view-1']);
     expect(controllers.flatMap((controller, index) => controller.close.mock.calls.map(() => `view-${index + 1}`))).toEqual(evictions);
-    expect(pool.map(entry => entry.viewId)).toEqual(['view-2', 'view-3']);
+    expect(pool.map(entry => entry.viewId)).toEqual(['view-2', 'view-3', 'view-4', 'view-5']);
     expect(controllers[0].close).toHaveBeenCalledOnce();
     expect(controllers[1].close).not.toHaveBeenCalled();
     expect(controllers[2].close).not.toHaveBeenCalled();
+    expect(controllers[3].close).not.toHaveBeenCalled();
+    expect(controllers[4].close).not.toHaveBeenCalled();
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
     await act(async () => document.dispatchEvent(new Event('visibilitychange')));
     expect(controllers.every(controller => controller.close.mock.calls.length === 1)).toBe(true);
@@ -2262,7 +2264,7 @@ it.each(['rising', 'oscillating'])('follows %s sizes without echoing height-only
       controller.message({ method: 'ui/notifications/size-changed', params: { height: pattern === 'rising' ? 400 + i * 30 : 400 + (i % 2) * 30 } }); resize();
     });
     expect(controller.context).not.toHaveBeenCalled();
-    expect(container.querySelector('iframe')?.parentElement?.style.height).toBe(pattern === 'rising' ? '670px' : '400px');
+    expect(container.querySelector('iframe')?.parentElement?.style.height).toBe(pattern === 'rising' ? '670px' : '430px');
     if (pattern === 'rising') {
       await act(async () => controller.message({ method: 'ui/notifications/size-changed', params: { height: 350 } }));
       expect(container.querySelector('iframe')?.parentElement?.style.height).toBe('350px');
@@ -2590,7 +2592,7 @@ it.each([false, true])('keeps the first offscreen deadline when a plugin card sc
     await act(async () => state.windowHiddenListeners.forEach(listener => listener(true)));
     expect(controller.suspend.mock.calls).toEqual([[false]]);
     expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-window-paused', paused: true }, expect.any(String));
-    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    await act(() => vi.advanceTimersByTimeAsync(14_999));
     expect(controller.close).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(controller.close).toHaveBeenCalledOnce();
@@ -2714,7 +2716,7 @@ it.each(([
     const first = replay(true, false);
     await act(async () => intersect([{ isIntersecting: false }]));
     const firstExpiry = first.retained[0].expiresAt;
-    expect(firstExpiry - Date.now()).toBe(5_000);
+    expect(firstExpiry - Date.now()).toBe(15_000);
     expect(controller.suspend.mock.calls).toEqual([[first.suspend]]);
     await act(() => vi.advanceTimersByTimeAsync(1_000));
     const minimized = replay(false, false);

@@ -136,6 +136,12 @@ export function legacyApiKeyPoolBinding(sessionId: string | undefined, source: s
     return apiKeyMemberForConnection(binding.connectionId)?.id;
 }
 
+export function legacyApiKeyPoolBindingRemoved(sessionId: string, source: string): boolean {
+  const saved = read().legacyBindings;
+  const binding = saved && Object.hasOwn(saved, sessionId) ? saved[sessionId] : undefined;
+  return !!binding && [binding.source, binding.connectionId].includes(source) && !apiKeyMemberForConnection(binding.connectionId);
+}
+
 export async function clearLegacyApiKeyPoolBinding(
   sessionId: string,
   assertCurrent: () => void,

@@ -2,7 +2,7 @@ import { wireTelegramOrchestrator as wire, type WireTelegramOrchestratorOptions 
 import { registerTelegramSessionAuthIpc } from './sessionAuth.js';
 import { describeCompanionForAmbientJudge, getAmbientReplyJudge } from '../shared/ambientReplyJudgeRuntime.js';
 
-type DesktopOptions = Pick<WireTelegramOrchestratorOptions, 'instanceKey' | 'companionBotId'> & {
+type DesktopOptions = Pick<WireTelegramOrchestratorOptions, 'instanceKey' | 'companionBotId' | 'guestFallbackAllowed'> & {
   sessionAuthIpc?: boolean;
 };
 
@@ -14,6 +14,7 @@ export function wireTelegramOrchestrator(
   return wire(telegram, config, {
     instanceKey: options.instanceKey,
     companionBotId: options.companionBotId,
+    guestFallbackAllowed: options.guestFallbackAllowed,
     registerSessionAuth: options.sessionAuthIpc === false ? undefined : registerTelegramSessionAuthIpc,
     ambientReplyJudge: getAmbientReplyJudge(),
     describeSelfForAmbientJudge: () => {

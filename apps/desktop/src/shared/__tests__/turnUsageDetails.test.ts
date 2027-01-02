@@ -234,4 +234,12 @@ describe('turn generation trace', () => {
     expect(aggregateTurnUsageDetails([first, second])?.maxRequestInputTokens).toBe(90_000);
     expect(aggregateTurnUsageDetails([first, unbounded])?.maxRequestInputTokens).toBeUndefined();
   });
+
+  it('finds the largest request among more segments than a call can take as arguments', () => {
+    const segment = (maxRequestInputTokens: number) =>
+      buildTurnUsageDetails({ inputTokens: 100, outputTokens: 1, maxRequestInputTokens });
+    const segments = Array.from({ length: 150_000 }, () => segment(10));
+    segments[75_000] = segment(90);
+    expect(aggregateTurnUsageDetails(segments)?.maxRequestInputTokens).toBe(90);
+  });
 });

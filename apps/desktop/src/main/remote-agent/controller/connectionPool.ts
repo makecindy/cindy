@@ -10,6 +10,18 @@ export interface PooledRemoteConnection {
   release(): Promise<boolean>;
 }
 
+const rejectedOpens = new WeakSet<Error>();
+
+export function noteRemoteCapacityRejection(error: Error): void {
+  if (/^\[REMOTE_AGENT_BUSY\] \[(?:DEVICE|TOTAL)_LIMIT\](?: |$)/.test(error.message)) {
+    rejectedOpens.add(error);
+  }
+}
+
+export function isRemoteCapacityRejection(error: unknown): boolean {
+  return error instanceof Error && rejectedOpens.has(error);
+}
+
 export function isRemoteRunLimitError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   if (!message.includes('REMOTE_AGENT_BUSY')) return false;

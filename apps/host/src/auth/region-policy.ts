@@ -1,10 +1,17 @@
 import { canRestoreAuthSessionForMembership } from '../../../desktop/src/main/authRealmPolicy.ts';
 import { resolveHostRegion } from '../profile-path.mjs';
+import { hostReleaseRegion } from '../runtime-layout.mjs';
 
 export type HostRegion = 'cn' | 'global';
 
 export function hostPackageRegion(): HostRegion {
   return resolveHostRegion() as HostRegion;
+}
+
+export function knownHostPackageRegion(
+  requested = process.env.CINDY_HOST_REGION, release: string | null = hostReleaseRegion(),
+): HostRegion | null {
+  return release === null && !requested ? null : resolveHostRegion(requested, release) as HostRegion;
 }
 
 export class HostCrossRegionPersonalAccountError extends Error {

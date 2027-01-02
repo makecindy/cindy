@@ -43,6 +43,7 @@ Open **Settings > Keyboard Shortcuts** (or press **Mod+/** anywhere for the live
 - **Toggle review panel** — Mod+D (yields inside code editors)
 - **Toggle file browser** — Mod+O
 - **Previous / Next right sidebar tab** — macOS: ⌘⇧[ / ⌘⇧] or Ctrl+Shift+Tab / Ctrl+Tab; Windows / Linux: Ctrl+PageUp / Ctrl+PageDown or Ctrl+Shift+Tab / Ctrl+Tab
+- **Reopen closed tab** — Mod+Shift+T (reopens recently closed browser, file, media preview, and review tabs in the right sidebar in reverse order; in group chats, Mod+Shift+T still toggles the topic list)
 - **Screenshot (Global)** — macOS: ⌃⇧A; Windows / Linux: Alt+Shift+A
 - **Open privacy screen (Global)** — macOS 14+: ⌃⌘L (see below)
 - **Close tab or window** — Mod+W (system default, read-only; closes the active right-panel tab when focused there, otherwise closes the window on macOS)
