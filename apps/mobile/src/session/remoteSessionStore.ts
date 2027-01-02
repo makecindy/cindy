@@ -854,6 +854,9 @@ const pendingTitlePreview = new Map<string, string>();
 const inputProjectionAuthorityEpochs = new Map<string, number>();
 let nextInputProjectionAuthorityEpoch = 0;
 let inputProjectionAuthorityEpochFloor = 0;
+const inputProjectionReplacementEpochs = new Map<string, number>();
+let nextInputProjectionReplacementEpoch = 0;
+let inputProjectionReplacementEpochFloor = 0;
 const inputProjectionRemoteEpochs = new Map<string, number>();
 let nextInputProjectionRemoteEpoch = 0;
 let inputProjectionRemoteEpochFloor = 0;
@@ -1814,6 +1817,7 @@ function removeSessionRuntimeState(sessionId: string): void {
   inputProjectionRemoteEpochs.delete(sessionId);
   inputProjectionRemoteQueuedEvidence.delete(sessionId);
   bumpInputProjectionAuthorityEpoch(sessionId);
+  bumpInputProjectionReplacementEpoch(sessionId);
   suppressedSessionActivity.delete(sessionId);
   sessionActivityIncomingEpochs.delete(sessionId);
   deleteSessionLiveActivity(sessionId);
@@ -1903,6 +1907,9 @@ function pruneOrphanSessionMetadata(): void {
   pruneOrphanSessionMap(inputProjectionRemoteQueuedEvidence);
   pruneOrphanSessionMap(inputProjectionAuthorityEpochs, (epoch) => {
     if (epoch > inputProjectionAuthorityEpochFloor) inputProjectionAuthorityEpochFloor = epoch;
+  });
+  pruneOrphanSessionMap(inputProjectionReplacementEpochs, (epoch) => {
+    if (epoch > inputProjectionReplacementEpochFloor) inputProjectionReplacementEpochFloor = epoch;
   });
   pruneOrphanSessionMap(emptySessionMessageStructureTokens);
   pruneOrphanSessionMap(sessionMessageSyncMarkers);
@@ -2029,6 +2036,7 @@ function releaseSessionDetailProjections(sessionId: string): boolean {
   changed = sessionGoalStatus.delete(sessionId) || changed;
   changed = inputProjections.delete(sessionId) || changed;
   bumpInputProjectionAuthorityEpoch(sessionId);
+  bumpInputProjectionReplacementEpoch(sessionId);
   return changed;
 }
 
@@ -2579,6 +2587,12 @@ function bumpInputProjectionAuthorityEpoch(sessionId: string): number {
   return epoch;
 }
 
+function bumpInputProjectionReplacementEpoch(sessionId: string): number {
+  const epoch = ++nextInputProjectionReplacementEpoch;
+  inputProjectionReplacementEpochs.set(sessionId, epoch);
+  return epoch;
+}
+
 function recordInputProjectionRemoteEvidence(sessionId: string, clientIds: Iterable<string>, settled = false): void {
   const epoch = ++nextInputProjectionRemoteEpoch;
   inputProjectionRemoteEpochs.set(sessionId, epoch);
@@ -2628,6 +2642,7 @@ function settleInputProjectionFromMessages(
 
 function invalidateInputProjectionForOffline(sessionId: string): boolean {
   recordInputProjectionRemoteEvidence(sessionId, []);
+  bumpInputProjectionReplacementEpoch(sessionId);
   return inputProjections.delete(sessionId);
 }
 
@@ -4527,6 +4542,7 @@ function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   inputProjections.delete(sessionId);
   inputProjectionRemoteEpochs.delete(sessionId);
   inputProjectionRemoteQueuedEvidence.delete(sessionId);
+  bumpInputProjectionReplacementEpoch(sessionId);
   pendingRefreshSessions.delete(sessionId);
   generatedStreamPriorIdentities.delete(sessionId);
   dropPendingTitlePreview(sessionId);
@@ -6234,6 +6250,7 @@ export const remoteSessionStore = {
   setInputProjection(sessionId: string, projection: unknown, source?: { deviceId: string; connectionEpoch?: number }): void {
     const next = normalizeInputProjection(projection, sessionId, source?.deviceId ?? sessionDeviceIndex.get(sessionId));
     bumpInputProjectionAuthorityEpoch(sessionId);
+    bumpInputProjectionReplacementEpoch(sessionId);
     recordInputProjectionRemoteEvidence(sessionId, next.pendingQueue.map((item) => item.clientId));
     commitInputProjection(sessionId, next, source?.connectionEpoch === undefined
       ? undefined : { deviceId: source.deviceId, connectionEpoch: source.connectionEpoch });
@@ -6242,6 +6259,7 @@ export const remoteSessionStore = {
   setInputProjectionOptimistically(sessionId: string, projection: unknown): void {
     const next = normalizeInputProjection(projection, sessionId);
     bumpInputProjectionAuthorityEpoch(sessionId);
+    bumpInputProjectionReplacementEpoch(sessionId);
     commitInputProjection(sessionId, next);
   },
 
@@ -6275,6 +6293,10 @@ export const remoteSessionStore = {
 
   captureInputProjectionAuthorityEpoch(sessionId: string): number {
     return inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
+  },
+
+  captureInputProjectionReplacementEpoch(sessionId: string): number {
+    return inputProjectionReplacementEpochs.get(sessionId) ?? inputProjectionReplacementEpochFloor;
   },
 
   captureInputProjectionRemoteEpoch(sessionId: string): number {
@@ -6315,6 +6337,7 @@ export const remoteSessionStore = {
     if (acceptedClientId) queuedClientIds.add(acceptedClientId);
     recordInputProjectionRemoteEvidence(sessionId, queuedClientIds);
     bumpInputProjectionAuthorityEpoch(sessionId);
+    bumpInputProjectionReplacementEpoch(sessionId);
     commitInputProjection(sessionId, next, source);
     return true;
   },
@@ -7664,6 +7687,8 @@ export const remoteSessionStore = {
     inputProjections.clear();
     inputProjectionAuthorityEpochFloor = ++nextInputProjectionAuthorityEpoch;
     inputProjectionAuthorityEpochs.clear();
+    inputProjectionReplacementEpochFloor = ++nextInputProjectionReplacementEpoch;
+    inputProjectionReplacementEpochs.clear();
     inputProjectionRemoteEpochFloor = ++nextInputProjectionRemoteEpoch;
     inputProjectionRemoteEpochs.clear();
     inputProjectionRemoteQueuedEvidence.clear();

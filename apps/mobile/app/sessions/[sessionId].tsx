@@ -9537,6 +9537,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const runOptimisticQueueAction = async (opts: {
     optimistic: (current: InputProjection) => InputProjection;
     rollback: (current: InputProjection) => InputProjection;
+    onFailure?: () => void;
     action: () => Promise<InputProjection | boolean>;
   }) => {
     if (queueBusy) return;
@@ -9548,13 +9549,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     );
     const projectionEpochAtRequestStart =
       remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
+    const replacementEpochAtRequestStart =
+      remoteSessionStore.captureInputProjectionReplacementEpoch(sessionId);
     try {
       const result = await opts.action();
       if (typeof result !== 'boolean') {
         applyProjectionIfCurrent(result, projectionEpochAtRequestStart);
       }
     } catch (err) {
-      if (remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId) === projectionEpochAtRequestStart) {
+      opts.onFailure?.();
+      if (remoteSessionStore.captureInputProjectionReplacementEpoch(sessionId) === replacementEpochAtRequestStart) {
         remoteSessionStore.setInputProjectionOptimistically(
           sessionId,
           opts.rollback(remoteSessionStore.getInputProjection(sessionId)),
@@ -10263,13 +10267,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ...current,
         pendingQueue: current.pendingQueue.filter((item) => item.clientId !== clientId),
       }),
-      rollback: (current) => {
+      onFailure: () => {
         setLocallyRemovedQueueClientIds((current) => {
           if (!current.has(clientId)) return current;
           const next = new Set(current);
           next.delete(clientId);
           return next;
         });
+      },
+      rollback: (current) => {
         if (current.pendingQueue.some((item) => item.clientId === clientId)) return current;
         const next = [...current.pendingQueue];
         next.splice(Math.min(index, next.length), 0, removed);
