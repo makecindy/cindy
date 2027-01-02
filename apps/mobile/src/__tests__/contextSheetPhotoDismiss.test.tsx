@@ -48,11 +48,17 @@ const library = vi.hoisted(() => {
     { id: 'screenshot', uri: 'ph://screenshot', filename: 'screen.png' },
     { id: 'other', uri: 'ph://other', filename: 'other.png' },
   ];
-  return { photos, media: { status: 'ready', assets: photos }, gone: new Set<string>() };
+  return {
+    photos,
+    media: { status: 'ready', assets: photos },
+    gone: new Set<string>(),
+    check: undefined as ((asset: { id: string }) => Promise<boolean>) | undefined,
+  };
 });
 vi.mock('@/session/useContextSheetMediaAssets', () => ({
   useContextSheetMediaAssets: () => library.media,
-  isContextSheetMediaAssetAvailable: async (asset: { id: string }) => !library.gone.has(asset.id),
+  isContextSheetMediaAssetAvailable: async (asset: { id: string }) =>
+    library.check ? library.check(asset) : !library.gone.has(asset.id),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const cleanups: (() => void)[] = [];
@@ -60,6 +66,7 @@ afterEach(() => {
   cleanups.splice(0).forEach(cleanup => cleanup());
   library.media = { status: 'ready', assets: library.photos };
   library.gone.clear();
+  library.check = undefined;
 });
 
 type AddAssets = React.ComponentProps<typeof ContextSheetMediaAddButton>['onAddAssets'];
@@ -278,5 +285,40 @@ it('keeps picked photos while the library is still loading', () => {
   screen.pick('other');
   library.media = { status: 'loading', assets: [] };
   screen.render(true);
+  expect(screen.canAddPicked()).toBe(true);
+});
+
+it('ignores a stale unavailable result after the sheet closes and reopens', async () => {
+  let resolveCheck!: (available: boolean) => void;
+  library.check = () => new Promise<boolean>((resolve) => { resolveCheck = resolve; });
+  const screen = setup();
+  screen.pick('screenshot');
+  library.media = { status: 'ready', assets: [library.photos[1]] };
+  screen.render(true);
+  screen.render(false);
+  library.check = undefined;
+  library.media = { status: 'ready', assets: library.photos };
+  screen.render(true);
+  screen.pick('screenshot');
+  resolveCheck(false);
+  await screen.settle();
+  expect(screen.canAddPicked()).toBe(true);
+  screen.addPicked();
+  const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
+  expect(candidates.map((item: any) => item.sourceId)).toEqual(['screenshot']);
+});
+
+it('ignores a stale unavailable result when a newer refresh brings the photo back', async () => {
+  let resolveCheck!: (available: boolean) => void;
+  library.check = () => new Promise<boolean>((resolve) => { resolveCheck = resolve; });
+  const screen = setup();
+  screen.pick('screenshot');
+  library.media = { status: 'ready', assets: [library.photos[1]] };
+  screen.render(true);
+  library.check = undefined;
+  library.media = { status: 'ready', assets: library.photos };
+  screen.render(true);
+  resolveCheck(false);
+  await screen.settle();
   expect(screen.canAddPicked()).toBe(true);
 });

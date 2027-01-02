@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ContextSheetFooterButton, useContextSheetDismissAction } from '@/session/ContextSheet';
 import type { ContextSheetMediaAsset } from '@/session/useContextSheetMediaAssets';
@@ -21,14 +21,19 @@ export function useContextSheetMediaSelection({ open, getRemainingSlots, onLimit
 }): ContextSheetMediaSelection {
   const [assets, setAssets] = useState<readonly ContextSheetMediaAsset[]>([]);
   const assetsRef = useRef(assets);
+  const retainVersionRef = useRef(0);
   const [wasOpen, setWasOpen] = useState(open);
   if (wasOpen !== open) {
     setWasOpen(open);
+    retainVersionRef.current += 1;
     if (open && assetsRef.current.length > 0) {
       assetsRef.current = [];
       setAssets(assetsRef.current);
     }
   }
+  useEffect(() => () => {
+    retainVersionRef.current += 1;
+  }, []);
   const callbacks = useRef({ getRemainingSlots, onLimitReached, onChanged });
   callbacks.current = { getRemainingSlots, onLimitReached, onChanged };
 
@@ -48,10 +53,12 @@ export function useContextSheetMediaSelection({ open, getRemainingSlots, onLimit
     visibleAssets: readonly ContextSheetMediaAsset[],
     isAvailable?: (asset: ContextSheetMediaAsset) => Promise<boolean>,
   ) => {
+    const version = ++retainVersionRef.current;
     const visibleIds = new Set(visibleAssets.map((item) => item.id));
     const outside = assetsRef.current.filter((item) => !visibleIds.has(item.id));
     if (outside.length === 0) return;
     const drop = (goneIds: ReadonlySet<string>) => {
+      if (version !== retainVersionRef.current) return;
       const retained = assetsRef.current.filter((item) => !goneIds.has(item.id));
       if (retained.length === assetsRef.current.length) return;
       assetsRef.current = retained;
