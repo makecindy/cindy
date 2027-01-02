@@ -156,6 +156,7 @@ export function TextLightbox(props: TextLightboxProps) {
     onOpened: props.onClose,
     errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
   });
+  const sidebarFellBack = wantSidebar && directTarget !== null && !suppressModal;
   const openingItems = useOpeningCollection(props.filePath);
   const items = wantSidebar && target && isMermaid ? null : openingItems;
   const directMediaRedirect = wantSidebar && isMediaKind && Boolean(target);
@@ -182,12 +183,12 @@ export function TextLightbox(props: TextLightboxProps) {
     kind === 'markdown' ||
     kind === 'html' ||
     isMermaid ? (
-    <TextDocumentLightbox {...props} />
+    <TextDocumentLightbox {...props} forceModal={props.forceModal || sidebarFellBack} />
   ) : (
     <Suspense
       fallback={<LoadingPreview name={props.fileName ?? basename(props.filePath)} onClose={props.onClose} />}
     >
-      <FileLightbox {...props} trackPresence={false} />
+      <FileLightbox {...props} trackPresence={false} forceModal={props.forceModal || sidebarFellBack} />
     </Suspense>
   );
 }
