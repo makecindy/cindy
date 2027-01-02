@@ -317,7 +317,7 @@ test('the account list shows each account\'s real sign-in and quota', unix, asyn
 });
 
 test('an account moved into the main pool is still found by its earlier provider id', unix, async t => {
-  await fixture(t);
+  await fixture(t, { [SECOND]: { usedPercent: 35 } });
   const earlier = await createSubscriptionProvider('anthropic', SECOND, 'Work', () => 'aaaaaaaa');
   await placeSubscriptionAccount('anthropic', SECOND, 'anthropic');
   await writeStoredAccountUsage('anthropic', SECOND, { source: 'oauth-endpoint', updatedAt: Date.now(),
