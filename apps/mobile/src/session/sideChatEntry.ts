@@ -2,7 +2,9 @@ import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
   type SideChatsCacheScope,
   captureSideChatsCacheScope,
+  claimSideChatConfirmationRevision,
   getCachedSideChats,
+  getSideChatConfirmationRevision,
   hydrateSideChatsFromStore,
   putCachedSideChats,
   upsertCachedSideChatRow,
@@ -160,22 +162,24 @@ export async function resolveSideChatEntry({ parent, deviceId, maker, remoteAvai
   if (parent.status !== 'active' || !scope) return { kind: 'list' };
   const cachedEntry = getCachedSideChats(deviceId, parent.id);
   const cachedHostIds = cachedEntry?.confirmedHostIds;
-  const cachedConfirmedRevision = cachedEntry?.confirmedHostIdsRevision;
+  const startConfirmationRevision = getSideChatConfirmationRevision();
   let hostIds: readonly string[] | undefined = cachedHostIds?.length || !remoteAvailable ? cachedHostIds : undefined;
   if (!hostIds && remoteAvailable) {
     try {
       const listedIds = (await maker.listSideChats(parent.id)).map(row => row.id);
+      const listedRevision = claimSideChatConfirmationRevision();
       const latestEntry = getCachedSideChats(deviceId, parent.id);
       if (
         latestEntry?.confirmedHostIds !== undefined
-        && latestEntry.confirmedHostIdsRevision !== cachedConfirmedRevision
+        && (latestEntry.confirmedHostIdsRevision ?? 0) > startConfirmationRevision
       ) {
         hostIds = latestEntry.confirmedHostIds;
       } else {
         hostIds = listedIds;
-        if (cachedHostIds) {
+        if (cachedHostIds || latestEntry?.confirmedHostIds !== undefined) {
           putCachedSideChats(scope, deviceId, parent.id, {
             confirmedHostIds: hostIds,
+            confirmedHostIdsRevision: listedRevision,
             count: Math.max(hostIds.length, latestEntry?.count ?? 0),
           });
         }

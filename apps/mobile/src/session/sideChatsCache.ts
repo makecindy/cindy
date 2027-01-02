@@ -43,6 +43,14 @@ const cache = new Map<string, StoredEntry>();
 let nextCacheRevision = 0;
 let nextConfirmedHostIdsRevision = 0;
 
+export function getSideChatConfirmationRevision(): number {
+  return nextConfirmedHostIdsRevision;
+}
+
+export function claimSideChatConfirmationRevision(): number {
+  return ++nextConfirmedHostIdsRevision;
+}
+
 function sameHostIds(
   left: readonly string[] | undefined,
   right: readonly string[] | undefined,
@@ -228,6 +236,7 @@ export function putCachedSideChats(
     rows?: RemoteSession[];
     parent?: RemoteSession | null;
     confirmedHostIds?: readonly string[];
+    confirmedHostIdsRevision?: number;
     count?: number;
   },
   now = Date.now(),
@@ -238,6 +247,14 @@ export function putCachedSideChats(
   if (!normalizedDevice || !normalizedParent) return;
   const key = entryKey(scope, normalizedDevice, normalizedParent);
   const existing = cache.get(key);
+  if (
+    patch.confirmedHostIds !== undefined
+    && patch.confirmedHostIdsRevision !== undefined
+    && existing !== undefined
+    && patch.confirmedHostIdsRevision < existing.confirmedHostIdsRevision
+  ) {
+    return;
+  }
   const seed = existing ? null : hydrateSideChatsFromStore(normalizedDevice, normalizedParent);
   const previous = existing?.rows ?? seed?.rows ?? [];
   const hostIds = patch.confirmedHostIds && new Set(patch.confirmedHostIds);
@@ -248,8 +265,11 @@ export function putCachedSideChats(
     ? [...patch.confirmedHostIds]
     : existing?.confirmedHostIds;
   const confirmedHostIdsRevision = patch.confirmedHostIds !== undefined
-    ? ++nextConfirmedHostIdsRevision
+    ? (patch.confirmedHostIdsRevision ?? ++nextConfirmedHostIdsRevision)
     : (existing?.confirmedHostIdsRevision ?? 0);
+  if (confirmedHostIdsRevision > nextConfirmedHostIdsRevision) {
+    nextConfirmedHostIdsRevision = confirmedHostIdsRevision;
+  }
   const count = patch.count !== undefined ? patch.count : existing?.count;
   setBounded(key, {
     deviceId: normalizedDevice,
