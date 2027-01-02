@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { hasAuthorizationHeader, type CustomMcpConfig, type CustomMcpOAuthState } from '../../../desktop/src/shared/customMcp.js';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
 import { AppConnection } from '../../../desktop/src/main/mcp-apps/connection.js';
+import { MCP_TOOL_SCHEMA_INVALID, McpToolSchemaError } from '../../../desktop/src/shared/customMcp.js';
 import { authorizedFetch, login, type McpOAuth } from '../../../desktop/src/main/mcp-apps/oauth.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 
@@ -336,6 +337,10 @@ export function createHostCustomMcpOAuth(ports: HostCustomMcpOAuthPorts) {
       await connection.tools(operationSignal);
       assertOperational(capturedGeneration, operationSignal);
     } catch (error) {
+      if (!operationSignal.aborted && error instanceof McpToolSchemaError) {
+        log.warn(`tools/list ${MCP_TOOL_SCHEMA_INVALID}`);
+        throw error;
+      }
       log.warn('MCP_OAUTH_FAILED');
       if (operationSignal.aborted || (error instanceof Error && (error.message === 'MCP_OAUTH_CHANGED' || error.message === 'MCP_OAUTH_STOPPED'))) {
         throw error;
