@@ -67,12 +67,17 @@ export function useBackgroundCommandsPanel({
   const [known, setKnown] = useState<readonly BackgroundCommand[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [outputs, setOutputs] = useState<Readonly<Record<string, BackgroundCommandOutputResult>>>({});
+  const [outputTerminalFailure, setOutputTerminalFailure] = useState<'revoked' | 'unsupported' | null>(null);
   const [stopping, setStopping] = useState<readonly string[]>([]);
   const [notices, setNotices] = useState<Readonly<Record<string, BackgroundCommandNotice>>>({});
   const [stoppingAll, setStoppingAll] = useState(false);
   const scopeKey = visible ? JSON.stringify([deviceId, sessionId]) : null;
   const scopeRef = useRef(scopeKey);
   scopeRef.current = scopeKey;
+
+  useEffect(() => {
+    setOutputTerminalFailure(null);
+  }, [scopeKey]);
 
   useEffect(() => {
     if (!scopeKey) {
@@ -97,6 +102,15 @@ export function useBackgroundCommandsPanel({
   const readOutput = effectiveExpanded !== null && !failure && scopeKey ? effectiveExpanded : null;
   useEffect(() => {
     if (!readOutput || !scopeKey) return;
+    if (outputTerminalFailure) {
+      const reason = outputTerminalFailure === 'revoked' ? 'forbidden' : 'unavailable';
+      setOutputs(previous => (
+        previous[readOutput]?.ok === false && previous[readOutput].reason === reason
+          ? previous
+          : { ...(outputTerminalFailure === 'revoked' ? {} : previous), [readOutput]: { ok: false, reason } }
+      ));
+      return;
+    }
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const read = async () => {
@@ -111,7 +125,18 @@ export function useBackgroundCommandsPanel({
         );
       } catch (error) {
         if (disposed) return;
-        result = { ok: false, reason: classifyBackgroundCommandsFailure(error) === 'unsupported' ? 'unavailable' : 'read_failed' };
+        const outputFailure = classifyBackgroundCommandsFailure(error);
+        if (outputFailure === 'revoked') {
+          setOutputTerminalFailure('revoked');
+          setOutputs({ [readOutput]: { ok: false, reason: 'forbidden' } });
+          return;
+        }
+        if (outputFailure === 'unsupported') {
+          setOutputTerminalFailure('unsupported');
+          setOutputs(previous => ({ ...previous, [readOutput]: { ok: false, reason: 'unavailable' } }));
+          return;
+        }
+        result = { ok: false, reason: 'read_failed' };
       }
       if (disposed) return;
       if (!result || typeof result.ok !== 'boolean') result = { ok: false, reason: 'read_failed' };
@@ -126,7 +151,7 @@ export function useBackgroundCommandsPanel({
       disposed = true;
       clearTimeout(timer);
     };
-  }, [deviceId, expandedEnded, invoke, readOutput, scopeKey, sessionId]);
+  }, [deviceId, expandedEnded, invoke, outputTerminalFailure, readOutput, scopeKey, sessionId]);
 
   const callStop = async (taskId: string): Promise<BackgroundCommandNotice | null> => {
     try {

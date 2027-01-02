@@ -401,4 +401,57 @@ describe('background commands sheet', () => {
       .map(el => el.getAttribute('data-testid'));
     expect(rowIds).toEqual(['session.backgroundCommands.row.a', 'session.backgroundCommands.row.b']);
   });
+
+  it('clears cached output and stops polling when the output channel is revoked while the list still succeeds', async () => {
+    const { state, invoke } = computer([task('a', 'npm run dev'), task('b', 'pytest -x')]);
+    state.outputs.a = 'sensitive line\n';
+    let revokeOutput = false;
+    const wrapped = vi.fn(async (device: string, channel: string, args: unknown[], options?: { background?: boolean }) => {
+      if (channel === 'maker:background-task:output-tail' && revokeOutput) {
+        throw new DeviceLinkError('ACCESS_REVOKED', 'revoked');
+      }
+      return invoke(device, channel, args, options);
+    });
+    render(<Harness invoke={wrapped as never} />);
+    await settle();
+    await click('session.backgroundCommands.toggle.a');
+    expect(screen.getByTestId('session.backgroundCommands.output.a').textContent).toBe('sensitive line');
+
+    revokeOutput = true;
+    await settle(5000);
+    expect(screen.getByTestId('session.backgroundCommands.output.a').textContent).toBe('session.backgroundCommands.outputUnavailable');
+    const outputCallsAfterRevoke = wrapped.mock.calls.filter(call => call[1] === 'maker:background-task:output-tail').length;
+
+    await settle(60000);
+    expect(wrapped.mock.calls.filter(call => call[1] === 'maker:background-task:output-tail').length).toBe(outputCallsAfterRevoke);
+    expect(screen.getByTestId('session.backgroundCommands.row.a')).toBeTruthy();
+
+    await click('session.backgroundCommands.toggle.b');
+    expect(screen.getByTestId('session.backgroundCommands.output.b').textContent).toBe('session.backgroundCommands.outputUnavailable');
+    expect(wrapped.mock.calls.filter(call => call[1] === 'maker:background-task:output-tail').length).toBe(outputCallsAfterRevoke);
+  });
+
+  it('stops polling the output channel when it returns CHANNEL_NOT_ALLOWED while the list still succeeds', async () => {
+    const { state, invoke } = computer([task('a', 'npm run dev'), task('b', 'pytest -x')]);
+    state.outputs.a = 'old output\n';
+    let refuseOutput = false;
+    const wrapped = vi.fn(async (device: string, channel: string, args: unknown[], options?: { background?: boolean }) => {
+      if (channel === 'maker:background-task:output-tail' && refuseOutput) {
+        throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'not allowed');
+      }
+      return invoke(device, channel, args, options);
+    });
+    render(<Harness invoke={wrapped as never} />);
+    await settle();
+    await click('session.backgroundCommands.toggle.a');
+    expect(screen.getByTestId('session.backgroundCommands.output.a').textContent).toBe('old output');
+
+    refuseOutput = true;
+    await settle(5000);
+    expect(screen.getByTestId('session.backgroundCommands.output.a').textContent).toBe('session.backgroundCommands.outputUnavailable');
+    const outputCallsAfterRefusal = wrapped.mock.calls.filter(call => call[1] === 'maker:background-task:output-tail').length;
+
+    await settle(60000);
+    expect(wrapped.mock.calls.filter(call => call[1] === 'maker:background-task:output-tail').length).toBe(outputCallsAfterRefusal);
+  });
 });

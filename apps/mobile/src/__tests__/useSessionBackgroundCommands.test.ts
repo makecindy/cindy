@@ -2,6 +2,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { classifyBackgroundCommandsFailure } from '../session/backgroundCommands';
 import { useSessionBackgroundCommands } from '../session/useSessionBackgroundCommands';
 
 const session = { deviceId: 'device', sessionId: 'session', accountGeneration: 1, connectionEpoch: 3, enabled: true };
@@ -164,5 +165,88 @@ describe('session background commands', () => {
     finishReconnect({ tasks: [bash('b')] });
     await advance(0);
     expect(ids(view)).toEqual(['b']);
+  });
+
+  it('cancels the scheduled poll when manual refresh is revoked and resumes polling on explicit recovery', async () => {
+    const invoke = vi.fn()
+      .mockResolvedValueOnce(two)
+      .mockRejectedValueOnce(new DeviceLinkError('ACCESS_REVOKED', 'revoked'))
+      .mockResolvedValueOnce({ tasks: [bash('a')] })
+      .mockResolvedValue({ tasks: [bash('b')] });
+    const view = renderHook(() => useSessionBackgroundCommands({ ...session, interactive: true, invoke }));
+    await advance(0);
+    expect(ids(view)).toEqual(['a', 'b']);
+
+    await act(async () => { await view.result.current.refresh(); });
+    expect(view.result.current).toMatchObject({ commands: [], failure: 'revoked' });
+
+    await advance(30000);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(view.result.current).toMatchObject({ commands: [], failure: 'revoked' });
+
+    await act(async () => { await view.result.current.refresh(); });
+    expect(view.result.current.failure).toBeNull();
+    expect(ids(view)).toEqual(['a']);
+
+    await advance(5000);
+    expect(invoke).toHaveBeenCalledTimes(4);
+    expect(ids(view)).toEqual(['b']);
+  });
+
+  it('does not let a stale response re-arm or terminate polling after a newer result was accepted', async () => {
+    let finishFirstPoll!: (snapshot: typeof two) => void;
+    let rejectStaleRefresh!: (error: Error) => void;
+    const invoke = vi.fn()
+      .mockReturnValueOnce(new Promise<typeof two>(resolve => { finishFirstPoll = resolve; }))
+      .mockRejectedValueOnce(new DeviceLinkError('ACCESS_REVOKED', 'revoked'))
+      .mockReturnValueOnce(new Promise<typeof two>((_resolve, reject) => { rejectStaleRefresh = reject; }))
+      .mockResolvedValue({ tasks: [bash('recovered')] });
+    const view = renderHook(() => useSessionBackgroundCommands({ ...session, interactive: true, invoke }));
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await view.result.current.refresh(); });
+    expect(view.result.current.failure).toBe('revoked');
+
+    finishFirstPoll(two);
+    await advance(30000);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(view.result.current.failure).toBe('revoked');
+
+    const staleRefresh = view.result.current.refresh();
+    await act(async () => { await view.result.current.refresh(); });
+    expect(view.result.current.failure).toBeNull();
+    expect(ids(view)).toEqual(['recovered']);
+
+    rejectStaleRefresh(new DeviceLinkError('ACCESS_REVOKED', 'late revoke'));
+    await act(async () => { await staleRefresh; });
+    expect(view.result.current.failure).toBeNull();
+    await advance(5000);
+    expect(invoke).toHaveBeenCalledTimes(5);
+  });
+
+  it('prefers structured error codes over bracketed tokens in message bodies and ignores plain bracketed text', () => {
+    expect(classifyBackgroundCommandsFailure(
+      new DeviceLinkError('ACCESS_REVOKED', 'permission denied [CHANNEL_NOT_ALLOWED]'),
+    )).toBe('revoked');
+    expect(classifyBackgroundCommandsFailure({
+      code: 'NOT_CONNECTED',
+      message: 'peer offline [UNSUPPORTED_CAPABILITY]',
+    })).toBe('unreachable');
+    expect(classifyBackgroundCommandsFailure(
+      new Error('Command failed with [UNSUPPORTED_CAPABILITY] in output'),
+    )).toBe('unreachable');
+    expect(classifyBackgroundCommandsFailure(
+      new Error('detail: [ACCESS_REVOKED] in log'),
+    )).toBe('unreachable');
+    expect(classifyBackgroundCommandsFailure(
+      new Error('[UNSUPPORTED_CAPABILITY] stopTask unavailable'),
+    )).toBe('unsupported');
+    expect(classifyBackgroundCommandsFailure(
+      new Error("Error invoking remote method 'device-link:invoke': Error: [CHANNEL_NOT_ALLOWED] denied"),
+    )).toBe('unsupported');
+    expect(classifyBackgroundCommandsFailure({
+      code: 'IPC_ERROR',
+      message: '[IPC_ERROR] [ACCESS_REVOKED] revoked',
+    })).toBe('revoked');
   });
 });

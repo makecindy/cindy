@@ -59,7 +59,16 @@ export function useSessionBackgroundCommands({
     let timer: ReturnType<typeof setTimeout> | undefined;
     let issued = 0;
     let applied = 0;
-    const fetchOnce = async (background: boolean): Promise<BackgroundCommand[] | null> => {
+    const clearTimer = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    const schedule = (delay: number) => {
+      clearTimer();
+      if (disposed || terminal) return;
+      timer = setTimeout(tick, delay);
+    };
+    const fetchOnce = async (background: boolean): Promise<{ accepted: boolean; commands: BackgroundCommand[] | null }> => {
       const seq = ++issued;
       try {
         const result = await invoke<{ tasks?: unknown } | null>(
@@ -70,50 +79,57 @@ export function useSessionBackgroundCommands({
             },
           },
         );
-        if (disposed) return null;
+        if (disposed) return { accepted: false, commands: null };
         const commands = pickBackgroundCommands(result);
         if (seq > applied) {
           applied = seq;
           setSnapshot(previous => previous?.sessionScope === sessionScope && previous.pollScope === pollScope
             && previous.failure === null && sameBackgroundCommands(previous.commands, commands)
             ? previous : { sessionScope, pollScope, commands, failure: null });
+          return { accepted: true, commands };
         }
-        return commands;
+        return { accepted: false, commands };
       } catch (error) {
-        if (disposed) return null;
+        if (disposed) return { accepted: false, commands: null };
         const failure = classifyBackgroundCommandsFailure(error);
         if (seq > applied) {
           applied = seq;
           setSnapshot(previous => previous?.sessionScope === sessionScope && previous.pollScope === pollScope
             && previous.failure === failure
             ? previous : { sessionScope, pollScope, commands: NO_COMMANDS, failure });
+          if (failure !== 'unreachable') {
+            terminal = true;
+            clearTimer();
+          }
+          return { accepted: true, commands: null };
         }
-        if (failure !== 'unreachable') terminal = true;
-        return null;
+        return { accepted: false, commands: null };
       }
     };
-    const schedule = (delay: number) => {
-      clearTimeout(timer);
-      timer = setTimeout(tick, delay);
-    };
     const tick = async () => {
-      const commands = await fetchOnce(!interactive);
+      timer = undefined;
       if (disposed || terminal) return;
+      const { accepted, commands } = await fetchOnce(!interactive);
+      if (disposed || terminal || !accepted) return;
       schedule(commands ? pollMs : FAILURE_POLL_MS);
     };
     refreshRef.current = async () => {
-      const commands = await fetchOnce(false);
+      const { accepted, commands } = await fetchOnce(false);
       if (disposed) return null;
-      if (commands && terminal) {
-        terminal = false;
-        schedule(pollMs);
+      if (accepted) {
+        if (commands) {
+          terminal = false;
+          schedule(pollMs);
+        } else if (!terminal) {
+          schedule(FAILURE_POLL_MS);
+        }
       }
       return commands;
     };
     void tick();
     return () => {
       disposed = true;
-      clearTimeout(timer);
+      clearTimer();
       refreshRef.current = null;
     };
   }, [deviceId, interactive, invoke, pollScope, sessionId, sessionScope]);

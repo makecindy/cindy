@@ -42,34 +42,36 @@ export function sameBackgroundCommands(a: readonly BackgroundCommand[], b: reado
   return a.length === b.length && a.every((task, index) => sameBackgroundCommand(task, b[index]));
 }
 
-function errorCodes(error: unknown): string[] {
-  const codes: string[] = [];
-  if (error instanceof DeviceLinkError && error.code) codes.push(error.code);
-  else {
-    const code = (error as { code?: unknown } | null)?.code;
-    if (typeof code === 'string' && code) codes.push(code);
+const SERIALIZED_IPC_ERROR_PREFIX_RE =
+  /^(?:Error invoking remote method '[^']+':\s*)?(?:Error:\s*)?(?:\[IPC_ERROR\]\s*)?\[([A-Z0-9_]+)\](?:\s|$)/;
+
+function extractBackgroundCommandErrorCode(error: unknown): string | null {
+  const structuredCode = error instanceof DeviceLinkError
+    ? error.code
+    : typeof (error as { code?: unknown } | null)?.code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  if (structuredCode && structuredCode !== 'IPC_ERROR') {
+    return structuredCode;
   }
   const message = error instanceof Error
     ? error.message
     : typeof (error as { message?: unknown } | null)?.message === 'string'
       ? (error as { message: string }).message
       : typeof error === 'string' ? error : '';
-  for (const match of message.matchAll(/\[([A-Z0-9_]+)\]/g)) {
-    if (match[1]) codes.push(match[1]);
-  }
-  return codes;
+  return SERIALIZED_IPC_ERROR_PREFIX_RE.exec(message.trimStart())?.[1] ?? null;
 }
 
 export function classifyBackgroundCommandsFailure(error: unknown): BackgroundCommandsFailure {
-  const codes = errorCodes(error);
-  if (codes.some(code => (
+  const code = extractBackgroundCommandErrorCode(error);
+  if (
     code === 'CHANNEL_NOT_ALLOWED'
     || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
     || code === 'UNSUPPORTED_CAPABILITY'
-  ))) {
+  ) {
     return 'unsupported';
   }
-  if (codes.includes('ACCESS_REVOKED')) return 'revoked';
+  if (code === 'ACCESS_REVOKED') return 'revoked';
   return 'unreachable';
 }
 
