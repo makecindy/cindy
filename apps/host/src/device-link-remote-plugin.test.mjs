@@ -217,6 +217,15 @@ test('standalone Host A discovers and invokes ready plugins on standalone Host B
   assert.equal(manual.ok, true);
   assert.match(manual.content, /Host B manual for feishu/);
 
+  const cancelled = new AbortController();
+  cancelled.abort(new Error('cancelled-by-test'));
+  await assert.rejects(
+    hostA.remotePluginCallService
+      .captureMediaSource('host-b', `cindy-media://blobs/${'a'.repeat(64)}.png`)
+      .fetch(true, () => {}, cancelled.signal),
+    /cancelled-by-test/,
+  );
+
   const called = await hostA.remotePluginCallService.callRemotePluginTool(
     'host-b',
     {

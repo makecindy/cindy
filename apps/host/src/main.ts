@@ -2570,6 +2570,7 @@ async function ensureRuntime(
     }),
     remotePlugins: {
       tracker: remoteGhostCallTracker,
+      captureTransfer: () => hostRemoteAttachments.attachmentsPort.transferHolder?.capture() ?? null,
       getService: () => deviceLink?.remotePluginCallService ?? null,
       captureCaller: context => {
         if (!context?.sessionId || !context?.sessionInstanceId) {

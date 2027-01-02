@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DL_MEDIA_FETCH_CHANNEL,
   REMOTE_PLUGIN_CALL_INVOKE_CHANNEL,
   REMOTE_PLUGIN_CATALOG_CHANNEL,
   REMOTE_PLUGIN_RECEIPT_CHANNEL,
@@ -169,6 +170,8 @@ describe('Cross-device plugin call E2E (Computer A <-> Computer B)', () => {
       let aSessionBlocked = false;
       let bTriggerConfirmOnNextCall = false;
       let bExpireAuthOnNextCall = false;
+      const mediaUrl = 'cindy-media://blobs/' + 'a'.repeat(64) + '.glb';
+      const mediaFetch = vi.fn(async (_args: unknown[]) => ({ size: 24, mimeType: 'model/gltf-binary' }));
       const showConfirmOnB = vi.fn(async () => true);
 
       let serviceA!: RemotePluginCallService;
@@ -203,6 +206,7 @@ describe('Cross-device plugin call E2E (Computer A <-> Computer B)', () => {
             ok: true as const,
             result: {
               messages: [{ sender: '张三', text: '今天 3 点开会' }],
+              media: [{ url: mediaUrl }],
               _meta: { internal: true },
               xdt_card_id: 'card-on-b',
               xdt_image_url: 'file:///Users/b/secret.png',
@@ -228,6 +232,7 @@ describe('Cross-device plugin call E2E (Computer A <-> Computer B)', () => {
       };
 
       const deliverInvoke = async (from: string, to: string, channel: string, args: unknown[]) => {
+        if (channel === DL_MEDIA_FETCH_CHANNEL && from === 'dev-a' && to === 'dev-b') return mediaFetch(args);
         if (channel !== REMOTE_PLUGIN_CALL_INVOKE_CHANNEL) {
           throw new Error(`Unexpected channel: ${channel}`);
         }
@@ -236,6 +241,7 @@ describe('Cross-device plugin call E2E (Computer A <-> Computer B)', () => {
         return target.handleInvoke(from, args[0]);
       };
 
+      const peerOptions: unknown[] = [];
       serviceA = createRemotePluginCallService({
         getSelfDeviceName: () => '家里 Mac',
         isPeerEligible: (peer) => peer === 'dev-b',
@@ -243,7 +249,10 @@ describe('Cross-device plugin call E2E (Computer A <-> Computer B)', () => {
         listOnlinePeerIds: () => ['dev-b'],
         getPeerDisplayName: (peer) => (peer === 'dev-b' ? '公司电脑' : undefined),
         sendPush: (to, ch, payload) => deliverPush('dev-a', to, ch, payload),
-        invokePeer: (to, ch, args) => deliverInvoke('dev-a', to, ch, args),
+        invokePeer: (to, ch, args, options) => {
+          peerOptions.push(options);
+          return deliverInvoke('dev-a', to, ch, args);
+        },
         listLocalReadyPlugins: () => nodeA.gateway.listLocalReadyPluginSnapshots(),
         readRemoteGhostManual: (req) => nodeA.gateway.readRemoteGhostManual(req),
         executeRemoteGhostCall: (req) => nodeA.gateway.executeRemoteGhostCall(req),
@@ -369,8 +378,19 @@ describe('Cross-device plugin call E2E (Computer A <-> Computer B)', () => {
       const callPayload = JSON.parse(callText.text);
       expect(callPayload).toEqual({
         ok: true,
-        result: { messages: [{ sender: '张三', text: '今天 3 点开会' }] },
+        result: { messages: [{ sender: '张三', text: '今天 3 点开会' }],
+          media: [{ url: expect.stringMatching(/^cindy-plugin-media:/) }] },
+        remoteMedia: { sourceDeviceId: 'dev-b', status: 'remote', hint: expect.stringContaining('resolve_local_path') },
       });
+      expect(mediaFetch).not.toHaveBeenCalled();
+      const source = serviceA.captureMediaSource('dev-b', mediaUrl);
+      await source.fetch(true, () => {});
+      expect(mediaFetch).toHaveBeenCalledWith([{ url: mediaUrl, prepareOnly: true, metadataOnly: true, skipCache: false }]);
+      const cancel = new AbortController();
+      await source.fetch(true, () => {}, cancel.signal);
+      expect(peerOptions.at(-1)).toMatchObject({ cancelWait: cancel.signal });
+      expect(() => serviceA.captureMediaSource('dev-b', 'xdt-file://open?path=/private').assertCurrent()).toThrow();
+      expect(mediaFetch).toHaveBeenCalledTimes(2);
       expect(nodeB.registerCall).not.toHaveBeenCalled();
       expect(nodeB.publishPluginAppResult).not.toHaveBeenCalled();
 

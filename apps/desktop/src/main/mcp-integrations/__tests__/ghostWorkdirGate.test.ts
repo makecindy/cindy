@@ -325,6 +325,8 @@ vi.mock('../../cindy-media/ledger.js', () => ({
 vi.mock('../../cindy-media/invocationService.js', () => ({
   callCindyMedia: callCindyMediaMock,
 }));
+vi.mock('../../cindy-media/ingest.js', () => ({ ingestMedia: vi.fn() }));
+vi.mock('../../device-link/mediaTransfer.desktop.js', () => ({ downloadToFile: vi.fn() }));
 vi.mock('../../cindy-media/publishImage.js', () => ({ publishImage: vi.fn() }));
 vi.mock('../../cindy-media/attachmentGrantGate.js', () => ({ chatAttachmentOrigin: vi.fn() }));
 vi.mock('../ghostAttachmentResolve.js', () => ({

@@ -956,6 +956,7 @@ export class RemotePluginCallManager {
 export interface RemotePluginInvokeOptions {
   preSend?: () => void;
   onRequestWritten?: () => void;
+  cancelWait?: AbortSignal;
 }
 
 export interface RemotePluginCallClientDeps {

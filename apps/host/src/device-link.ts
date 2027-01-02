@@ -1371,6 +1371,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     beforeDispatch?: () => void,
     onRequestWritten?: () => void,
     background = true,
+    cancelWait?: AbortSignal,
   ) {
     deps.maintenance?.assertAccepting();
     const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
@@ -1437,7 +1438,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     } else await openReceiptLink(peer);
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-      { preSend: check, background, noResultCache, cancelBeforeWrite, beforeDispatch, onRequestWritten });
+      { preSend: check, background, noResultCache, cancelBeforeWrite, beforeDispatch, onRequestWritten, cancelWait });
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
     return result;
   }
@@ -3846,6 +3847,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         undefined,
         undefined,
         invokeOptions?.onRequestWritten,
+        true,
+        invokeOptions?.cancelWait,
       );
       if (!reply.ok) {
         const code = reply.error?.code;

@@ -12,6 +12,7 @@ import {
   type RemoteGhostCallRequest,
   type RemoteGhostManualRequest,
 } from '../../../desktop/src/main/mcp-integrations/ghost.js';
+import type { PluginMediaPorts } from '../../../desktop/src/main/cindy-media/remotePluginMediaCore.js';
 import type { RemoteGhostCallTracker } from '../../../desktop/src/main/cindy-brain/remoteGhostCallBase.js';
 import type {
   RemotePluginCallerGuard,
@@ -98,6 +99,7 @@ interface GatewayOptions {
   remotePlugins?: {
     getService(): RemotePluginCallService | null;
     captureCaller: RemotePluginCallerGuard;
+    captureTransfer?: PluginMediaPorts['captureTransfer'];
     tracker?: RemoteGhostCallTracker;
   };
 }
@@ -374,6 +376,12 @@ export function createHostPluginGateway(options: GatewayOptions) {
     isGhostAvailableForActiveSession: id => runtime.current() && runtime.getGhost(id) !== null,
     getGhostHandoffStore: () => runtime.handoff,
     blobStore: hostBlobStore,
+    pluginMedia: {
+      captureTransfer: () => options.remotePlugins?.captureTransfer?.() ?? null,
+      captureWriter: () => captureMediaWriter(assertWritable),
+      ingestMedia: hostMediaIngest.ingestMedia,
+      captureMediaRefCompensationScope: hostMediaJournal.captureMediaRefCompensationScope,
+    },
     commitMessageMediaRefs: hostChatAttachments.commitMessageMediaRefs,
     resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, imageCache),
     callCindyMedia: enterpriseMedia,

@@ -15,6 +15,7 @@ import {
   createRemotePluginCallService,
   setActiveRemotePluginCallService,
 } from './remotePluginCallService.js';
+import { downloadToFile } from './mediaTransfer.desktop.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { registerDeviceLinkInvokeHandler } from './invoke-registry.js';
 import { setRemoteGhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
@@ -1201,6 +1202,7 @@ const remotePluginCallService = createRemotePluginCallService({
       noResultCache: true,
       ...(invokeOptions?.preSend ? { preSend: invokeOptions.preSend } : {}),
       ...(invokeOptions?.onRequestWritten ? { onRequestWritten: invokeOptions.onRequestWritten } : {}),
+      ...(invokeOptions?.cancelWait ? { cancelWait: invokeOptions.cancelWait } : {}),
     });
     if (!reply.ok) {
       const code = reply.error?.code;
@@ -1212,6 +1214,7 @@ const remotePluginCallService = createRemotePluginCallService({
     }
     return reply.result;
   },
+  downloadMediaToFile: (...args) => downloadToFile(...args),
   listLocalReadyPlugins: () => listLocalReadyPluginSnapshots(),
   readRemoteGhostManual: (request) => readRemoteGhostManual(request),
   executeRemoteGhostCall: (request) => executeRemoteGhostCall(request),

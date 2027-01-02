@@ -178,6 +178,7 @@ import type { MediaDownloadContext } from '../cindy-media/mediaDownload.js';
 
 import * as ledger from '../cindy-media/ledger.js';
 
+import { createPluginMediaReceipts, PLUGIN_MEDIA_PREFIX, receivePluginMedia, type PluginMediaPorts } from '../cindy-media/remotePluginMediaCore.js';
 import { chatAttachmentOrigin } from '../cindy-media/attachmentGrantGate.js';
 
 import { ghostSetupInteractionSessionId } from './ghostSetupInteractionSurface.js';
@@ -323,6 +324,7 @@ export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Part
   getRemoteGhostCallTracker?: () => RemoteGhostCallTracker;
   getRemotePluginCallService?: () => RemotePluginCallService | null;
   captureRemotePluginCaller?: RemotePluginCallerGuard;
+  pluginMedia?: PluginMediaPorts;
   setupFollowsToolCancellation?: boolean;
   isSessionGoalActive?: (sessionId: string) => Promise<boolean>;
 };
@@ -390,6 +392,9 @@ const { publishPluginAppResult, pluginModelResult, getBotAuthorizationService, i
 const getGhostGrantConfirmBridge = ports.getGhostGrantConfirmBridge ?? desktopGrantBridge;
 const getGhostSetupCoordinator = ports.getGhostSetupCoordinator ?? desktopSetupCoordinator;
 const defaultRemoteGhostCallTracker = new RemoteGhostCallTracker();
+const pluginMediaReceipts = createPluginMediaReceipts();
+const receiptScope = (id?: string, instance?: string) =>
+  JSON.stringify([activeOwnerScopeKey(), getActiveAppSession().generation, id, instance]);
 const audiencePreviews = new ForgeAudiencePreviews();
 const getRemoteGhostCallTracker = () => ports.getRemoteGhostCallTracker?.() ?? defaultRemoteGhostCallTracker;
 const getRemotePluginCallService = () => ports.getRemotePluginCallService?.() ?? null;
@@ -1018,6 +1023,7 @@ async function requestMediaPathRevealConfirm(params: {
   getLiveSessionGrantState?: CindyGhostsHostDeps['getLiveSessionGrantState'];
   absPath: string;
   mimeType: string;
+  remote?: { deviceId: string; size: number };
 }): Promise<{ ok: true; isCurrent?: () => boolean } | { ok: false; errorCode: string; message: string }> {
   let isCurrent: (() => boolean) | undefined;
   const expired = () => isCurrent?.() === false;
@@ -1046,7 +1052,9 @@ async function requestMediaPathRevealConfirm(params: {
         }
         const decision = await live.reviewAction(toolAutoReviewAction('cindy_media.resolve_local_path', {
           path: params.absPath, mimeType: params.mimeType,
-        }, 'Return the controller local path of this managed media to the agent.'));
+          ...(params.remote ? { sourceDeviceId: params.remote.deviceId, size: params.remote.size } : {}),
+        }, params.remote ? 'Retrieve this managed media from the source device and return the local path to the agent.'
+          : 'Return the controller local path of this managed media to the agent.'));
         if (expired()) return denied;
         if (decision.verdict === 'allow') return { ok: true, isCurrent };
         if (decision.verdict === 'block') return {
@@ -1067,9 +1075,13 @@ async function requestMediaPathRevealConfirm(params: {
   }
   let size: number;
   try {
-    const stat = fs.lstatSync(params.absPath);
-    if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('not a file');
-    size = stat.size;
+    if (params.remote) {
+      size = params.remote.size;
+    } else {
+      const stat = fs.lstatSync(params.absPath);
+      if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('not a file');
+      size = stat.size;
+    }
   } catch {
     return {
       ok: false,
@@ -1079,7 +1091,7 @@ async function requestMediaPathRevealConfirm(params: {
   }
   const decision = await bridge.request(params.sessionId, {
     ghostId: 'cindy-media',
-    ghostName: 'Cindy Media',
+    ghostName: params.remote ? 'Cindy Media · 从设备取回 ' + params.remote.deviceId : 'Cindy Media',
     lane: 'reveal_path',
     items: [
       {
@@ -2828,7 +2840,7 @@ function getCindyGhostsMcpDeps(
         }, hostDeps.getLiveSessionGrantState),
       });
     },
-    callMedia: async (request) => {
+    callMedia: async (request, transfer) => {
       const sessionContext = resolveSessionContext();
       const sessionId = sessionContext?.sessionId;
       if (request.action === 'import_image') {
@@ -2879,6 +2891,40 @@ function getCindyGhostsMcpDeps(
         )
         ? { restrictedToSessionId: sessionId }
         : undefined;
+      if (request.action === 'resolve_local_path' && request.url.startsWith(PLUGIN_MEDIA_PREFIX)) {
+        const caller = captureRemoteCaller();
+        const ownerId = getActiveAppSession().dataOwnerId;
+        const service = getRemotePluginCallService();
+        if (!caller.allowed || !caller.sessionId || !caller.sessionInstanceId || !ownerId || resolveOptions) {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: '当前任务不能取回其他电脑的插件媒体。' };
+        }
+        const scope = receiptScope(caller.sessionId, caller.sessionInstanceId);
+        const receipt = pluginMediaReceipts.lookup(request.url, scope);
+        if (!receipt || !ports.pluginMedia) return {
+          ok: false, errorCode: 'REMOTE_MEDIA_EXPIRED', message: '远端引用不属于当前任务或已过期，请重新查询或导出原件。',
+        };
+        return receivePluginMedia({
+          receipt, ownerId, sessionId: caller.sessionId, store: blobStore, ports: ports.pluginMedia,
+          signal: transfer?.signal, progress: transfer?.progress,
+          warn: (message, fields) => log.warn(message, fields),
+          assertCurrent: () => {
+            caller.assertCurrent();
+            if (scope !== receiptScope(caller.sessionId, caller.sessionInstanceId) ||
+                getRemotePluginCallService() !== service) throw new Error('REMOTE_CONTEXT_CHANGED');
+          },
+          source: () => {
+            if (!service) throw new Error('REMOTE_MEDIA_UNAVAILABLE');
+            return service.captureMediaSource(receipt.device, receipt.original);
+          },
+          resolve: url => requireService('callCindyMedia')({ action: 'resolve_local_path', url },
+            undefined, caller.sessionId, undefined, undefined, { restrictedToSessionId: caller.sessionId }),
+          confirm: (absPath, mimeType, size) => requestMediaPathRevealConfirm({
+            sessionId: caller.sessionId!, sessionInstanceId: caller.sessionInstanceId!,
+            getLiveSessionGrantState: hostDeps.getLiveSessionGrantState, absPath, mimeType,
+            ...(size === undefined ? {} : { remote: { deviceId: receipt.device, size } }),
+          }),
+        });
+      }
       let result: Record<string, unknown>;
       try {
         result = await requireService('callCindyMedia')(
@@ -3252,7 +3298,7 @@ function getCindyGhostsMcpDeps(
         }
         return {
           ok: true,
-          result: res.result,
+          ...pluginMediaReceipts.issue(res.result, receiptScope(caller.sessionId, caller.sessionInstanceId), device),
           ...(res.images?.length ? { images: res.images } : {}),
           ...(res.imagesOmitted ? { imagesOmitted: res.imagesOmitted } : {}),
         };
