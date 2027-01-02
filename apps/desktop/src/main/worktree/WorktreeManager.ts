@@ -1056,12 +1056,19 @@ async function readRecoverableCreatedBranchTip(
   return { safe: tip === origin.sourceCommit, tip };
 }
 
-async function deleteUnclaimedBranch(baseRepo: string, branch: string, expectedTip: string): Promise<boolean> {
+async function deleteUnclaimedBranch(
+  baseRepo: string,
+  branch: string,
+  expectedTip: string,
+  assertWriteAllowed?: () => void,
+): Promise<boolean> {
+  assertWriteAllowed?.();
   const ref = `refs/heads/${branch}`;
   const { stdout } = await gitExec([
     'for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref,
   ], baseRepo);
   if (stdout.trimEnd() !== `${ref}\0${expectedTip}\0\0`) return false;
+  assertWriteAllowed?.();
   await gitExec(['update-ref', '-d', ref, expectedTip, '--no-deref'], baseRepo);
   return true;
 }
@@ -3246,6 +3253,7 @@ export async function discardPrecreatedWorktree(
   let branchTipToDelete: string | null = null;
   if (isGeneratedBranch) {
     try {
+      options.assertWriteAllowed?.();
       const branchRef = `refs/heads/${meta.branch}`;
       const { stdout: branchTip } = await gitExec(
         ['rev-parse', '--verify', `${branchRef}^{commit}`],
@@ -3269,7 +3277,12 @@ export async function discardPrecreatedWorktree(
   let branchDeleted = false;
   if (branchTipToDelete) {
     try {
-      branchDeleted = await deleteUnclaimedBranch(meta.baseRepo, meta.branch, branchTipToDelete);
+      branchDeleted = await deleteUnclaimedBranch(
+        meta.baseRepo,
+        meta.branch,
+        branchTipToDelete,
+        options.assertWriteAllowed,
+      );
     } catch (err) {
       log.warn(
         `[worktree] discarded pre-created directory but preserved branch ${meta.branch}:`,
