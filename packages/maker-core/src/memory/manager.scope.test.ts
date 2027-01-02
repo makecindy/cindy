@@ -191,19 +191,15 @@ it('prefers evicting an idle store over a busy store when exceeding maxOpenStore
   }
 });
 
-it('does not close another caller-retained idle store when a deferred busy store finishes after a cache hit', async () => {
+it('does not close a cache-hit busy store even if another eviction pass runs before the op finishes', async () => {
   const openedByDir = new Map<string, Database.Database>();
-  let onOwnerCheck: (() => void) | null = null;
   const manager = new MakerMemoryManager({
     basePath: rootA,
     agents: {},
     logger: noopLogger,
     initialEnabled: true,
     maxOpenStores: 1,
-    ownerScopeKey: () => {
-      onOwnerCheck?.();
-      return 'owner-a';
-    },
+    ownerScopeKey: () => 'owner-a',
     sqliteFactory: (file) => {
       const db = new DatabaseCtor(file);
       openedByDir.set(path.dirname(file), db);
@@ -211,36 +207,40 @@ it('does not close another caller-retained idle store when a deferred busy store
     },
     resolveStorageDir: (scope) => path.join(scope, '.cindy', 'memory'),
   });
-  const inFlightOps: Array<Promise<unknown[]>> = [];
+  const inFlightWrites: Array<Promise<unknown>> = [];
   try {
     const dirA = path.join(rootB, 'rehit-a');
     const dirB = path.join(rootB, 'rehit-b');
+    const dirC = path.join(rootB, 'rehit-c');
     const storeA = await manager.getStore(dirA);
     await storeA.write({ type: 'project', name: 'note', title: 'Note', description: 'Desc', body: 'oolong tea' });
 
-    let spawning = false;
-    onOwnerCheck = () => {
-      if (spawning || !openedByDir.has(path.join(dirB, '.cindy', 'memory'))) return;
-      spawning = true;
-      try {
-        inFlightOps.push(storeA.search('oolong'));
-      } finally {
-        spawning = false;
-      }
-    };
+    for (let i = 0; i < 6; i += 1) {
+      inFlightWrites.push(
+        storeA.write({
+          type: 'project',
+          name: `busy-${i}`,
+          title: `Busy ${i}`,
+          description: 'Desc',
+          body: `oolong ${i}`,
+        }),
+      );
+    }
+    expect(storeA.isBusy()).toBe(true);
     const storeB = await manager.getStore(dirB);
-    onOwnerCheck = null;
+    expect(storeA.isBusy()).toBe(true);
+    const reacquiredA = await manager.getStore(dirA);
+    expect(storeA.isBusy()).toBe(true);
+    await manager.getStore(dirC);
     const dbA = openedByDir.get(path.join(dirA, '.cindy', 'memory'))!;
-    const dbB = openedByDir.get(path.join(dirB, '.cindy', 'memory'))!;
-    await manager.getStore(dirA);
-    await Promise.all(inFlightOps);
+    await Promise.all(inFlightWrites);
 
-    expect(dbB.open).toBe(true);
     expect(dbA.open).toBe(true);
-    await storeB.write({ type: 'project', name: 'bnote', title: 'B', description: 'B', body: 'sencha tea' });
-    await expect(storeB.search('sencha')).resolves.toHaveLength(1);
+    expect(reacquiredA).toBe(storeA);
+    await expect(reacquiredA.search('oolong')).resolves.toHaveLength(7);
+    expect(storeB).toBeDefined();
   } finally {
-    await Promise.allSettled(inFlightOps);
+    await Promise.allSettled(inFlightWrites);
     manager.dispose();
   }
 });

@@ -132,6 +132,7 @@ interface PooledEntry {
   independent: boolean;
   generation: number;
   evictWhenIdle?: boolean;
+  reacquiredWhileBusy?: boolean;
 }
 
 const MEMORY_SUBDIR = 'maker-memory';
@@ -539,6 +540,12 @@ export class MakerMemoryManager {
     if (cached) {
       if (cached.independent || cached.generation === this.poolGeneration) {
         cached.evictWhenIdle = false;
+        if (cached.store.isBusy()) {
+          cached.reacquiredWhileBusy = true;
+          cached.store.notifyWhenIdle(() => {
+            cached.reacquiredWhileBusy = false;
+          });
+        }
         this.stores.delete(storeKey);
         this.stores.set(storeKey, cached);
         return cached.store;
@@ -712,6 +719,12 @@ export class MakerMemoryManager {
     if (existing) {
       if (existing.independent || existing.generation === this.poolGeneration) {
         existing.evictWhenIdle = false;
+        if (existing.store.isBusy()) {
+          existing.reacquiredWhileBusy = true;
+          existing.store.notifyWhenIdle(() => {
+            existing.reacquiredWhileBusy = false;
+          });
+        }
         try {
           db.close();
         } catch {
@@ -768,7 +781,7 @@ export class MakerMemoryManager {
     }
     if (this.stores.size > limit) {
       for (const [candidate, entry] of this.stores) {
-        if (candidate === keepKey || !entry.store.isBusy()) continue;
+        if (candidate === keepKey || !entry.store.isBusy() || entry.reacquiredWhileBusy) continue;
         entry.evictWhenIdle = true;
         entry.store.notifyWhenIdle(() => {
           if (!entry.evictWhenIdle) return;
