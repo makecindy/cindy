@@ -683,6 +683,8 @@ export class GoalController {
         const updated = await this.trackPersistence(
           editBoundary,
           this.deps.storage.update(sessionId, {
+            ...(typeof input.limits?.maxTurns === 'number' && { maxTurns: input.limits.maxTurns }),
+            ...(typeof input.limits?.budgetTokens === 'number' && { budgetTokens: input.limits.budgetTokens }),
             objective,
             status: 'active',
             noProgressStreak: 0,

@@ -1683,6 +1683,60 @@ describe('GoalController', () => {
     expect((await storage.get('s1'))?.agentKind).toBe('codex');
   });
 
+  it.each([
+    { maxTurns: 8, budgetTokens: 1200, turnsUsed: 5, tokensUsed: 1000 },
+    { maxTurns: 8, budgetTokens: null, turnsUsed: 5, tokensUsed: 900 },
+    { maxTurns: null, budgetTokens: 1200, turnsUsed: 4, tokensUsed: 1000 },
+  ])('setGoal raises only the supplied budgets without resetting usage: %j', async ({
+    maxTurns, budgetTokens, turnsUsed, tokensUsed,
+  }) => {
+    const usage = { turnsUsed, tokensUsed, startedAt: 123 };
+    await h.storage.set(seededGoal({
+      ...usage, status: 'budgetLimited', maxTurns: 5, budgetTokens: 1000, noProgressLimit: 6,
+    }));
+
+    const limits = { maxTurns, budgetTokens, noProgressLimit: 3 };
+    const result = await h.controller.setGoal({ sessionId: 's1', objective: 'finish the release', limits });
+    const expected = {
+      ...usage, maxTurns: maxTurns ?? 5, budgetTokens: budgetTokens ?? 1000, noProgressLimit: 6, status: 'active',
+    };
+    expect(result).toMatchObject(expected);
+    expect(await h.storage.get('s1')).toMatchObject(expected);
+    expect(h.session.sends).toHaveLength(1);
+    expect(h.session.sends[0].content).toContain('finish the release');
+    expect(h.persistedLimits).toHaveLength(0);
+  });
+
+  it.each([
+    { maxTurns: null, budgetTokens: null, noProgressLimit: 3 },
+    { maxTurns: null, budgetTokens: null, noProgressLimit: null },
+    { maxTurns: 4, budgetTokens: null, noProgressLimit: 9 },
+    { maxTurns: 8, budgetTokens: 900, noProgressLimit: 3 },
+  ])('setGoal preserves exhausted budgets on text edits and respects lower limits: %j', async limits => {
+    const usage = { turnsUsed: 5, tokensUsed: 1000, startedAt: 123 };
+    await h.storage.set(seededGoal({
+      ...usage, status: 'budgetLimited', maxTurns: 5, budgetTokens: 1100, noProgressLimit: 6,
+    }));
+
+    const result = await h.controller.setGoal({ sessionId: 's1', objective: 'new objective', limits });
+    const expected = {
+      ...usage, objective: 'new objective', status: 'budgetLimited',
+      maxTurns: limits.maxTurns ?? 5, budgetTokens: limits.budgetTokens ?? 1100, noProgressLimit: 6,
+    };
+    expect(result).toMatchObject(expected);
+    expect(await h.storage.get('s1')).toMatchObject(expected);
+    expect(h.session.sends).toHaveLength(0);
+    expect(h.persistedLimits).toHaveLength(0);
+  });
+
+  it('setGoal still stops when the explicit turn limit is already spent', async () => {
+    await h.storage.set(seededGoal({ status: 'paused', turnsUsed: 5, maxTurns: 10 }));
+    const limits = { maxTurns: 5, budgetTokens: null, noProgressLimit: 3 };
+    const result = await h.controller.setGoal({ sessionId: 's1', objective: 'finish the release', limits });
+    expect(result).toMatchObject({ status: 'budgetLimited', turnsUsed: 5, maxTurns: 5 });
+    expect(h.session.sends).toHaveLength(0);
+  });
+
   it('setGoal edits an existing goal directly, preserves counters/start, resets streak, and fires continuation', async () => {
     await h.storage.set(seededGoal({
       objective: 'previous objective',
