@@ -17,6 +17,10 @@ function open() {
   db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, cleared_at INTEGER);
     CREATE TABLE messages(id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT,
       content TEXT, created_at INTEGER, agent_meta TEXT, rewind_at INTEGER);
+    CREATE INDEX idx_messages_session_visible ON messages(session_id, created_at)
+      WHERE role IN ('user', 'assistant') AND rewind_at IS NULL;
+    CREATE INDEX idx_messages_session_authority ON messages(session_id, created_at)
+      WHERE role IN ('user', 'ask_user', 'plan_review') AND rewind_at IS NULL;
     INSERT INTO sessions(id) VALUES ('lead'),('worker');`);
   db.exec(migration);
   const companion = fs.readFileSync(path.resolve('drizzle/scripts/0122_auto_review_projections.ts'), 'utf8');

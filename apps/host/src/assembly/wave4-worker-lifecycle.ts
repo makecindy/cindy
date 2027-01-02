@@ -64,9 +64,12 @@ export const wave4WorkerLifecycleAssembly = {
   resultFields: {
     'git-review:discard-all': discard,
     'git-review:discard-all:v2': discard,
+    'git-review:discard-all:v3': discard,
     'git-review:discard-file': discard,
     'git-review:discard-file:v2': discard,
+    'git-review:discard-file:v3': discard,
     'git-review:discard-hunk': discard,
+    'git-review:discard-hunk:v2': discard,
     'maker:schedule:test-pre-run-hook': {
       result: testPreRunHookLegacyFields,
       'result.prCheckDiagnosis': prCheckDiagnosisFields,
@@ -127,10 +130,14 @@ export const wave4WorkerLifecycleAssembly = {
     return {
       'git-review:discard-all': ([input], req) => capture(req).git('git-review:discard-all', input),
       'git-review:discard-all:v2': ([input], req) => capture(req).git('git-review:discard-all', input),
+      'git-review:discard-all:v3': ([input], req) => capture(req).git('git-review:discard-all:v3', input),
       'git-review:discard-file': ([input], req) => capture(req).git('git-review:discard-file', input),
       'git-review:discard-file:v2': ([input], req) => capture(req).git('git-review:discard-file', input),
+      'git-review:discard-file:v3': ([input], req) => capture(req).git('git-review:discard-file:v3', input),
       'git-review:discard-hunk': ([input], req) => capture(req).git('git-review:discard-hunk', input),
+      'git-review:discard-hunk:v2': ([input], req) => capture(req).git('git-review:discard-hunk:v2', input),
       'git-review:push': ([input], req) => capture(req).git('git-review:push', input),
+      'git-review:push:v2': ([input], req) => capture(req).git('git-review:push:v2', input),
       'maker:schedule:generate-pre-run-hook': operation('maker:schedule:generate-pre-run-hook'),
       'maker:schedule:generate-pre-run-hook:v2': operation('maker:schedule:generate-pre-run-hook'),
       'maker:schedule:test-pre-run-hook': async (args, req) =>

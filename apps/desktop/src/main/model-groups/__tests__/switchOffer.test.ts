@@ -1897,6 +1897,36 @@ describe('model group session bindings', () => {
   );
 
   it.each([
+    { from: 'named', to: 'named', switched: true }, { from: undefined, to: undefined, switched: true },
+    { from: 'named', to: undefined, switched: false }, { from: undefined, to: 'named', switched: false },
+    { from: 'named', to: 'other', switched: false },
+  ])('replaces a disabled model while its Codex account is awaited only on the same account ($from -> $to)', async ({ from, to, switched }) => {
+    const sessionId = 'presend-awaited-account';
+    const candidate = (model: string, accountId: string | undefined) =>
+      ({ agentKind: 'codex' as const, providerId: 'openai', model, ...(accountId ? { accountId } : {}) });
+    const current = candidate('old', from);
+    bindModelGroupSession(sessionId, { type: 'route', id: 'r1' }, modelGroupCandidateKey(current), NOW);
+    const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async () => ({ persistedRoute: true }));
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const result = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
+      readSession: async () => ({ agentKind: 'codex', providerId: 'openai', model: 'old', agentDeviceId: null, source: 'desktop', sdkSessionId: 'native' }),
+      isAwaitingCodexAccount: () => true,
+      evaluateTurnRouting: (id, row, turn) => evaluateModelGroupBeforeSend({
+        readBinding: readModelGroupSessionBinding,
+        config: () => ({ routes: [{ ...route('order'), candidates: [current, candidate('new', to)] }] }),
+        candidateFacts: async () => [fact('Old', null, false), fact('New', null)],
+        now: () => NOW,
+      }, id, row, turn),
+      applySameEngineRoute, performCrossSwitch, writeSwitchNote: async () => {},
+    }, sessionId);
+    expect(result.switched).toBe(switched);
+    expect(applySameEngineRoute).toHaveBeenCalledTimes(switched ? 1 : 0);
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(modelGroupCandidateKey(switched ? candidate('new', to) : current));
+  });
+
+  it.each([
     { outcome: 'rebuilt', failure: null },
     { outcome: 'unknown context', failure: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' },
     { outcome: 'unsupported remote rebuild', failure: 'MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED' },

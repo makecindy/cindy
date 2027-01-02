@@ -109,6 +109,8 @@
     "taskBusyArchiveBlocked": "Esta tarefa ainda está em execução ou tem trabalho em segundo plano. Pare-a antes de arquivar.",
     "preconditionFailed": "As condições da operação mudaram. Atualize e confirme novamente.",
     "transient": "A rede ou o computador remoto está temporariamente indisponível. Sincronize novamente mais tarde.",
+    "appNotRunning": "O {{appName}} não está aberto nesse computador. Abra-o lá.",
+    "agentAppNotRunning": "O {{appName}} não está aberto no computador que executa o Agent. Abra-o lá.",
     "callFailed": "A chamada remota não foi concluída. Tente novamente em instantes.",
     "unclassified": "Esta ação não foi concluída. Tente novamente em instantes.",
     "notFound": "Esse item não existe mais. Volte à lista e atualize antes de tentar novamente."

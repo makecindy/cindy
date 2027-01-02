@@ -15,7 +15,7 @@ import { LocalDbFatalScreen } from '@/components/error/LocalDbFatalScreen';
 import { GuestAdoptionPrompt, type GuestAdoptionView } from '@/components/auth/GuestAdoptionPrompt';
 import { BetaRecoveryStartup } from '@/components/beta-recovery/BetaRecoveryHistory';
 import { useOptionalConfirmDialog, type ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
-import { hasLocalRunningTask, promptRunningTaskInterruption } from '@/lib/accountLeaveNotice';
+import { hasLocalRunningTask, promptRunningTaskInterruption, runAccountLeave } from '@/lib/accountLeaveNotice';
 import { createLogger } from '@/lib/logger';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
@@ -349,9 +349,14 @@ export function LocalDbGate() {
                 if (cancelled) return;
               }
               try {
-                await (mode === 'local' ? exitLocalMode() : logout());
+                if (mode === 'local') await exitLocalMode();
+                else if (!await runAccountLeave({
+                  action: { leaveAction: 'logout' }, onlyIfShared: true, t, commit: logout,
+                  confirm: confirmDialog ? options => confirmDialog.confirm({ ...options, blocking: true }) : undefined,
+                })) return;
               } catch (err) {
                 log.warn('failed to leave the current session from local-db fatal screen', err);
+                if (mode !== 'local') return;
               }
               navigate('/login', { replace: true });
             } finally {

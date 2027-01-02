@@ -73,6 +73,14 @@ export function load(
     export function createHostDeviceLink(ports) {
       const link = real.createHostDeviceLink(ports);
       const log = process.env.CINDY_TEST_COMPUTER_LOG;
+      if (log) {
+        process.on('message', async message => {
+          if (message?.type !== 'cindy-test-fast-policy') return;
+          const reply = await ports.remoteAgentBuiltinHosting.fastPolicy('desk', message.command).catch(error => ({ error: error.message }));
+          process.send({ type: 'cindy-test-fast-policy', reply });
+        });
+        process.channel.unref();
+      }
       return log ? withStandInComputer(link, { log, model: process.env.CINDY_TEST_CLAUDE_MODEL, runsRoot: ports.profileDir }) : link;
     }
   ` };

@@ -5,7 +5,13 @@ import type { TaskActionDeliveryGuard } from './taskActionAuthorization.js';
 import type { RemoteSessionCreation, RemoteSessionCreated } from '../../shared/remoteSessionCreation.js';
 import { resolveSessionExecutionSelection, type SessionExecutionSelection } from './sessionExecutionSelection.js';
 import { resolveSendToSessionPluginEngineConfig } from './sendToSessionExecutionConfig.js';
-import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import {
+  isPluginEngineKind,
+  pluginEngineKeyFromProviderId,
+  resolveInheritedPluginEngineSelection,
+  type PluginEngineCatalogCandidate,
+  type PluginEngineView,
+} from '../../shared/pluginEngines.js';
 import type { SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { HandoffWorkingDirValidation } from './handoffWorkingDir.js';
 import { runCancellableHandoffWorktree } from './handoffWorktree.js';
@@ -21,6 +27,107 @@ type Execution = Pick<RemoteSessionCreated, 'agentKind' | 'model' | 'fastMode'>
     agentDeviceId?: string | null;
     permissionMode?: RemoteSessionCreation['permissionMode'];
   };
+
+export function resolveInheritedRemoteAcpCreation(params: {
+  source: {
+    agentKind?: string | null;
+    providerId?: string | null;
+    model?: string | null;
+    effort?: string | null;
+  };
+  overrides?: {
+    agentKind?: unknown;
+    model?: unknown;
+    providerId?: unknown;
+    modelGroup?: unknown;
+    agentDeviceId?: unknown;
+    effort?: RemoteSessionCreation['effort'];
+    fast?: RemoteSessionCreation['fast'];
+  };
+  pluginEngines: readonly PluginEngineCatalogCandidate[];
+}): Pick<RemoteSessionCreation, 'agentKind' | 'providerId' | 'model' | 'effort'> | undefined {
+  const { source, overrides, pluginEngines } = params;
+  if (
+    overrides?.agentKind !== undefined
+    || overrides?.model !== undefined
+    || overrides?.providerId !== undefined
+    || overrides?.modelGroup !== undefined
+    || overrides?.agentDeviceId !== undefined
+  ) {
+    return undefined;
+  }
+  if (!isPluginEngineKind(source.agentKind) || !pluginEngineKeyFromProviderId(source.providerId)) {
+    return undefined;
+  }
+  const resolved = resolveInheritedPluginEngineSelection({
+    callerProviderId: source.providerId,
+    callerModel: source.model,
+    callerEffort: source.effort,
+    requestedEffort: overrides?.effort,
+    requestedFast: overrides?.fast,
+    requireSupportedEffort: true,
+    requireSupportedFast: true,
+    candidates: pluginEngines,
+    allowFallbackKey: true,
+  });
+  if (!resolved || resolved.providerId.length > 256 || resolved.model.length > 512) return undefined;
+  return {
+    agentKind: 'acp',
+    providerId: resolved.providerId,
+    model: resolved.model,
+    ...(resolved.effort ? { effort: resolved.effort } : {}),
+  };
+}
+
+export async function probeInheritedRemoteAcpCreation(params: {
+  source: {
+    agentKind?: string | null;
+    providerId?: string | null;
+    model?: string | null;
+    effort?: string | null;
+  } | undefined;
+  overrides?: {
+    agentKind?: unknown;
+    model?: unknown;
+    providerId?: unknown;
+    modelGroup?: unknown;
+    agentDeviceId?: unknown;
+    effort?: RemoteSessionCreation['effort'];
+    fast?: RemoteSessionCreation['fast'];
+  };
+  readRemotePluginEngines: (options: { snapshotOnly: boolean }) => Promise<{
+    ok: boolean;
+    errorCode?: string;
+    pluginEngineCatalogUnavailable?: boolean;
+    pluginEngines?: readonly PluginEngineCatalogCandidate[];
+  }>;
+}): Promise<Pick<RemoteSessionCreation, 'agentKind' | 'providerId' | 'model' | 'effort'> | undefined> {
+  const { source, overrides, readRemotePluginEngines } = params;
+  if (
+    !source
+    || !isPluginEngineKind(source.agentKind)
+    || !pluginEngineKeyFromProviderId(source.providerId)
+    || overrides?.agentKind !== undefined
+    || overrides?.model !== undefined
+    || overrides?.providerId !== undefined
+    || overrides?.modelGroup !== undefined
+    || overrides?.agentDeviceId !== undefined
+  ) {
+    return undefined;
+  }
+  let catalog = await readRemotePluginEngines({ snapshotOnly: true });
+  if (!catalog.ok && catalog.errorCode === 'UNSUPPORTED_CAPABILITY') {
+    catalog = await readRemotePluginEngines({ snapshotOnly: false });
+  }
+  if (!catalog.ok || catalog.pluginEngineCatalogUnavailable || !catalog.pluginEngines?.length) {
+    return undefined;
+  }
+  return resolveInheritedRemoteAcpCreation({
+    source,
+    overrides,
+    pluginEngines: catalog.pluginEngines,
+  });
+}
 
 export function createRemoteSessionExecutionResolver(deps: {
   isSelfDeviceId(id: string): boolean;

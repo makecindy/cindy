@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { transferableAbortController } from 'node:util';
 
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
@@ -133,6 +133,12 @@ import { clearRemoteSessionActivity, applyRemoteSessionActivity } from '@/featur
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import {
+  checkGhostTaskAfterLeave,
+  enableGhostCardTaskAutoArchive,
+  isGhostCardTaskAutoArchivePending,
+  setGhostCardTaskAutoArchiveArmed,
+} from '@/cindy-brain/ghostCardTaskArchive';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -1117,6 +1123,39 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     });
     expect(mocks.refreshSessions).not.toHaveBeenCalled();
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
+  });
+
+  it('clears the old archive cycle on restore and accepts a later merge without a mounted card', async () => {
+    const id = 'session-unarchive-cancel';
+    const disable = enableGhostCardTaskAutoArchive(id);
+    try {
+      setGhostCardTaskAutoArchiveArmed(id, 'card-1', true);
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(true);
+
+      mocks.setStatus.mockRejectedValueOnce(new Error('write failed'));
+      const { result } = renderHook(() =>
+        useSessionLifecycleActions({ includeArchived: 'archived' }),
+      );
+      await act(async () => {
+        await result.current.unarchiveSession(id);
+      });
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(true);
+
+      await act(async () => {
+        await result.current.unarchiveSession(id);
+      });
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(false);
+    } finally {
+      disable();
+    }
+    const leave = enableGhostCardTaskAutoArchive(id);
+    const observed = vi.fn();
+    checkGhostTaskAfterLeave(id, {
+      continuedWithoutCard: leave(),
+      isOwnerCurrent: () => true,
+      read: async () => ({ status: 'ready' }),
+    }, async (_current, read) => { observed(await read()); });
+    await waitFor(() => expect(observed).toHaveBeenCalledWith('ready'));
   });
 
   it('restores a device-link row optimistically and releases the archived tombstone', async () => {

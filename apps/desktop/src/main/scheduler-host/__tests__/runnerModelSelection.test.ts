@@ -21,6 +21,7 @@ import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
+import { remotePluginEngineNotice } from '../../remote-agent/controller/pluginEngineNotice.js';
 
 const mocks = vi.hoisted(() => ({
   createMessage: vi.fn(),
@@ -1263,6 +1264,66 @@ describe('MakerScheduleRunner model selection', () => {
       await expect(harness.runner.validateModelSelection(pluginSchedule())).rejects.toThrow('当前不可用');
       await expect(harness.runner.validateModelSelection({ ...pluginSchedule(), targetSessionId: 'bound-task' }))
         .rejects.toThrow('当前不可用');
+    });
+
+    describe('remote computer failure details', () => {
+      const refusal = remotePluginEngineNotice({ code: 'IPC_ERROR', message: 'CINDY_UPSTREAM_DISCONNECTED' })!;
+      const plain = `schedule route unavailable: ${refusal.message}`;
+      const failRemote = async (options: {
+        bound?: boolean;
+        error?: Error;
+        name?: () => string | null;
+      }) => {
+        const h = createSessionHarness();
+        if (options.bound) {
+          mocks.getSessionRowSnapshot.mockResolvedValue({
+            status: 'active', source: 'desktop', agentKind: 'acp',
+            providerId: ENGINE, userSendAt: null, agentDeviceId: 'remote-test-device', remoteHostId: null,
+          });
+        }
+        const remoteSourceName = vi.fn(options.name ?? (() => 'Studio'));
+        const harness = createRunnerHarness(h, options.bound ? { agentKind: 'acp', model: 'default', workDir: '/work' } : null, {
+          admitPluginEngine: async () => { throw options.error ?? refusal; },
+          remoteSourceName,
+          ...(options.bound ? { schedulerQueue: { hasQueuedPrompt: () => false } as never } : {}),
+        });
+        const schedule = options.bound
+          ? baseSchedule({ targetSessionId: h.session.id })
+          : { ...pluginSchedule(), modelAgentDeviceId: 'remote-test-device' };
+        const failure = await harness.runner.fire(schedule, createFireContext())
+          .then(() => null, (caught: Error) => caught.message);
+        expect(h.send).not.toHaveBeenCalled();
+        const notified = vi.mocked(harness.notifier.notify).mock.calls.map(([, run]) => run.errorMsg);
+        return { failure, notified, remoteSourceName };
+      };
+
+      it.each([
+        ['a new task', {}],
+        ['a bound task', { bound: true }],
+      ])('names the computer once for %s', async (_label, options) => {
+        const { failure, notified, remoteSourceName } = await failRemote(options);
+        expect(failure).toBe(`${plain}\nSource: Studio`);
+        expect(notified).toEqual([`${plain}\nSource: Studio`]);
+        expect(remoteSourceName).toHaveBeenCalledWith('remote-test-device');
+      });
+
+      it.each([
+        ['no reliable name', () => null],
+        ['a failing name lookup', (): string => { throw new Error('private lookup detail remote-test-device'); }],
+      ])('keeps the safe reason with %s', async (_label, name) => {
+        const { failure, notified } = await failRemote({ name });
+        expect(failure).toBe(plain);
+        expect(notified).toEqual([plain]);
+      });
+
+      it('leaves an unrecognized failure unchanged', async () => {
+        const { failure, notified, remoteSourceName } = await failRemote({
+          error: new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.'),
+        });
+        expect(failure).toBe('schedule route unavailable: [REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
+        expect(notified).toEqual([failure]);
+        expect(remoteSourceName).not.toHaveBeenCalled();
+      });
     });
 
     it('temporarily switches a bound plugin-engine task to a built-in model and restores ACP afterwards', async () => {

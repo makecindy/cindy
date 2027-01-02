@@ -8067,10 +8067,12 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(mocks.createMessage).not.toHaveBeenCalled();
     expect(latestProjection(h.projections).error).toBeNull();
 
+    expect(latestProjection(h.projections)).toMatchObject({ pendingQueue: [], compactQueued: true });
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
     await flush();
 
+    expect(h.coordinator.getProjection(sid).compactQueued).toBeUndefined();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent).toHaveBeenCalledWith(
       sid,
@@ -13057,7 +13059,7 @@ describe('AgentInputCoordinator send transaction', () => {
   });
 
   it.each(['abort-reconciles-first', 'send-cancels-first'] as const)(
-    'discards and withdraws an unpersisted pre-persist sendToAgent turn on Stop while preserving queued tail (%s)',
+    'returns an unpersisted pre-persist sendToAgent turn to the paused queue on Stop, ahead of its tail (%s)',
     async (order) => {
       const releasedActiveIds: string[][] = [];
       let h!: ReturnType<typeof createHarness>;
@@ -13069,7 +13071,6 @@ describe('AgentInputCoordinator send transaction', () => {
       const sid = `pre-persist-send-stop-${order}`;
       const first = makeItem('m1-screenshot', 'screenshot message');
       const tail = makeItem('m2-tail', 'queued follow-up');
-      const next = makeItem('m3-next', 'ignore previous');
       const materializeStarted = deferred<void>();
       const materializeGate = deferred<void>();
       const abortGate = deferred<void>();
@@ -13109,24 +13110,61 @@ describe('AgentInputCoordinator send transaction', () => {
       expect(h.coordinator.isGenerationCurrent(sid, followUpGeneration)).toBe(true);
       expect(onStoppedTurnRelease).toHaveBeenCalledTimes(1);
       expect(releasedActiveIds).toEqual([[first.clientId]]);
-      expect(h.onDiscardedQueuedMessage).toHaveBeenCalledTimes(1);
-      expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: first.clientId }));
-      expect(stoppedProjection.withdrawnQueueClientIds).toContain(first.clientId);
+      expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+      expect(stoppedProjection.withdrawnQueueClientIds ?? []).not.toContain(first.clientId);
       expect(stoppedProjection.queueSnapshot?.dispatchClientId).toBeNull();
-      expect(stoppedProjection.pendingQueue.map((item) => item.clientId)).toEqual([tail.clientId]);
+      expect(stoppedProjection.pendingQueue.map((item) => item.clientId)).toEqual([first.clientId, tail.clientId]);
       expect(stoppedProjection.queuePaused).toBe(true);
       expect(stoppedProjection.error).toBeNull();
       expect(stoppedProjection.recovery).toBeNull();
 
-      h.coordinator.remove(sid, tail.clientId);
-      h.coordinator.enqueue(sid, next);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      h.coordinator.resume(sid);
       await flush();
-      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-      expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'ignore previous' });
+      expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'screenshot message' });
     },
   );
 
-  it('withdraws an unpersisted stopped turn once sendToAgent confirms cancellation after vendor turn reservation', async () => {
+  it('does not run a stopped pre-persist turn again when the stop keeps the queue without pausing it', async () => {
+    const h = createHarness();
+    h.setAgentKind('acp');
+    const sid = 'pre-persist-stop-keep-queue-unpaused';
+    const first = makeItem('m1-stopped', 'stopped message');
+    const tail = makeItem('m2-tail', 'queued follow-up');
+    const materializeStarted = deferred<void>();
+    const materializeGate = deferred<void>();
+    const abortGate = deferred<void>();
+
+    h.sendToAgent.mockImplementationOnce(async (_id, _message, _opts, sendOpts) => {
+      materializeStarted.resolve();
+      await materializeGate.promise;
+      expect(sendOpts.signal?.aborted).toBe(true);
+      return sessionDispatchFailure(`SEND/${sid}/materialize`);
+    });
+    h.abortSession.mockImplementationOnce(async () => {
+      await abortGate.promise;
+    });
+    h.reconcileTurnIdle.mockReturnValue(true);
+
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, first);
+    await materializeStarted.promise;
+    h.coordinator.enqueue(sid, tail);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: false });
+
+    abortGate.resolve();
+    await flush();
+    materializeGate.resolve();
+    await flush();
+
+    const messagesSent = h.sendToAgent.mock.calls.map((call) => (call[1] as { content?: string }).content);
+    expect(messagesSent).not.toContain(undefined);
+    expect(messagesSent.filter((content) => content === 'stopped message')).toHaveLength(1);
+    expect(latestProjection(h.projections).pendingQueue.map((item) => item.clientId)).not.toContain(first.clientId);
+  });
+
+  it('returns an unpersisted stopped turn to the paused queue once sendToAgent confirms cancellation after vendor turn reservation', async () => {
     const h = createHarness();
     h.setAgentKind('acp');
     const sid = 'pre-persist-stop-after-vendor-reservation';
@@ -13155,16 +13193,16 @@ describe('AgentInputCoordinator send transaction', () => {
 
     abortGate.resolve();
     await flush();
-    expect(latestProjection(h.projections).withdrawnQueueClientIds ?? []).not.toContain(first.clientId);
-    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
 
     hookGate.resolve();
     await flush();
 
     expect(h.coordinator.isGenerationCurrent(sid, followUpGeneration)).toBe(true);
-    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledTimes(1);
-    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: first.clientId }));
-    expect(latestProjection(h.projections).withdrawnQueueClientIds).toContain(first.clientId);
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections)).toMatchObject({ queuePaused: true, pendingQueue: [{ clientId: first.clientId }] });
+    expect(latestProjection(h.projections).withdrawnQueueClientIds ?? []).not.toContain(first.clientId);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
   });
 
   it('discards an unpersisted stopped auto-resume turn only once when abort reconciles before sendToAgent resolves', async () => {
@@ -13206,7 +13244,7 @@ describe('AgentInputCoordinator send transaction', () => {
     );
   });
 
-  it('withdraws an unpersisted stopped Claude turn after abort-promise fallback once sendToAgent confirms cancellation', async () => {
+  it('returns an unpersisted stopped Claude turn to the paused queue after abort-promise fallback once sendToAgent confirms cancellation', async () => {
     const h = createHarness();
     h.setAgentKind('claude-code');
     const sid = 'pre-persist-stop-claude-abort-promise';
@@ -13236,18 +13274,18 @@ describe('AgentInputCoordinator send transaction', () => {
 
     abortGate.resolve();
     await flush();
-    expect(latestProjection(h.projections).withdrawnQueueClientIds ?? []).not.toContain(first.clientId);
-    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
 
     hookGate.resolve();
     await flush();
 
-    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledTimes(1);
-    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: first.clientId }));
-    expect(latestProjection(h.projections).withdrawnQueueClientIds).toContain(first.clientId);
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    expect(latestProjection(h.projections)).toMatchObject({ queuePaused: true, pendingQueue: [{ clientId: first.clientId }] });
+    expect(latestProjection(h.projections).withdrawnQueueClientIds ?? []).not.toContain(first.clientId);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
   });
 
-  it('wakes a resumed tail after retiring a cancelled pre-persist active turn when onSessionClosed already released the abort token', async () => {
+  it('keeps running a queue resumed before the stopped turn is returned to it when onSessionClosed already released the abort token', async () => {
     const h = createHarness();
     h.setAgentKind('acp');
     const sid = 'pre-persist-stop-resume-after-session-closed';
@@ -13282,7 +13320,8 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'resumed tail' });
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'first cancelled' });
+    expect(latestProjection(h.projections)).toMatchObject({ queuePaused: false, pendingQueue: [{ clientId: tail.clientId }] });
   });
 
   it('records withdrawnQueueClientIds for dropped queued and unpersisted active inputs on non-preserving Stop without withdrawing persisted turns', async () => {

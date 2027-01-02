@@ -96,17 +96,29 @@ export function condenseCommitFailureOutput(raw: string): string {
   return pickRelevantLines(kept);
 }
 
-export function buildCommitFailurePrompt(t: TFunction, output: string): string {
+export function buildCommitFailurePrompt(
+  t: TFunction,
+  output: string,
+  repoPath?: string | null,
+): string {
   const condensed = condenseCommitFailureOutput(output);
   const longestFence = Math.max(2, ...[...condensed.matchAll(/`+/g)].map(([run]) => run.length));
   const fence = '`'.repeat(longestFence + 1);
-  return `${t('rightSidebar.review.commit.agentPrompt')}\n\n${fence}text\n${condensed}\n${fence}`;
+  const repoLine = repoPath
+    ? `\n${t('rightSidebar.review.commit.agentPromptRepo', { repoPath })}`
+    : '';
+  return `${t('rightSidebar.review.commit.agentPrompt')}${repoLine}\n\n${fence}text\n${condensed}\n${fence}`;
 }
 
-export function prefillCommitFailureDraft(t: TFunction, draftKey: string, output: string): void {
+export function prefillCommitFailureDraft(
+  t: TFunction,
+  draftKey: string,
+  output: string,
+  repoPath?: string | null,
+): void {
   flushDraft(draftKey);
   const existing = getDraft(draftKey);
-  const added = plainTextToTiptapDoc(buildCommitFailurePrompt(t, output));
+  const added = plainTextToTiptapDoc(buildCommitFailurePrompt(t, output, repoPath));
   const keepExistingText = tiptapDocHasContent(existing?.text);
   if (!draftHasContent(existing)) clearComposerVoiceDictation(draftKey);
   saveDraft(draftKey, {

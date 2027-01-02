@@ -12,6 +12,7 @@ import {
   CodexAccountReadDeferred, currentCodexAccountReadRetryIdentity, codexAccountReadRetryIdentities,
   codexAccountReadRetryIdentityChanged,
 } from '../subscription-accounts/accountServiceError.js';
+import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import {
@@ -28,6 +29,7 @@ import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
 import { ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE } from '../../shared/inputError.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
+import { isWorkingDirectoryNotReadyError } from './workingDirectoryPreflight.js';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from '@cindy/maker-core';
 import {
   projectAutoReviewUserReferences,
@@ -538,6 +540,7 @@ export interface MakerSendTransactionDeps {
     nextInputChars?: number;
     hasImages?: boolean;
     autoResume?: boolean;
+    retryClientId?: string;
     cleanSafetyRebuild?: {
       retryClientId?: string;
       refusedTurnClientId?: string;
@@ -1540,10 +1543,19 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             ...(nextInputChars > 0 ? { nextInputChars } : {}),
             ...(hasImages ? { hasImages: true } : {}),
             ...(isAutoResume ? { autoResume: true } : {}),
+            ...(requestedSendOpts.retryUserClientId ? { retryClientId: requestedSendOpts.retryUserClientId } : {}),
             ...(cleanSafetyRebuildRequest ? { cleanSafetyRebuild: cleanSafetyRebuildRequest } : {}),
           } : undefined,
         );
       } catch (error) {
+        if (isWorkingDirectoryNotReadyError(error)) {
+          return toCompatibleMakerSendResult(
+            createHostSendFailure(
+              'WORKDIR_MISSING',
+              `working directory is missing for session ${sessionId}`,
+            ),
+          );
+        }
         if (!isCredentialModeSwitchBusyError(error)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('CREDENTIAL_SWITCH_BUSY', error.message, {
           busySessionIds: error.sessionIds,
@@ -1878,7 +1890,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
-      const identity = currentCodexAccountReadRetryIdentity();
+      const identity = currentCodexAccountReadRetryIdentity({ agentKind: sess.agentKind, providerId: getSessionProvider(sessionId),
+        agentDeviceId: sess.agentDeviceId, remoteHostId: sess.remoteHostId });
       let assertCodexReadRetryDispatchable: (() => void) | undefined;
       if (identity) {
         const current = sess;

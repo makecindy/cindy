@@ -2,7 +2,7 @@ import {
   DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_AGENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL, isCompletedInvokeRetryableReadChannel, isLatestHistoryRead, isScopedPeer,
-  type DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type DeviceLinkPeerTransportReset, type Envelope, type InvokePayload, type LinkClosePayload,
+  type DeviceLinkClient, type DeviceLinkPeerPathChanged, type DeviceLinkPeerRouteStateChanged, type DeviceLinkPeerTransportReset, type Envelope, type InvokePayload, type LinkClosePayload,
 } from '@cindy/device-link';
 import { readWithLinkRecovery, readWithSessionRecovery } from './focusedHistoryRead.js';
 import { isSessionUnlinkedPushChannel, type AgentNetSessionLinks } from './sessionLinks.js';
@@ -548,6 +548,10 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
   const router: PeerLinks = {
     ...delegate(target, OWNED_BY_CONNECTION),
     hasOfflineDirectPath: (dst) => target.connectionFor(dst).hasOfflineDirectPath(dst),
+    onPeerPathChanged: (cb: (change: DeviceLinkPeerPathChanged) => void) =>
+      target.onPeerPathChanged((change) => {
+        cb(targetIsSuperseded(change.deviceId) ? { ...change, superseded: true } : change);
+      }),
     onPeerTransportReset: (cb: (change: DeviceLinkPeerTransportReset) => void) =>
       target.onPeerTransportReset((change) => {
         if (targetIsSuperseded(change.deviceId)) return;
@@ -571,6 +575,10 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     if (!view) {
       view = {
         ...delegate(connection, OWNED_BY_CONNECTION),
+        onPeerPathChanged: (cb: (change: DeviceLinkPeerPathChanged) => void) =>
+          connection.onPeerPathChanged((change) => {
+            cb(targetIsSuperseded(change.deviceId) ? { ...change, superseded: true } : change);
+          }),
         onPeerTransportReset: (cb: (change: DeviceLinkPeerTransportReset) => void) =>
           connection.onPeerTransportReset((change) => {
             if (targetIsSuperseded(change.deviceId)) return;

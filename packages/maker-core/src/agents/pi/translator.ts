@@ -198,6 +198,7 @@ export interface PiTranslateContext {
   finalAssistantStopReason: string | null;
   replyPhase: 'delivered' | 'agent-ended' | 'threshold-compaction' | null;
   pendingAssistantError: PiPendingAssistantError | null;
+  pluginBlockedTurn: boolean;
   requestWindowExceeded?: boolean | { estimatedInput: number; contextWindow: number; outputReserve: number };
   terminalAssistantErrorEmitted: boolean;
   turnWallClockStartedAt: number;
@@ -362,6 +363,7 @@ export function createPiTranslateContext(
     pendingWorkerDispatches: new Set(),
     workerDispatched: false,
     pendingAssistantError: null,
+    pluginBlockedTurn: false,
     terminalAssistantErrorEmitted: false,
     activeCompaction: null,
   };
@@ -1086,6 +1088,11 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
 
 const PI_COMPLETIONS_CONTEXT_OVERFLOW_MAX_OUTPUT_TOKENS = 2_048;
 
+const PI_PLUGIN_BLOCKED_TERMINAL_ERROR = {
+  message: 'Model request blocked by task plugin',
+  sdkError: 'Pi request blocked by task plugin model control',
+} as const;
+
 function hasReportedThinkingContent(message: PiAssistantMessage): boolean {
   return Array.isArray(message.content) && message.content.some(
     (block) => block.type === 'thinking' && (
@@ -1365,6 +1372,7 @@ function translatePiEventInternal(
       ctx.finalAssistantText = '';
       ctx.finalAssistantStopReason = null;
       ctx.pendingAssistantError = null;
+      ctx.pluginBlockedTurn = false;
       ctx.terminalAssistantErrorEmitted = false;
       ctx.turnWallClockStartedAt = Date.now();
       ctx.tokenSpeed.reset();
@@ -1805,6 +1813,8 @@ function translatePiEventInternal(
         reason: CONTEXT_OVERFLOW_REASON,
       } : ctx.pendingAssistantError;
       ctx.requestWindowExceeded = false;
+      const pluginBlockedTurn = ctx.pluginBlockedTurn;
+      ctx.pluginBlockedTurn = false;
       const contextOverflowedLength = !hostAbortRequested
         && !ctx.terminalAssistantErrorEmitted
         && ctx.finalAssistantStopReason === 'length'
@@ -1826,7 +1836,9 @@ function translatePiEventInternal(
           : {}),
         ...(generationTrace ? { generationTrace } : {}),
       };
-      const terminalError = pendingAssistantError ?? (contextOverflowedLength ? {
+      const terminalError = !hostAbortRequested && pluginBlockedTurn
+        ? { ...PI_PLUGIN_BLOCKED_TERMINAL_ERROR, usage }
+        : pendingAssistantError ?? (contextOverflowedLength ? {
         message: 'Pi request exceeded the configured context window.',
         sdkError: 'Pi request exceeded the configured context window',
         reason: CONTEXT_OVERFLOW_REASON,

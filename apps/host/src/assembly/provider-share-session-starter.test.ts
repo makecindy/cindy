@@ -192,6 +192,7 @@ function setupJoint(
             p.ledger.allocateFails--;
             throw new Error('[REMOTE_AGENT_UNAVAILABLE] the owner is busy');
           }
+          if (p.ledger.ownerRuns) return null;
           const row = { generation: crypto.randomUUID(), deviceId: p.ledger.executorFor };
           const slot = p.ledger.slots.get(request.sessionId) ?? { latest: row.generation, active: [] };
           slot.active.push(row);
@@ -208,8 +209,8 @@ function setupJoint(
           p.ledger.slots.delete(request.sessionId);
         },
         async switch() { return {}; },
-        sessionAllowed: (_controller: string, sessionId: string) =>
-          p.ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
+        sessionAllowed: (_controller: string, sessionId: string) => (p.ledger.ownerRuns && deviceId === OWNER_DEVICE)
+          || p.ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
         sessionDelegated: () => false,
         usage() {},
         async delegate() { return false; },
@@ -469,6 +470,28 @@ test('same-region share conversation runs end to end with reverse reply, resume 
   assert.equal(ownHandle.id, 'device-own-mac');
   assert.equal(h.state.deviceStarterCalls, 1);
   await ownHandle.close({ reason: 'navigation' });
+});
+
+test('a run on the owner computer leaves the owner group free to route it, unless a group here already assigned it', async t => {
+  const h = setupJoint(t);
+  h.ledger.ownerRuns = true;
+  const target = h.targetForShare();
+  const sent: unknown[] = [];
+  for (const binding of [null, { providerId: 'group-1', memberKey: target.memberKey, at: 1 }]) {
+    if (binding) h.state.bindings.set('s1', binding);
+    await h.handoff();
+    const handle = await h.starter.startDeviceAgentSession({
+      deviceId: target.agentDeviceId, agentKind: 'claude-code',
+      options: { sessionId: 's1', workingDir: h.workDir, model: TASK.model, providerId: PROVIDER_ID },
+    });
+    await collectTurn(handle, 'hello');
+    sent.push(h.openPayloads.at(-1)!.groupAssigned);
+    await handle.close();
+  }
+  assert.deepEqual(sent, [undefined, true]);
+  assert.deepEqual(h.hostedRuns.get(OWNER_DEVICE)!.starts.map(start => start.groupAssigned), [false, true]);
+  assert.equal(h.hostedRuns.get('exec-1')!.starts.length, 0);
+  assert.deepEqual([h.ledger.allocations.length, h.ledger.releases], [1, []]);
 });
 
 test('cross-region share conversation runs end to end without same-region writes or fallback', async t => {

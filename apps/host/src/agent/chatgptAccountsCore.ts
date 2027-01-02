@@ -42,7 +42,7 @@ export function createHostChatgptAccounts(ports: HostChatgptAccountsPorts) {
   const now = () => ports.now?.() ?? Date.now();
   const directoryOf = (accountId: string) => homes.directoryFor('openai', accountId);
   const config = (accountId: string) => readPool('openai')?.accounts.find(account => account.id === accountId);
-  const renewal = (beforeSend: () => void) => createCodexLoginRenewal({ log, outboundFetch: async (...args) => { beforeSend(); return ports.outboundFetch(...args); } });
+  const renewal = (beforeSend: () => void) => createCodexLoginRenewal({ log, beforeSend, outboundFetch: ports.outboundFetch });
 
   async function tokens(accountId: string, assertLease: () => void, renew = false, writable = ports.captureCheck()) {
     const assertCurrent = () => { assertLease(); writable(); };

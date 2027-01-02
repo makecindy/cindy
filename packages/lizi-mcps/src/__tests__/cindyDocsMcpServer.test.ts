@@ -1,8 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { Worker } from 'node:worker_threads';
+import { pathToFileURL } from 'node:url';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -30,7 +29,6 @@ import {
 import { DocsPathError, readInputFileWithinLimit, resolveSessionRoot, prepareOutputPath } from '../cindy-docs/_paths.js';
 import { RENDER_PDF_MAX_HTML_BYTES } from '../cindy-docs/render_pdf.js';
 import { MAX_XLSX_ZIP_ENTRIES, _testHooks } from '../cindy-docs/read_sheet.js';
-import * as sheetRuntime from '../cindy-docs/readSheetRuntimeDeps.js';
 import { DOCS_THEMES } from '../cindy-docs/themes.js';
 import type {
   DocsMcpDeps,
@@ -38,6 +36,8 @@ import type {
   DocsPdfInspection,
   DocsPdfPageInspection,
   DocsPdfRenderInput,
+  ReadXlsxSheetFn,
+  ReadXlsxSheetInput,
   WriteDocsOutputFn,
 } from '../cindy-docs/types.js';
 
@@ -918,103 +918,159 @@ describe('make_pptx', () => {
 });
 
 describe('read_sheet', () => {
+  it('xlsx 解析交给注入的隔离执行器,并回传其结果', async () => {
+    const calls: ReadXlsxSheetInput[] = [];
+    const readXlsxSheet: ReadXlsxSheetFn = async (input) => {
+      calls.push(input);
+      return {
+        rows: [['注入', 7]],
+        totalRows: 2,
+        totalColumns: 2,
+        startColumn: input.startColumn,
+        endColumn: input.startColumn + 1,
+        sheetName: '远端',
+        sheetNames: ['远端'],
+      };
+    };
+    const client = await connect({ readXlsxSheet });
+    await callTool(client, 'make_xlsx', {
+      sheets: [{ name: '远端', header: ['name', 'value'], rows: [['本地', 1]] }],
+      outPath: 'injected.xlsx',
+    });
+    const result = await callTool(client, 'read_sheet', {
+      path: 'injected.xlsx',
+      sheet: '远端',
+      startRow: 2,
+      maxRows: 1,
+      startColumn: 1,
+      maxColumns: 2,
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      sheet: '远端',
+      sheetNames: ['远端'],
+      rows: [['注入', 7]],
+      totalRows: 2,
+      startRow: 2,
+      endRow: 2,
+      truncated: false,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.archive).toBeInstanceOf(Uint8Array);
+    expect(calls[0]!.archive.byteLength).toBeGreaterThan(0);
+    expect(calls[0]!.sheetSelector).toBe('远端');
+    expect(calls[0]).toMatchObject({ startRow: 2, maxRows: 1, startColumn: 1, maxColumns: 2 });
+    expect(calls[0]!.timeoutMs).toBeGreaterThan(0);
+    expect(calls[0]!.timeoutMs).toBeLessThanOrEqual(15_000);
+  });
+
   it.each([
     {
-      name: 'worker error',
-      trigger: (worker: Worker) => worker.emit('error', new Error('simulated worker failure')),
-      errorCode: 'SHEET_READ_FAILED',
-      message: 'simulated worker failure',
-      terminateCalls: 0,
+      name: '工作表不存在',
+      failure: () => new DocsPathError('SHEET_NOT_FOUND', '找不到工作表: 远端', '这个文件里的工作表是:S1。请换一个名称或序号。'),
+      expected: { ok: false, errorCode: 'SHEET_NOT_FOUND', data: { hint: expect.stringContaining('S1') } },
     },
     {
-      name: 'nonzero worker exit',
-      trigger: (worker: Worker) => worker.emit('exit', 1),
-      errorCode: 'SHEET_READ_FAILED',
-      message: '工作簿解析进程退出(1)',
-      terminateCalls: 0,
+      name: '解析内存超限',
+      failure: () => new DocsPathError('FILE_TOO_LARGE', '工作簿解析超出内存上限(128 MB)', '请先拆分工作簿'),
+      expected: { ok: false, errorCode: 'FILE_TOO_LARGE', data: { hint: '请先拆分工作簿' } },
     },
     {
-      name: 'zero worker exit before a response',
-      trigger: (worker: Worker) => worker.emit('exit', 0),
-      errorCode: 'SHEET_READ_FAILED',
-      message: '工作簿解析进程退出(0)',
-      terminateCalls: 0,
+      name: '执行器进程崩溃',
+      failure: () => new Error('工作簿解析进程退出(134)'),
+      expected: { ok: false, errorCode: 'SHEET_READ_FAILED', data: { hint: expect.stringContaining('工作簿解析进程退出(134)') } },
     },
-    {
-      name: 'worker timeout with a failing termination',
-      trigger: () => vi.advanceTimersByTime(15_000),
-      errorCode: 'READ_TIMEOUT',
-      message: '读取工作簿超时',
-      terminateCalls: 1,
-    },
-  ])('returns an error and recovers after $name', async ({ trigger, errorCode, message, terminateCalls }) => {
-    const warn = vi.fn();
-    const client = await connect({
-      logger: { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
-    });
-    const input = { path: 'worker-recovery.xlsx' };
+  ])('注入执行器失败($name)时映射为工具错误,下一次读取可恢复', async ({ failure, expected }) => {
+    let calls = 0;
+    const readXlsxSheet: ReadXlsxSheetFn = async () => {
+      calls += 1;
+      if (calls === 1) throw failure();
+      return {
+        rows: [['id'], [123]],
+        totalRows: 2,
+        totalColumns: 1,
+        startColumn: 1,
+        endColumn: 1,
+        sheetName: 'Recovered',
+        sheetNames: ['Recovered'],
+      };
+    };
+    const client = await connect({ readXlsxSheet });
     await callTool(client, 'make_xlsx', {
-      sheets: [{ name: 'Recovery', header: ['id'], rows: [[123]] }],
-      outPath: input.path,
+      sheets: [{ name: 'Recovered', header: ['id'], rows: [[123]] }],
+      outPath: 'recovery.xlsx',
     });
-    expect(await callTool(client, 'read_sheet', input)).toMatchObject({ ok: true });
-    const worker = _testHooks.getActiveWorker()!;
-    const terminateWorker = worker.terminate.bind(worker);
-    const terminate = vi.spyOn(worker, 'terminate').mockImplementation(() => {
-      throw new Error('simulated termination failure');
+    const failed = await callTool(client, 'read_sheet', { path: 'recovery.xlsx' });
+    expect(failed).toMatchObject(expected);
+    const recovered = await callTool(client, 'read_sheet', { path: 'recovery.xlsx' });
+    expect(recovered).toMatchObject({ ok: true, rows: [['id'], [123]] });
+    expect(calls).toBe(2);
+  });
+
+  it('注入执行器超过剩余超时时间仍未返回时返回 READ_TIMEOUT,之后可恢复', async () => {
+    let calls = 0;
+    let enterFirstRead!: () => void;
+    const firstReadEntered = new Promise<void>((resolve) => {
+      enterFirstRead = resolve;
     });
-    const postMessage = vi.spyOn(worker, 'postMessage').mockImplementationOnce(() => {
-      trigger(worker);
+    const readXlsxSheet: ReadXlsxSheetFn = () => {
+      calls += 1;
+      if (calls === 1) {
+        enterFirstRead();
+        return new Promise<never>(() => {});
+      }
+      return Promise.resolve({
+        rows: [['id'], [123]],
+        totalRows: 2,
+        totalColumns: 1,
+        startColumn: 1,
+        endColumn: 1,
+        sheetName: 'Timeout',
+        sheetNames: ['Timeout'],
+      });
+    };
+    const client = await connect({ readXlsxSheet });
+    await callTool(client, 'make_xlsx', {
+      sheets: [{ name: 'Timeout', header: ['id'], rows: [[123]] }],
+      outPath: 'timeout.xlsx',
     });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const failed = await callTool(client, 'read_sheet', input);
-      expect(failed).toMatchObject({
+      const pending = callTool(client, 'read_sheet', { path: 'timeout.xlsx' });
+      await firstReadEntered;
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      const timedOut = await pending;
+      expect(timedOut).toMatchObject({
         ok: false,
-        errorCode,
-        data: { message: expect.stringContaining(message) },
+        errorCode: 'READ_TIMEOUT',
+        data: { message: expect.stringContaining('读取工作簿超时'), hint: expect.stringContaining('解析时间过长') },
       });
-      expect(terminate).toHaveBeenCalledTimes(terminateCalls);
-      const terminationWarnings = warn.mock.calls.filter(([operation, context]) =>
-        operation === 'read_sheet' && context?.stage === 'terminate_worker');
-      expect(terminationWarnings).toEqual(terminateCalls ? [
-        ['read_sheet', { stage: 'terminate_worker', code: 'XLSX_WORKER_TERMINATION_FAILED' }],
-      ] : []);
-      expect(_testHooks.getActiveWorker()).toBeNull();
-      expect(_testHooks.getWorkerIdleTimer()).toBeUndefined();
-      expect(await callTool(client, 'read_sheet', input)).toMatchObject({
-        ok: true,
-        rows: [['id'], [123]],
-      });
-      expect(_testHooks.getActiveWorker()).not.toBe(worker);
     } finally {
-      postMessage.mockRestore();
-      terminate.mockRestore();
-      _testHooks.terminateActiveWorker();
       vi.useRealTimers();
-      await terminateWorker();
     }
+    const recovered = await callTool(client, 'read_sheet', { path: 'timeout.xlsx' });
+    expect(recovered).toMatchObject({ ok: true, rows: [['id'], [123]] });
+    expect(calls).toBe(2);
   });
 
-  it('读取带下拉校验的单元格时跳过校验解析器', async () => {
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Sheet');
-    sheet.getCell('B2').value = 'yes';
-    sheet.getCell('B2').dataValidation = { type: 'list', formulae: ['"yes,no"'] };
-    await workbook.xlsx.writeFile(path.join(workdir, 'validation.xlsx'));
-
-    const runtime: { readonly READ_SHEET_RUNTIME_PACKAGES: readonly string[] } = sheetRuntime;
-    const parser = fileURLToPath(new URL('./fixtures/exceljsWithoutValidationParser.cjs', import.meta.url));
-    _testHooks.terminateActiveWorker();
-    vi.spyOn(runtime, 'READ_SHEET_RUNTIME_PACKAGES', 'get').mockReturnValue(['jszip', parser]);
-    try {
-      const result = await callTool(await connect(), 'read_sheet', {
-        path: 'validation.xlsx', startRow: 2, startColumn: 2, maxRows: 1, maxColumns: 1,
+  it('0 字节的 xlsx 在进入隔离解析前直接返回解析失败', async () => {
+    let calls = 0;
+    const readXlsxSheet: ReadXlsxSheetFn = async () => {
+      calls += 1;
+      return { rows: [], totalRows: 0, totalColumns: 0, startColumn: 1, endColumn: 0 };
+    };
+    const client = await connect({ readXlsxSheet });
+    for (const name of ['empty.xlsx', 'empty.xlsm']) {
+      await fs.writeFile(path.join(workdir, name), Buffer.alloc(0));
+      const result = await callTool(client, 'read_sheet', { path: name });
+      expect(result, JSON.stringify(result)).toMatchObject({
+        ok: false,
+        errorCode: 'SHEET_READ_FAILED',
+        data: { message: expect.stringContaining('0 字节'), hint: expect.stringContaining('空') },
       });
-      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, rows: [['yes']] });
-    } finally {
-      _testHooks.terminateActiveWorker();
     }
+    expect(calls).toBe(0);
   });
 
   it('读回自己刚生成的 xlsx,支持按名与按序号选表', async () => {
@@ -1052,11 +1108,12 @@ describe('read_sheet', () => {
     expect((missing.data as Record<string, string>).hint).toContain('S1');
     expect(missingNumber.errorCode).toBe('SHEET_NOT_FOUND');
 
-    const workerInstance = _testHooks.getActiveWorker();
-    expect(workerInstance).not.toBeNull();
     const second = await callTool(client, 'read_sheet', { path: 'r.xlsx' });
     expect(second.ok).toBe(true);
-    expect(_testHooks.getActiveWorker()).toBe(workerInstance);
+    expect(second.rows).toEqual([
+      ['a', 'b'],
+      [1, 2],
+    ]);
   });
 
   it('读 csv / tsv,引号与跨行字段保真', async () => {
@@ -1268,7 +1325,6 @@ describe('read_sheet', () => {
     expect(entries.errorCode).toBe('FILE_TOO_LARGE');
     expect((entries.data as Record<string, string>).hint).toContain('ZIP 条目');
 
-    expect(_testHooks.getActiveWorker()).toBeNull();
     await callTool(client, 'make_xlsx', {
       sheets: [{ name: 'Recovered', header: ['id'], rows: [[123]] }],
       outPath: 'recovered.xlsx',
@@ -1276,7 +1332,6 @@ describe('read_sheet', () => {
     const recovered = await callTool(client, 'read_sheet', { path: 'recovered.xlsx' });
     expect(recovered.ok).toBe(true);
     expect(recovered.sheet).toBe('Recovered');
-    expect(_testHooks.getActiveWorker()).not.toBeNull();
   });
 
   it('.xls 与未知扩展名给出可执行的降级指引', async () => {
@@ -1297,34 +1352,6 @@ describe('read_sheet', () => {
     expect((await callTool(client, 'read_sheet', { path: 'ghost.csv' })).errorCode).toBe(
       'NOT_A_FILE',
     );
-  });
-
-  it('空闲回收后再次读取正常工作', async () => {
-    const client = await connect();
-    await callTool(client, 'make_xlsx', {
-      sheets: [{ name: 'IdleTest', header: ['val'], rows: [[42]] }],
-      outPath: 'idle.xlsx',
-    });
-
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      const first = await callTool(client, 'read_sheet', { path: 'idle.xlsx' });
-      expect(first.ok).toBe(true);
-      expect(_testHooks.getActiveWorker()).not.toBeNull();
-      expect(_testHooks.getWorkerIdleTimer()).toBeDefined();
-
-      vi.advanceTimersByTime(15_000);
-      expect(_testHooks.getActiveWorker()).toBeNull();
-      expect(_testHooks.getWorkerIdleTimer()).toBeUndefined();
-
-      const second = await callTool(client, 'read_sheet', { path: 'idle.xlsx' });
-      expect(second.ok).toBe(true);
-      expect(second.rows).toEqual([['val'], [42]]);
-      expect(_testHooks.getActiveWorker()).not.toBeNull();
-    } finally {
-      _testHooks.terminateActiveWorker();
-      vi.useRealTimers();
-    }
   });
 
   it('超出排队上限时在分配缓冲区前拒绝并返回 READ_TIMEOUT', async () => {

@@ -2410,7 +2410,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         {row.chat!.shareToMain!.state === 'unavailable' || row.suspended ? <MainWindowActionButton density="compact" action={{ label: t('groupChat.thread.dismiss'), onPress: () => { void chat.pendingAction?.(row.item.clientId, 'dismiss-share').catch(error => report(error, 'groupChat.thread.shareFailed')); } }} /> : null}
       </View>)}
       </ScrollView> : null}
-      {!imageSelectionActive && replyTo ? <View style={styles.replyDraft}>
+      {!imageSelectionActive && !(threadRootId && rootLocked) && replyTo ? <View style={styles.replyDraft}>
         <View style={styles.replyDraftBody}><BotGroupQuote surface="inline" display={resolveBotGroupQuote(replyTo, group.messages.map(mobileGroupQuoteSource), threadRootId)} onPress={() => locateMessage(replyTo.messageId)} /></View>
         <Pressable accessibilityRole="button" accessibilityLabel={t('message.quote.remove')}
           onPress={() => updateDraftQuote(null)} style={styles.replyDraftClose} testID="botGroup.cancelReply">
@@ -2423,40 +2423,53 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         members={group.members} identityFor={identityFor} resolveMedia={chat.media} onBusyChange={setImageShareBusy} />
       {groupExecutionAvailable && !imageSelectionActive && !threadRootId && group.assistantDeviceWaits?.length ? <BotGroupAssistantDeviceCard group={group} online={composerEditable} act={chat.act} /> : null}
       {groupExecutionAvailable ? (threadRootId && rootDeleted ? <Text style={styles.offline} testID="botGroup.topicRootDeleted">{t('groupChat.thread.rootDeletedReadOnly')}</Text>
-        : threadRootId && rootLocked ? <View style={styles.lockedBar} testID="botGroup.topicRootLocked">
-          <View style={styles.lockedBarLead}>
-            <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
-            <Text style={styles.lockedBarText}>{t('groupChat.errors.topicLocked')}</Text>
-          </View>
-          {threadRootMessage?.canLock && !group.archived && !group.dissolvedAt ? (
-            <MainWindowActionButton
-              density="compact"
-              action={{
-                label: t('groupChat.thread.unlockTopic'),
-                disabled: !chat.online,
-                onPress: () => toggleLockTopic(threadRootMessage),
-                testID: 'botGroup.topicRootLocked.unlock',
-              }}
-            />
-          ) : null}
-        </View>
-        : <PaneLiveWidth active={panePersistent} right={paneRight} style={selectedImages ? styles.hiddenComposer : styles.composerContainer} testID="botGroup.composerContainer">
-        <BotGroupComposer resolveRemoteMedia={resolveMedia} resolveServerMedia={chat.media} ref={composerRef} screenFocused={focused} groupId={group.id} topicId={threadRootId} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} mentionContext={mentionContext} topChromeReserve={floatingHeader ? headerBlurHeight + HEADER_BLUR_FADE_OUTSIDE : headerHeight} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
-        postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
-        slowmodeSeconds={composerSlowmodeSeconds}
-        slowmodeScope={composerSlowmodeScope}
-        slowmodeSelfLastSentAt={composerSlowmodeSelfLastSentAt}
-        quoteMessageId={replyTo?.messageId}
-        replyQuote={replyTo}
-        onClearReplyQuote={clearSentReplyQuote}
-        incomingShareDestination={threadRootId ? undefined : incomingShareGroupDestination(deviceId, groupId)}
-        placeholder={threadRootId ? t('groupChat.thread.placeholder') : topicMode ? t('groupChat.composer.topicPlaceholder') : undefined}
-        stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
-        canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true
-          : chat.state.kind === 'ready' && chat.state.group.round.speakers.some(speaker => canStopBotGroupSpeaker(group, speaker))))} running={!threadRootId && group.round.status === 'running'} planState={threadRootId || group.independentReplies || chat.server ? null : botGroupComposerPlanState(openBotGroupPlan(group), group.replyMode)}
-        pluginCardsSupported={!deviceId || group.supportsPluginCards === true}
-        attachmentsSupported={group.supportsAttachments === true} supportsOutboxUploadHandoff={chat.server === true} uploadAttachment={chat.uploadAttachment} onSend={send} onStop={stop} />
-      </PaneLiveWidth>) : <Text style={styles.offline} testID="botGroup.executionUnavailable">{t('groupChat.server.cloudReadOnly')}</Text>}
+        : (() => {
+          const composerHidden = Boolean(selectedImages || (threadRootId && rootLocked));
+          return <>
+            {!imageSelectionActive && threadRootId && rootLocked ? <View style={styles.lockedBar} testID="botGroup.topicRootLocked">
+              <View style={styles.lockedBarLead}>
+                <Lock size={iconSize.sm} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+                <Text style={styles.lockedBarText}>{t('groupChat.errors.topicLocked')}</Text>
+              </View>
+              {threadRootMessage?.canLock && !group.archived && !group.dissolvedAt ? (
+                <MainWindowActionButton
+                  density="compact"
+                  action={{
+                    label: t('groupChat.thread.unlockTopic'),
+                    disabled: !chat.online,
+                    onPress: () => toggleLockTopic(threadRootMessage),
+                    testID: 'botGroup.topicRootLocked.unlock',
+                  }}
+                />
+              ) : null}
+            </View> : null}
+            <PaneLiveWidth
+              active={panePersistent}
+              right={paneRight}
+              style={composerHidden ? styles.hiddenComposer : styles.composerContainer}
+              pointerEvents={composerHidden ? 'none' : 'auto'}
+              accessibilityElementsHidden={composerHidden}
+              importantForAccessibility={composerHidden ? 'no-hide-descendants' : 'auto'}
+              testID="botGroup.composerContainer"
+            >
+              <BotGroupComposer resolveRemoteMedia={resolveMedia} resolveServerMedia={chat.media} ref={composerRef} screenFocused={focused} groupId={group.id} topicId={threadRootId} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} mentionContext={mentionContext} topChromeReserve={floatingHeader ? headerBlurHeight + HEADER_BLUR_FADE_OUTSIDE : headerHeight} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable} hidden={composerHidden}
+              postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
+              slowmodeSeconds={composerSlowmodeSeconds}
+              slowmodeScope={composerSlowmodeScope}
+              slowmodeSelfLastSentAt={composerSlowmodeSelfLastSentAt}
+              quoteMessageId={replyTo?.messageId}
+              replyQuote={replyTo}
+              onClearReplyQuote={clearSentReplyQuote}
+              incomingShareDestination={threadRootId ? undefined : incomingShareGroupDestination(deviceId, groupId)}
+              placeholder={threadRootId ? t('groupChat.thread.placeholder') : topicMode ? t('groupChat.composer.topicPlaceholder') : undefined}
+              stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
+              canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true
+                : chat.state.kind === 'ready' && chat.state.group.round.speakers.some(speaker => canStopBotGroupSpeaker(group, speaker))))} running={!threadRootId && group.round.status === 'running'} planState={threadRootId || group.independentReplies || chat.server ? null : botGroupComposerPlanState(openBotGroupPlan(group), group.replyMode)}
+              pluginCardsSupported={!deviceId || group.supportsPluginCards === true}
+              attachmentsSupported={group.supportsAttachments === true} supportsOutboxUploadHandoff={chat.server === true} uploadAttachment={chat.uploadAttachment} onSend={send} onStop={stop} />
+            </PaneLiveWidth>
+          </>;
+        })()) : <Text style={styles.offline} testID="botGroup.executionUnavailable">{t('groupChat.server.cloudReadOnly')}</Text>}
       {Platform.OS === 'ios' ? <DockKeyboardBottomSpacer active={focused} restingBottom={insets.bottom}
         keyboardGap={0} /> : null}
     </KeyboardAvoidingView>;

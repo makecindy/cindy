@@ -64,6 +64,17 @@ vi.mock('node:child_process', () => ({
   ),
 }));
 
+const win32ProbeMock = vi.hoisted(() => ({
+  listWin32ProcessesNative: vi.fn<() => Array<{ pid: number; ppid: number; executableName: string; creationTimeTicks: string | null }> | null>(() => null),
+}));
+vi.mock('../utils/win32NativeProbe.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/win32NativeProbe.js')>();
+  return {
+    ...actual,
+    listWin32ProcessesNative: win32ProbeMock.listWin32ProcessesNative,
+  };
+});
+
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 
 import {
@@ -699,5 +710,78 @@ describe('agent process discovery', () => {
     expect(script).toContain(`ProcessId=${codexPid} OR ProcessId=${claudePid} OR ProcessId=${recycledPid}`);
     expect(script).not.toContain(codexExe);
     expect(script).not.toContain(claudeExe);
+  });
+
+  it('falls back to PowerShell process tree on Windows when native snapshot is unavailable', async () => {
+    usePlatform('win32');
+    win32ProbeMock.listWin32ProcessesNative.mockReturnValueOnce(null);
+    const selfPid = process.pid;
+    const enginePid = selfPid + 10;
+    const childPid = selfPid + 11;
+    const conhostPid = selfPid + 12;
+    const recycledPid = selfPid + 13;
+    cpMock.stdout = [
+      `TREE|${selfPid}|1|node.exe|1000`,
+      `TREE|${enginePid}|${selfPid}|codex.exe|2000`,
+      `TREE|${childPid}|${enginePid}|node.exe|2500`,
+      `TREE|${conhostPid}|${enginePid}|conhost.exe|2600`,
+      `TREE|${recycledPid}|999999|other.exe|3000`,
+    ].join('\r\n');
+
+    const rows = await __testing.scanAgentProcessTree(
+      {
+        listTaskExecutorProcesses: () => [
+          { pid: enginePid, kind: 'codex' },
+          { pid: recycledPid, kind: 'claude' },
+        ],
+      },
+      [],
+    );
+    expect(rows).toEqual([
+      { pid: enginePid, kind: 'codex', rootPid: enginePid, startIdentity: '2000' },
+      { pid: childPid, kind: 'codex', rootPid: enginePid, startIdentity: '2500' },
+    ]);
+
+    const argv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
+    const script = String(argv[argv.indexOf('-Command') + 1] ?? '');
+    expect(script).toContain('Get-Process');
+    expect(script).toContain('$p.StartTime.ToUniversalTime().Ticks.ToString()');
+    expect(script).not.toContain('CreationDate');
+    expect(script).toContain('TREE|{0}|{1}|{2}|{3}');
+
+    win32ProbeMock.listWin32ProcessesNative.mockReturnValueOnce([
+      { pid: selfPid, ppid: 1, executableName: 'node.exe', creationTimeTicks: '1000' },
+      { pid: enginePid, ppid: selfPid, executableName: 'codex.exe', creationTimeTicks: '2000' },
+      { pid: childPid, ppid: enginePid, executableName: 'node.exe', creationTimeTicks: '2500' },
+    ]);
+    cpMock.stdout = '';
+    const nativeRows = await __testing.scanAgentProcessTree(
+      {
+        listTaskExecutorProcesses: () => [{ pid: enginePid, kind: 'codex' }],
+      },
+      [],
+    );
+    expect(nativeRows).toEqual([
+      { pid: enginePid, kind: 'codex', rootPid: enginePid, startIdentity: '2000' },
+      { pid: childPid, kind: 'codex', rootPid: enginePid, startIdentity: '2500' },
+    ]);
+    const nativeArgv = (cpMock.lastArgs[1] as string[] | undefined) ?? [];
+    const nativeScript = String(nativeArgv[nativeArgv.indexOf('-Command') + 1] ?? '');
+    expect(nativeScript).not.toContain('TREE|');
+  });
+
+  it('fails the Windows sweep instead of dropping Host roots when both native and fallback tree snapshots are unavailable', async () => {
+    usePlatform('win32');
+    win32ProbeMock.listWin32ProcessesNative.mockReturnValueOnce(null);
+    cpMock.stdout = '';
+
+    await expect(
+      __testing.scanAgentProcessTree(
+        {
+          listTaskExecutorProcesses: () => [{ pid: process.pid + 10, kind: 'codex' }],
+        },
+        [],
+      ),
+    ).rejects.toThrow('Windows process tree snapshot unavailable');
   });
 });

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRequire, isBuiltin } from 'node:module';
+import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
@@ -16,10 +16,18 @@ import { selectReleaseHarnesses } from '../src/release-harnesses.mjs';
 import { assertWebRegion, selectReleaseRegion, validateDevelopmentEndpoints } from '../src/release-region.mjs';
 import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
-import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 
 const { openToOtherUsers, releaseIdentity, renderHostLauncher, stageSqliteVec, runBehindHostUntilItStops, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
-const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_NODE_WORKERS, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
+const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_NODE_WORKERS, HOST_PACKAGE_SHIM } = await tsImport('./host-package-inputs.ts', import.meta.url);
+const {
+  SEPARATE_HOST_WORKSPACES,
+  addImplicitHostRuntimePackages,
+  buildSeparateWorkspacePackage,
+  createHostCommonBuildOptions,
+  createHostMainBuildOptions,
+  createHostNodePlugins,
+  packageRoot,
+} = await tsImport('./host-package-bundle.ts', import.meta.url);
 
 const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
@@ -43,34 +51,13 @@ const output = path.resolve(values.output);
 if (syncFs.existsSync(output)) throw new Error(`Output already exists; choose a new directory: ${output}`);
 await fs.mkdir(path.dirname(output), { recursive: true });
 const staging = await fs.mkdtemp(path.join(path.dirname(output), '.cindy-host-build-'));
-const hostRequire = createRequire(path.join(host, 'package.json'));
 const desktopRequire = createRequire(path.join(desktop, 'package.json'));
-const imRequire = createRequire(path.join(repo, 'packages/lizi-im/package.json'));
 const platformKey = `${process.platform}-${process.arch}`;
 const readJson = async file => JSON.parse(await fs.readFile(file, 'utf8'));
-const packageName = specifier => specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0];
 const packages = new Map();
 const copying = new Map();
 const dependencyRecords = new Map();
-const separateWorkspaces = new Set(['@cindy/browser-control-runtime']);
-
-function packageRoot(name, require, specifier = name) {
-  for (const parent of require.resolve.paths(name) ?? []) {
-    const candidate = path.join(parent, name, 'package.json');
-    if (syncFs.existsSync(candidate)) return path.dirname(syncFs.realpathSync(candidate));
-  }
-  let resolved;
-  try { resolved = require.resolve(`${name}/package.json`); }
-  catch { resolved = require.resolve(specifier); }
-  let dir = path.dirname(syncFs.realpathSync(resolved));
-  for (;;) {
-    const manifest = path.join(dir, 'package.json');
-    if (syncFs.existsSync(manifest) && JSON.parse(syncFs.readFileSync(manifest, 'utf8')).name === name) return dir;
-    const parent = path.dirname(dir);
-    if (parent === dir) throw new Error(`Cannot locate runtime package ${name}`);
-    dir = parent;
-  }
-}
+const separateWorkspaces = SEPARATE_HOST_WORKSPACES;
 
 async function copyPackage(source, parent, ancestors = new Map()) {
   const manifest = await readJson(path.join(source, 'package.json'));
@@ -82,26 +69,7 @@ async function copyPackage(source, parent, ancestors = new Map()) {
   }
   copying.set(destination, source);
   if (separateWorkspaces.has(manifest.name)) {
-    const entries = {};
-    const exports = {};
-    for (const [key, value] of Object.entries(manifest.exports)) {
-      if (typeof value !== 'string') throw new Error(`Unsupported Host workspace export: ${manifest.name} ${key}`);
-      const entry = key === '.' ? 'index' : key.slice(2);
-      entries[entry] = path.resolve(source, value);
-      exports[key] = `./dist/${entry}.js`;
-    }
-    await fs.mkdir(destination, { recursive: true });
-    await build({ entryPoints: entries, outdir: path.join(destination, 'dist'), bundle: true,
-      splitting: true, format: 'esm', platform: 'node', target: 'node22',
-      plugins: createNodePlugins(new Map()),
-      banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
-    });
-    await fs.writeFile(path.join(destination, 'package.json'), JSON.stringify({ ...manifest,
-      exports, main: './dist/index.js', scripts: undefined, devDependencies: undefined,
-    }, null, 2) + '\n');
-    for (const name of ['LICENSE', 'NOTICE']) {
-      if (syncFs.existsSync(path.join(source, name))) await fs.copyFile(path.join(source, name), path.join(destination, name));
-    }
+    await buildSeparateWorkspacePackage({ repo, host, source, destination, manifest, separateWorkspaces });
   } else {
     await fs.cp(source, destination, { recursive: true, dereference: true,
       filter: file => file !== path.join(source, 'node_modules'),
@@ -133,36 +101,7 @@ async function copyPackage(source, parent, ancestors = new Map()) {
   }
 }
 
-function createNodePlugins(dependencies) { return [
-  runtimeDependencyPlugin(args => {
-    if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
-    if (isBuiltin(args.path)) return { path: args.path, external: true };
-    if (isElectronPackage(args.path)) {
-      throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
-    }
-    const name = packageName(args.path);
-    if ((args.path.startsWith('@cindy/') && !separateWorkspaces.has(name)) || args.path.startsWith('#')) return;
-    if (name === 'esbuild') return { path: args.path, external: true };
-    const source = packageRoot(name, createRequire(args.importer || path.join(host, 'package.json')), args.path);
-    if (!separateWorkspaces.has(name) && source.startsWith(path.join(repo, 'packages') + path.sep)
-        && !source.split(path.sep).includes('node_modules')) return;
-    if (dependencies.has(name) && dependencies.get(name) !== source) throw new Error(`Multiple entry versions of ${name}`);
-    dependencies.set(name, source);
-    return { path: args.path, external: true };
-  }),
-  { name: 'raw-assets', setup(builder) {
-    builder.onResolve({ filter: /\?raw$/ }, async args => {
-      const bare = args.path.slice(0, -4);
-      const resolved = bare.startsWith('.') || path.isAbsolute(bare)
-        ? { path: path.resolve(args.resolveDir, bare) }
-        : await builder.resolve(bare, { resolveDir: args.resolveDir, kind: args.kind,
-          pluginData: { hostRawAsset: true } });
-      return { ...resolved, namespace: 'raw' };
-    });
-    builder.onLoad({ filter: /.*/, namespace: 'raw' }, async args => ({ contents: await fs.readFile(args.path, 'utf8'), loader: 'text' }));
-  } },
-]; }
-const nodePlugins = createNodePlugins(packages);
+const nodePlugins = createHostNodePlugins(repo, host, packages, separateWorkspaces);
 
 let budget;
 try {
@@ -268,14 +207,8 @@ try {
     await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/main/host-platform/power-worker.desktop.ts'],
       outfile: path.join(bin, 'power-worker.cjs'), bundle: true, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'] });
   }
-  const common = { absWorkingDir: repo, bundle: true, platform: 'node', target: 'node22',
-    plugins: nodePlugins, logLevel: 'warning', define: {
-      __CINDY_HOST_RELEASE__: JSON.stringify(metadata),
-      'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(region),
-    } };
-  const entry = await build({ ...common, ...hostAsciiOptions, write: false, entryPoints: [HOST_PACKAGE_MAIN], outfile: path.join(bin, 'host.mjs'), format: 'esm',
-    banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
-  });
+  const common = createHostCommonBuildOptions({ repo, plugins: nodePlugins, metadata, region });
+  const entry = await build(createHostMainBuildOptions(common, path.join(bin, 'host.mjs'), { ...hostAsciiOptions, write: false }));
   const [bundle] = entry.outputFiles;
   const { code, notices } = asciiHostEntry(bundle.text);
   await fs.writeFile(bundle.path, code);
@@ -303,16 +236,7 @@ try {
   await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/shared/ghostPageBridge.ts'],
     outfile: path.join(resources, 'plugin-bridge.js'), bundle: true, platform: 'browser',
     format: 'iife', globalName: 'CindyPluginBridge', target: 'es2022' });
-  packages.set('discord.js', packageRoot('discord.js', imRequire));
-  packages.set('node-machine-id', packageRoot('node-machine-id', hostRequire));
-  packages.set('node-pty', packageRoot('node-pty', desktopRequire));
-  packages.set('sharp', packageRoot('sharp', desktopRequire));
-  packages.set('playwright-core', packageRoot('playwright-core', hostRequire));
-  packages.set('semver', packageRoot('semver', desktopRequire));
-  packages.set('picomatch', packageRoot('picomatch', desktopRequire));
-  if (process.platform === 'win32') {
-    packages.set('koffi', packageRoot('koffi', desktopRequire));
-  }
+  addImplicitHostRuntimePackages(packages, repo, process.platform);
   for (const [name, source] of packages) {
     const ancestors = new Map(packages);
     ancestors.delete(name);

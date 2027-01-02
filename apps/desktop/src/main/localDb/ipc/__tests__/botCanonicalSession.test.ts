@@ -4810,6 +4810,27 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.sqlite!.prepare('SELECT COUNT(*) FROM bot_profile_versions WHERE bot_id = ?').pluck().get('bot-1')).toBe(1);
   });
 
+  it('applies a companion source change after the input waiting for its Codex account settles', async () => {
+    const chain: BotModelRoute[] = [{ harness: 'claude', model: 'claude-x', providerId: null, effort: '', fastMode: false }];
+    const current = { agentKind: 'codex' as const, model: 'codex-x', providerId: 'openai', effort: null, fastMode: false };
+    const apply = vi.fn(async () => {});
+    let awaiting = true;
+    const applied = { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) };
+    const isAwaitingCodexAccount = vi.fn(() => awaiting);
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => h.ownerScopeKey, read: async () => ({ chain, current, hasRuntimeOverride: false }), apply, applied, isAwaitingCodexAccount,
+    });
+    reconcile.invalidate('waiting-companion');
+    await reconcile('waiting-companion');
+    expect(isAwaitingCodexAccount).toHaveBeenCalledWith('waiting-companion', current);
+    expect(apply).not.toHaveBeenCalled();
+    expect(applied.set).not.toHaveBeenCalled();
+    awaiting = false;
+    await reconcile('waiting-companion');
+    expect(apply).toHaveBeenCalledExactlyOnceWith('waiting-companion', expect.objectContaining({ agentKind: 'claude-code' }), current);
+    expect(applied.set).toHaveBeenCalledOnce();
+  });
+
   it('validates model-side grants against the next configured route while the old turn is running', async () => {
     let chain: BotModelRoute[] = [{ harness: 'claude', model: 'claude-x', providerId: null, effort: '', fastMode: false }];
     const eventsConfig = { id: 'events', name: 'Events', transport: 'sse' as const, url: 'https://example.invalid/sse', headers: {} };

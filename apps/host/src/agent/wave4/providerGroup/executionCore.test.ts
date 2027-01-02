@@ -54,6 +54,7 @@ import { OWNER_DEVICE, SHARE as PEER_SHARE, sharePeers } from '../../../test-sup
 import { outboundPayload } from '../../../test-support/share-guest-outbound-owner.js';
 import { createProviderGroupRebalanceEligibility, type ProviderGroupEligibilitySources } from './ownerLoadCore.js';
 import { createProviderGroupHostRuntime, createProviderGroupWriterSlot } from './hostRuntimeCore.js';
+import { quietFastPolicies } from '../../../test-support/quiet-fast-policies.js';
 
 async function openProfile(ownerId = 'owner-a') {
   const dir = fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), 'pg-execution-'));
@@ -239,7 +240,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
       readAccount: async () => null,
       readCodexRateLimits: async () => null,
     } as unknown as ProviderGroupOwnerServices['usage'],
-    providerConfig: null, codexRuntime: null, confirmations: null, agentGraph: null,
+    providerConfig: null, fastPolicies: quietFastPolicies, confirmations: null, agentGraph: null,
   });
   let owner = services();
   const inputs = createProviderGroupHostInputs({
@@ -2418,10 +2419,9 @@ test('with the proven route a cleared conversation, and one the shared computer 
   assert.deepEqual([f.grant()?.generation === generation, f.ledger.located.length, f.ledger.allocations.length, f.ledger.releases.length], [true, 1, 1, 0]);
 });
 
-test('with the proven route a task whose history the owner cannot place, or hands to another computer, is refused and nothing is dispatched or left allocated', async t => {
+test('with the proven route a task whose history the owner cannot look up, or hands to another computer, is refused and nothing is dispatched or left allocated', async t => {
   const cases: [string, Sources, (f: Awaited<ReturnType<typeof historied>>) => void, RegExp, number, number][] = [
     ['another computer', starts, f => { f.ledger.movedTo = 'exec-2'; }, /RECOVERY_history/, 1, 1],
-    ['no record', starts, f => { f.ledger.locations.clear(); }, /RECOVERY_history/, 1, 0],
     ['an owner too old to answer', { ...starts, route: { ...starts.route, locates: false } }, () => {}, /RECOVERY_unsupported/, 1, 0],
     ['a link lost while asking', starts, f => { f.ledger.locateHook = async () => { f.peers!.rebuild(f.peers!.peerOf(OWNER_DEVICE, PEER_SHARE)); }; }, /RECOVERY_relay\] \[SHARED_TASK_STAGE_owner/, 1, 0],
   ];
@@ -2432,6 +2432,20 @@ test('with the proven route a task whose history the owner cannot place, or hand
     assert.match(ran.error!, expected, name);
     assert.deepEqual([ran.routes, ran.binding, ran.device, ran.moves, f.ledger.located.length, f.ledger.allocations.length, f.ledger.slots.size, f.grant()],
       [[], SHARE_X.key, `share:${PEER_SHARE}`, 0, located, allocated, 0, null], name);
+  }
+});
+
+test('with the proven route an owner that assigns no other computer is where a new task runs and where a task whose history it has nowhere else goes on', async t => {
+  for (const [started, located, allocated] of [[false, 0, 1], [true, 1, 0]] as const) {
+    const f = started ? await historied(t) : await sharedGroup(t, [SHARE_X, LOCAL], undefined, starts);
+    const ledger = f.peers!.ledger;
+    ledger.locations.clear();
+    ledger.ownerRuns = true;
+    const ran = await f.run(started ? { ...f.turn, row: await f.row(), phase: 'continue' } : f.turn);
+    assert.deepEqual([ran.error, ran.routes, ran.binding, ran.device], [null, [`${SHARE_X.key}@share:${PEER_SHARE}`], SHARE_X.key, `share:${PEER_SHARE}`]);
+    const grant = f.sys!.executor.authorization(f.id, SHARE_X.key);
+    assert.deepEqual([grant?.executorDeviceId, grant?.runsOnOwner, grant?.historyChecked], [OWNER_DEVICE, true, true]);
+    assert.deepEqual([ledger.located.length, ledger.allocations.length, ledger.slots.size, ledger.releases], [located, allocated, 0, []]);
   }
 });
 

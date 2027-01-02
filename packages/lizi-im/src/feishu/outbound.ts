@@ -779,8 +779,15 @@ class RejectedMessagePost extends Error {
   constructor(readonly code: number, message = '[feishu/outbound] message rejected: ' + code) { super(message); }
 }
 
+const FEISHU_MESSAGE_RECALLED_CODE = 230011;
+const FEISHU_MESSAGE_DELETED_CODE = 230110;
+
 function rejectedMessagePost(err: unknown): RejectedMessagePost | undefined {
   const code = thrownBusinessCode(err);
+  if (code === FEISHU_MESSAGE_RECALLED_CODE || code === FEISHU_MESSAGE_DELETED_CODE) {
+    const status = (err as { response?: { status?: number } } | null)?.response?.status;
+    if ((status !== undefined && status !== 400) || hasRedactedMessageReceipt(err)) return undefined;
+  }
   const data = err as { data?: { message_id?: string }; response?: { data?: { data?: { message_id?: string } } } } | null;
   return code && !data?.data?.message_id && !data?.response?.data?.data?.message_id
     ? new RejectedMessagePost(code) : undefined;
@@ -957,9 +964,6 @@ async function createMessage(
 export async function sendNotification(userId: string, markdown: string): Promise<{ messageId: string; chatId?: string }> {
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
-
-const FEISHU_MESSAGE_RECALLED_CODE = 230011;
-const FEISHU_MESSAGE_DELETED_CODE = 230110;
 
 export function removedQuestionFallback(userId: string, pin: ReplyPin, error: unknown): ReplyPin | undefined {
   if (!('messageId' in pin) || pin.replyInThread) return;
@@ -1154,7 +1158,11 @@ function ensureClient(): Lark.Client {
   return client;
 }
 
-export async function sendText(userId: string, text: string, opts?: { threadTs?: string }): Promise<{ messageId: string }> {
+export async function sendText(
+  userId: string,
+  text: string,
+  opts?: { threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin },
+): Promise<{ messageId: string }> {
   return withSendTarget(userId, opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
 }
 
@@ -1835,7 +1843,7 @@ export async function sendFile(
   absPath: string,
   displayName?: string,
   opts?: {
-    threadTs?: string; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void;
+    threadTs?: string; advanceRound?: boolean; replyTo?: ReplyPin; replyToMessageId?: string; asDocument?: boolean; assertCurrent?: () => void;
     expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint };
   },
 ): Promise<FeishuSendFileResult> {

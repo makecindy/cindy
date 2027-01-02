@@ -49,7 +49,7 @@ import { credentialGrantFor } from '../executor/credentialGrants';
 import type { ExecutorCaptureHooks, ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import type { GuardedFetch } from '../executor/webFetch';
-import { RemoteConnectionPool } from './connectionPool';
+import { isRemoteCapacityRejection, RemoteConnectionPool } from './connectionPool';
 import { createDirectStatusBatcher } from './directStatusBatch.js';
 import { clearAgentNetStandbyPlacement, readAgentNetStandbyPlacement, rememberAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
 import { readAgentNetPoolPlacement, rememberAgentNetPoolPlacement } from './agentNetPoolPlacement.js';
@@ -1771,6 +1771,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (error instanceof Error && 'code' in error && error.code === 'CHANNEL_NOT_ALLOWED'
         && !isLegacyRemoteChannelDenial(error.code, error.message)) {
         error.message = error.message.replace(/^\[REMOTE_AGENT_UNAVAILABLE\]/, '[REMOTE_AGENT_ACCESS_DENIED]');
+      }
+      if (input.agentKind !== 'acp' && input.options.vendorOptions?.orcaRole === 'worker' && isRemoteCapacityRejection(error)) {
+        throw new AgentStartupResourcesReleasedError(error);
       }
       if (confirmedStoppedStartup(error) || error instanceof ProviderGroupUsageLimitError) {
         throw new AgentStartupStoppedError(error);

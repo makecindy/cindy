@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL_AGENT_CLIENT, type StartSessionOptions } from '@cindy/maker-core';
+import { COMMAND_NOT_STARTED_MESSAGE } from '../../../maker-host/command-admission.js';
 import { attachDeviceShareTools, createDeviceShareTunnel, sharedModelRouter } from '../deviceShareTunnelCore.js';
 
 vi.mock('@cindy/maker-core', () => ({ LOCAL_AGENT_CLIENT: Symbol('local-agent-client') }));
@@ -27,13 +28,14 @@ async function setup(agentKind: string, permissionMode: 'ask' | 'plan' | 'bypass
 }
 
 describe('shared workspace native tool tunnel', () => {
-  it('routes the selected model device through the existing execution grant without a local fallback', async () => {
+  it.each(['ask', 'bypassPermissions'])('requires approval after leaving plan for %s on the selected model device without local fallback', async mode => {
     const invoke = vi.fn(async () => ({ text: 'remote only' }));
+    const authorize = vi.fn(async () => true);
     const controller = new AbortController();
     const tunnel = await createDeviceShareTunnel({
       binding: { workspaceId: 'work', shareId: 'team', workingDir: '/remote', platform: 'linux', localDir: '/shadow',
         permissionMode: 'plan', canRequestWrite: true },
-      currentMode: () => 'ask', authorize: async () => true,
+      currentMode: () => mode, authorize,
       signal: controller.signal, agentKind: 'pi', modelDeviceId: 'mine', invoke,
     });
     cleanup.push(tunnel.close);
@@ -43,6 +45,7 @@ describe('shared workspace native tool tunnel', () => {
     const request = { method: 'POST', path: '/exec/exec.run', headers: [],
       body: Buffer.from(JSON.stringify({ command: 'cat "/model/shadow/file" /model/twin/other', cwd: '/model/shadow' })) };
     expect((await route(request, controller.signal)).status).toBe(200);
+    expect(authorize).toHaveBeenCalledOnce();
     expect(invoke).toHaveBeenCalledWith('team', expect.objectContaining({ requestedMode: 'ask', approved: true,
       action: { kind: 'shell', command: 'cat "/remote/file" /remote/other' } }));
     expect((await route({ ...request, path: '/mcp/cindy' }, controller.signal)).status).toBe(404);
@@ -210,6 +213,19 @@ describe('shared workspace native tool tunnel', () => {
     expect(authorize).not.toHaveBeenCalled();
     expect((await post('/exec/exec.run', { command: 'echo', cwd: '/other' })).status).toBe(403);
   });
+  it.each(['codex', 'claude-code', 'pi'])('tells %s that a command held back by the resource limit was not started', async engine => {
+    const { invoke, call, post } = await setup(engine);
+    invoke.mockResolvedValue({ text: COMMAND_NOT_STARTED_MESSAGE, exitCode: 75 });
+    if (engine === 'pi') {
+      const response = await post('/exec/exec.run', { command: 'pnpm test', cwd: '/remote' });
+      expect(await response.json()).toEqual({ output: Buffer.from(COMMAND_NOT_STARTED_MESSAGE).toString('base64'), exitCode: 75 });
+    } else {
+      const { result } = await call('Bash', { command: 'pnpm test' });
+      expect(result.content[0].text).toBe(COMMAND_NOT_STARTED_MESSAGE + '\nExit code 75');
+    }
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+
   it('forwards Pi line ranges only for reads and leaves full reads intact', async () => {
     const { post, invoke, tunnel } = await setup('pi');
     expect(tunnel.deviceHosted.piReadRanges).toBe(true);

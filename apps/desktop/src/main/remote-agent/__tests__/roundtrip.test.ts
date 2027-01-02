@@ -49,7 +49,7 @@ import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_BASE_MS } from '@cindy
 import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LINK_OBSERVATION_CHANNEL } from '../../device-link/responsivenessTracker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RemoteConnectionPool } from '../controller/connectionPool';
+import { isRemoteCapacityRejection, RemoteConnectionPool } from '../controller/connectionPool';
 import * as registry from '../../process-monitor/codex-process-registry';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient, remoteAgentInvoker } from '../controller/runClient';
@@ -91,6 +91,8 @@ import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator';
 import { IpcHarness } from '../../maker-ipc/__tests__/helpers/ipcHarness';
 import { MAKER_INVOKE } from '../../maker-ipc/channels';
+import { registerMakerSessionCreateHandler } from '../../maker-ipc/sessionCreateHandler';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff } from '../../maker-ipc/orcaSessionStartOptions';
 import { createGroupFastPolicyStore } from '../../provider-group/fastPolicyStore';
 import { sharedTurnReceipt } from '../sharedTurnValue.js';
@@ -822,6 +824,7 @@ describe('remote agent round trip', () => {
   it.each([
     ['controller enabled', true, undefined, true],
     ['fresh project', true, undefined, true],
+    ['direct DeviceLink creation', true, undefined, true],
     ['task disabled', true, false, false],
     ['controller disabled', false, undefined, false],
     ['missing companion profile', true, undefined, false],
@@ -847,20 +850,45 @@ describe('remote agent round trip', () => {
       rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge, makerMemory: () => memory,
       isSharedProviderDevice: () => name === 'external provider',
       canInheritProjectMemory: async () => name !== 'missing companion profile'
-        && (name !== 'fresh project' || hostInputs.length > 0),
+        && ((name !== 'fresh project' && name !== 'direct DeviceLink creation') || hostInputs.length > 0),
       captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
     });
     let handle: AgentSessionHandle | undefined;
     try {
-      handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+      const options = {
         sessionId: 'memory-task', workingDir: project, model: 'm', makerMemoryEnabled: override,
-        workspaceKind: name === 'dialogue' ? 'dialogue' : 'project',
+        workspaceKind: name === 'dialogue' ? 'dialogue' as const : 'project' as const,
         projectDir: name === 'different project' ? path.join(root, 'victim') : project,
-        ...(name === 'review' ? { reviewMode: true } : {}),
-        ...(name === 'read only' ? { readOnlyTools: true } : {}),
+        ...(name === 'review' ? { reviewMode: true as const } : {}),
+        ...(name === 'read only' ? { readOnlyTools: true as const } : {}),
         ...(name === 'companion' ? { botRuntimeProfile: teammateProfile(false) } : {}),
         ...(name === 'fresh project' ? { isNewMakerTask: async () => true } : {}),
-      } });
+      };
+      if (name === 'direct DeviceLink creation') {
+        const ipc = new IpcHarness();
+        const owner = {};
+        registerMakerSessionCreateHandler(ipc, {
+          creationOwner: () => owner,
+          isUnpersistedTask: async () => hostInputs.length === 0,
+          withSessionLock: withSendToSessionLock,
+          bootstrapSession: async (opts) => {
+            handle = await start({ agentKind: opts.agentKind, deviceId: opts.agentDeviceId!, options: { ...opts, sessionId: opts.id } });
+            return { session: { id: opts.id!, agentKind: opts.agentKind, workDir: opts.workingDir, capabilities: {} },
+              didCreateSessionRow: true, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+          },
+          markOrcaRoleIfNeeded: async () => {}, markKnownNonOrcaIfApplicable: () => {},
+          sendWorkerReadyMessage: () => {}, notifyPluginSessionCreated: () => {}, broadcastSessionCreated: () => {},
+          logCreateSession: () => {}, warnStderr: () => {},
+        });
+        await runDeviceLinkInvokeContext({ controllerDeviceId: CONTROLLER, channel: MAKER_INVOKE.CREATE_SESSION }, () =>
+          ipc.invoke(MAKER_INVOKE.CREATE_SESSION, {
+            id: options.sessionId, agentKind: 'claude-code', agentDeviceId: 'agent-computer', model: options.model,
+            workingDir: project, workspaceKind: 'project', projectDir: project,
+          }));
+      } else {
+        handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options });
+      }
+      if (!handle) throw new Error('Session creation did not produce an agent handle');
       expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
         memoryEnabled: expected, ...(expected ? { memoryScopeKey: project } : {}),
       }));
@@ -880,7 +908,7 @@ describe('remote agent round trip', () => {
           handle = undefined;
         }
         expect(hostSends).toHaveLength(0);
-      } else if (expected && name === 'controller enabled') {
+      } else if (expected && (name === 'controller enabled' || name === 'direct DeviceLink creation')) {
         const { url, token } = hostInputs[0].tunnel;
         const client = new Client({ name: 'project-memory-test', version: '1' });
         try {
@@ -1807,6 +1835,38 @@ describe('remote agent round trip', () => {
       await session.close();
       host.dispose();
       forgetCredentialGrants(`cancel-${end}`);
+    }
+  });
+
+  it('preserves a confirmed Worker open rejection through the device starter before a second runtime starts', async () => {
+    const host = createHost(() => ({ perDevice: 1, total: 1, idleMinutes: 0 }));
+    const transport = makeDeps(host);
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_, _channel, args) => {
+        try {
+          return { ok: true, result: await transport.invoke(args) };
+        } catch (error) {
+          if (!(error instanceof Error)) throw error;
+          return { ok: false, error: { code: 'IPC_ERROR', message: error.message } };
+        }
+      },
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    const first = await startRemoteAgentSession('claude-code', {
+      sessionId: randomUUID(), workingDir: project, model: 'm',
+    }, transport);
+    try {
+      const pending = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: randomUUID(), workingDir: project, model: 'm', vendorOptions: { orcaRole: 'worker' },
+      } });
+      await expect(pending).rejects.toMatchObject({ name: 'AgentStartupResourcesReleasedError' });
+      await expect(pending.catch((error: Error) => isRemoteCapacityRejection(error.cause))).resolves.toBe(true);
+      expect(hostInputs).toHaveLength(1);
+      expect(host.limitUsage().total).toBe(1);
+    } finally {
+      await first.close({ reason: 'navigation' });
+      await host.dispose();
     }
   });
 

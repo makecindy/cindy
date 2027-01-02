@@ -1,5 +1,23 @@
 import type { ComputerMcpToolName } from '../types.js';
 
+const MODIFIER_KEYS = new Set([
+  'cmd', 'command', 'super', 'meta', 'win', 'windows',
+  'shift', 'option', 'alt', 'ctrl', 'control', 'fn',
+]);
+
+export function splitComputerHotkey(keys: unknown) {
+  const parts = Array.isArray(keys)
+    ? keys.filter((part): part is string => typeof part === 'string')
+      .flatMap((part) => part.length > 1 && part.includes('+') ? part.split('+') : [part])
+      .map((part) => part.length > 1 ? part.trim() : part)
+      .map((part) => part.toLowerCase() === 'opt' ? 'option' : part)
+      .filter(Boolean)
+    : [];
+  const modifiers = parts.filter((part) => MODIFIER_KEYS.has(part.toLowerCase())).map((part) => part.toLowerCase());
+  const pressed = parts.filter((part) => !MODIFIER_KEYS.has(part.toLowerCase()));
+  return { pressed, modifiers };
+}
+
 export const RUN_STEPS_MAX_STEPS = 16;
 
 export const RUN_STEPS_ALLOWED_TOOLS = [
@@ -81,7 +99,9 @@ export function normalizeRunStep(raw: unknown): NormalizeRunStepResult {
       if (keys.some((key) => key !== 'tool' && key !== 'args')) {
         return {
           ok: false,
-          message: 'A step cannot mix args with flattened step arguments.',
+          message: Object.hasOwn(raw, 'delay_ms')
+            ? 'A step cannot mix args with flattened step arguments. Set the inter-step delay_ms (0-2000) on run_steps itself.'
+            : 'A step cannot mix args with flattened step arguments. Put all action arguments inside args, or flatten them all.',
         };
       }
       const args = raw.args;

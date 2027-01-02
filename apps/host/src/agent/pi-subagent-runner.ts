@@ -12,6 +12,16 @@ import {
 } from '../../../desktop/src/main/cindy-brain/piSubagentRunnerLaunchCore.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 
+const runningRunners = new Set<number>();
+
+export function isRunningPiSubagentRunner(pid: number): boolean {
+  return runningRunners.has(pid);
+}
+
+export function hasRunningPiSubagentRunners(): boolean {
+  return runningRunners.size > 0;
+}
+
 export function spawnHostPiSubagentRunner(
   request: PiSubagentRunnerLaunchRequest,
   forkImpl: typeof fork = fork,
@@ -25,6 +35,8 @@ export function spawnHostPiSubagentRunner(
     execArgv: layout.packaged ? [] : ['--import', import.meta.resolve('tsx')],
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   });
+  const { pid: runnerPid } = child;
+  if (runnerPid) runningRunners.add(runnerPid);
   const events = new EventEmitter();
   let ready = false;
   let killed = false;
@@ -43,6 +55,7 @@ export function spawnHostPiSubagentRunner(
   });
   child.on('exit', (code, signal) => {
     killed = true;
+    if (runnerPid) runningRunners.delete(runnerPid);
     events.emit('exit', code, signal);
     events.emit('close', code, signal);
   });

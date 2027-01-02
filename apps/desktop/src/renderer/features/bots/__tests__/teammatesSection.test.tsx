@@ -807,7 +807,7 @@ describe('TeammatesSection header', () => {
     const row = () => screen.getByText('Writer').closest('button')!;
     expect(row().querySelector('.w-11')).toBeTruthy();
     openViewMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewCompact' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'bots.list.viewCompact' }));
     expect(row().querySelector('.w-9')).toBeTruthy();
     expect(row().textContent).toContain('Draft ready');
     expect(row().querySelector('[data-teammate-timestamp]')?.textContent).toBeTruthy();
@@ -823,8 +823,23 @@ describe('TeammatesSection header', () => {
     expect(row().querySelector('.w-9')).toBeTruthy();
     expect(row().textContent).toContain('Draft ready');
     openViewMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.viewStyleListWide' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'ccAgent.sidebar.viewStyleListWide' }));
     expect(row().querySelector('.w-11')).toBeTruthy();
+  });
+
+  it('announces which display style is selected', async () => {
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    await renderSidebar();
+    const styles = { icons: 'bots.list.viewIcons', list: 'ccAgent.sidebar.viewStyleListWide', compact: 'bots.list.viewCompact' };
+    const openViewMenu = () => fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    for (const [mode, label] of [...Object.entries(styles), ['list', styles.list]]) {
+      openViewMenu();
+      fireEvent.click(screen.getByRole('menuitemradio', { name: label }));
+      openViewMenu();
+      expect(screen.getAllByRole('menuitemradio').map((item) => [item.textContent, item.getAttribute('aria-checked')]))
+        .toEqual(Object.entries(styles).map(([value, name]) => [name, String(value === mode)]));
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    }
   });
 
   it('toggles collapsed avatars in list mode, remembers the choice, and hides/ignores it in icons mode', async () => {
@@ -858,14 +873,14 @@ describe('TeammatesSection header', () => {
     fireEvent.click(header());
 
     openViewMenu();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewIcons' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'bots.list.viewIcons' }));
     expect(readTeammatesViewMode('fixture-owner')).toBe('icons');
     expect(header().getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
     expect(screen.getByRole('button', { name: /^Unread ·/ })).toBeTruthy();
     openViewMenu();
     expect(screen.queryByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' })).toBeNull();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.viewStyleListWide' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'ccAgent.sidebar.viewStyleListWide' }));
     expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
 
     toggleAvatars(true);
@@ -984,7 +999,7 @@ describe('TeammatesSection header', () => {
       expect(screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' })).not.toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' }));
       fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
-      fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewIcons' }));
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'bots.list.viewIcons' }));
       expect(screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' })).not.toBeNull();
       mocks.profiles = [];
       view.rerender(<TeammatesSection />);

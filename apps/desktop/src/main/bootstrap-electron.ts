@@ -6,7 +6,14 @@ import {
 } from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { linuxCutoverPaths } from './linuxCutoverBinding.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
-import { hasManagedRetirement, managedSwitchPostponed, pendingManagedRetirement } from './profileHandoverLauncher.js';
+import {
+  consumeStaleMacLoginSessionNotice,
+  hasManagedRetirement,
+  hasStaleMacLoginSessionNotice,
+  managedSwitchPostponed,
+  managedSwitchPostponedReason,
+  pendingManagedRetirement,
+} from './profileHandoverLauncher.js';
 import { installedHandoverSwitch } from './hostHandoverSwitchCore.js';
 import { registerHandoverSwitchIpc, reopenAfterFailedSwitch } from './hostHandoverSwitchIpc.js';
 import { prepareCustomVersionForHandoverWithRollback } from './profileHandoverCustomVersion.js';
@@ -45,7 +52,7 @@ import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostCom
 import { deliverHostDeviceLinkPush, isHostDeviceLinkPush } from './hostDeviceLinkPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
-import { findHostIpcEntry, type HostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, type HostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp, REMOTE_DESKTOP_SERVICE_IPC } from '@cindy/maker-shared/host-ipc-registry';
 import { hostLocalAgentControl, hostLocalAgentControls, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
@@ -294,6 +301,7 @@ function throwAuthAccountIpcError(error: unknown): never {
       : null;
   const message = error instanceof Error ? error.message : 'Saved account operation failed';
   switch (code) {
+    case 'RUNNING_TURNS_CONFIRMATION_REQUIRED':
     case 'INVALID_AUTH_ACTION':
     case 'PASSIVE_AUTH_MUTATION_BLOCKED':
     case 'ACCOUNT_NOT_FOUND':
@@ -547,7 +555,14 @@ import { enrollDesktopOutboxRootOnLockAcquired } from './cindy-media/outboxEnrol
 import { describeErrorChain } from './utils/errorChain.js';
 import { clearLegacyImagesFromWindow, createStorageIpcHandlers } from './cindy-media/storageIpc';
 import { registerLocalAgentConfirmationIpc, cancelLocalAgentConfirmations } from './local-agent/confirmation.js';
-import { confirmInWindow, isMainConfirmationHostWindow, registerMainConfirmationIpc } from './mainConfirmation.js';
+import {
+  confirmInWindow,
+  isMainConfirmationHostWindow,
+  onMainConfirmationHostReady,
+  registerMainConfirmationIpc,
+  showNoticeInWindow,
+} from './mainConfirmation.js';
+import { registerUnsentWorkIpc } from './unsentWorkQuery.js';
 import { disposeLocalAgentHost, localAgentConnections, localAgentDeveloperConnection, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } from './local-agent/service.js';
 import { clearLocalEntries, remoteMediaMemoryCounters } from './device-link/remoteMediaCacheStore';
 import {
@@ -815,7 +830,8 @@ import {
 } from './voice-input/powerReleaseNotifier';
 import { reapClaudeOrphansSync, reapHistoricalClaudeOrphans } from './claude-orphan-reaper';
 import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
-import { registerEngineRootMarkers, startAgentProcessPriorityWatcher } from './agent-process-priority';
+import { registerEngineRootMarkers } from './agent-process-priority';
+import { startDesktopAgentProcessPriorityWatcher } from './agent-process-priority.desktop.js';
 import {
   listRegisteredLocalAgentProcesses,
   listDetachedCommandGroups,
@@ -873,7 +889,13 @@ import {
 
 import { isIpcError } from '../shared/ipc-errors';
 import { readFileBytesForPreview } from './fileReadBytes.js';
+import { readDocxPreview } from './docxPreview.js';
 import { readSpreadsheetPreview } from './spreadsheetPreview.js';
+import {
+  READ_DOCX_PREVIEW_CHANNEL,
+  type DocxPreviewData,
+  type ReadDocxPreviewParams,
+} from '../shared/docxPreview.js';
 import {
   READ_SPREADSHEET_PREVIEW_CHANNEL,
   type ReadSpreadsheetPreviewParams,
@@ -916,6 +938,7 @@ let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
   registerRemoteDesktopIpc,
+  setHostRemoteDesktopService,
   showMacStandbyPermissions,
   syncControlledOverlay,
   requestRemoteDesktop,
@@ -999,6 +1022,7 @@ import {
   handleDeviceLinkSystemResume,
   onDeviceLinkConnectivitySignal,
   handleDeviceLinkSystemSuspend,
+  installDeviceLinkUserActiveReconnect,
   getControllerName,
   hasDirectDesktopFilePath,
   notifyRemoteDesktopEnabledChanged,
@@ -1184,9 +1208,9 @@ import {
 import {
   clearXaiDiscoveredModels,
   discardXaiModelsDiskCache,
-  loadXaiModelsFromDiskCache,
   refreshXaiModelsFromHttp,
 } from './maker-host/model-discovery/xai.js';
+import { loadAccountXaiModelsFromDiskCache } from './maker-host/subscription-account-models.js';
 import { notifyOpenAiMediaCredentialChanged } from './maker-host/model-discovery/openai-media.js';
 import { refreshCustomMcpProviders } from './mcp-integrations/custom-mcp-registry.desktop.js';
 import {
@@ -1222,6 +1246,7 @@ import { createRightSidebarWindow } from './right-sidebar-window/window.js';
 import { registerRsbWindowIpc } from './right-sidebar-window/ipc.js';
 import { createPluginScreenRelay } from './remote-desktop-viewer/pluginHostRelayCore.js';
 import { createViewerRelay } from './remote-desktop-viewer/hostRelayCore.js';
+import { createHostStandbyView } from './remote-desktop/hostStandbyCore.js';
 import { RemoteDesktopViewerWindows } from './remote-desktop-viewer/windows.js';
 import { DeviceTerminalWindows } from './device-terminal-window/windows.js';
 import { ResourceUsageWindowController } from './resource-usage-window/controller.js';
@@ -1294,6 +1319,7 @@ import {
   withSendToSessionLock,
   pendingRequestForAlert,
   tryGetBotGroupChatService,
+  checkHostOutboundConnectivity,
 } from './maker-ipc/register.js';
 import { acceptBotReadStateHostPush } from './maker-ipc/botReadStateHostPush.js';
 import { buildPermissionAlert, buildQuestionAlert } from './device-link/mobileNotify.js';
@@ -1368,6 +1394,7 @@ import {
   runGrokOAuthLogin,
   logoutGrok,
   hasGrokOAuthLogin,
+  setGrokLoginReplacedHandler,
 } from './maker-host/grok-oauth-login.desktop.js';
 import { setGrokDeviceLoginConnectedHandler } from './maker-host/grok-device-login-service.js';
 import { setXaiAuthInvalidatedHandler } from './maker-host/xai-auth-invalidation-host.js';
@@ -1462,6 +1489,7 @@ import {
   registerMakerUsageIpc,
   syncClaudeSubscriptionUsageForAuthChange,
   syncXaiSubscriptionUsageForAuthChange,
+  triggerXaiSubscriptionUsageRefresh,
 } from './maker-ipc/usage.js';
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
@@ -1470,6 +1498,7 @@ import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
 import { isManagedCliKind } from './agent-binaries/disabledEnginesCore.js';
+import { createManagedCliOperations } from './agent-binaries/managedCliOperationsCore.js';
 import { createInitialEngineChoiceRunner } from './agent-binaries/initialEngineChoiceCore.js';
 import {
   openInitialEngineRootDialog,
@@ -1494,6 +1523,7 @@ import { registerGlobalAppShortcuts } from './app-shortcuts/registerGlobalAppSho
 import { initRegionScreenshot, setRegionScreenshotLocale, startRegionScreenshot, stopRegionScreenshot } from './region-screenshot/index.js';
 import { installWallpaperOcclusion } from './wallpaperOcclusion.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
+import { installScreenLockedBroadcast } from './screenLockedBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
 import {
@@ -1676,6 +1706,8 @@ import { isLocalDbOwnerCurrent } from './appSessionPolicy.js';
 import { saveMarkdownFileWithDialog } from './sessionMarkdownSave.js';
 import { getAppCapabilities, requireAppCapability } from './appCapabilities.js';
 import { refreshHostToolProviderOwner } from './mcp-integrations/hostToolCaller.js';
+import { createAccountLeaveGuard } from './device-link/accountLeaveCore.js';
+import { hasSharedExecution, holdSharedExecution } from './device-link/deviceShareRuntime.js';
 import {
   activeOwnerScopeKey,
   beginAppSessionBoundary,
@@ -1822,6 +1854,7 @@ import {
   resetGoalController,
   getGoalTeardownGeneration,
 } from './goal-host/index.js';
+import { GoalStorage } from './goal-host/storage.js';
 import { startLearnHost, getLearnController, resetLearnController } from './learn-host/index.js';
 import { admitLocalPluginEngineSwitchTarget } from './maker-ipc/pluginEngineLocalAdmission.js';
 import { readModelDisableOverrides } from './maker-host/model-disable-store.js';
@@ -2103,6 +2136,10 @@ function installHostClientMode(): boolean {
       const result = await hostClient.request('/api/sessions/get', { sessionId }, AbortSignal.timeout(2_000));
       return result && typeof result === 'object' ? result as HostNotificationSessionSnapshot : null;
     },
+    async readBot(botId) {
+      const result = await hostClient.request('/api/bots/get', { botId }, AbortSignal.timeout(2_000));
+      return result && typeof result === 'object' ? result as HostNotificationBotSnapshot : null;
+    },
     async listBots() {
       const result = await hostClient.request('/api/bots/list', {}, AbortSignal.timeout(2_000));
       return Array.isArray(result) ? result as HostNotificationBotSnapshot[] : [];
@@ -2245,6 +2282,15 @@ function installHostClientMode(): boolean {
   }));
   const negotiatedChannels = ['ghosts:composer-list'];
   const delegatedIpcDeps: HostDelegatedIpcDeps = { client: hostClient, ipcMain,
+    openAccountWindow: async event => {
+      const document = capturePickerDocument?.(event.sender, event);
+      const frame = event.senderFrame;
+      if (!document || !frame || frame !== event.sender.mainFrame) return null;
+      const window = await localModeWindow?.(document);
+      assertTrustedAppRendererEvent(event);
+      if (!window || event.senderFrame !== frame || authManager.getAuthState().ownerBoundaryPending) return null;
+      return { ...document, stream: window.stream };
+    },
     readTaskPrPlugins: async () => {
       const roster = await ghostsSync?.readCurrent() as { ghosts: InstalledGhost[] } | undefined;
       return taskPrPlugins(roster?.ghosts ?? []);
@@ -2342,6 +2388,18 @@ function installHostClientMode(): boolean {
   installHostSkillForImport = hostSetupSkillPorts.installHostSkill;
   setHostSkillEnabledForImport = hostSetupSkillPorts.setHostSkillEnabled;
   hostManagementIpcProxy = ipcProxy;
+  const hostRemoteDesktop = createHostStandbyView({
+    invoke: async action => {
+      const document = mainWindowRef && capturePickerDocument?.(mainWindowRef.webContents);
+      if (!document) throw new Error('REMOTE_DAEMON_NOT_CONNECTED');
+      return ipcProxy.invoke(REMOTE_DESKTOP_SERVICE_IPC, [action], document);
+    },
+    owner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+    changed: syncControlledOverlay,
+    permissionsNeeded: () => { void showMacStandbyPermissions(); },
+    turnOff: () => writeDeviceLinkSetting('remoteDesktopEnabled', false),
+  });
+  setHostRemoteDesktopService(hostRemoteDesktop.service);
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const pinnedCardMode = createPinnedCardModeRelay({
     send: async enabled => {
@@ -3392,6 +3450,7 @@ function installHostClientMode(): boolean {
       }
       if (state.status !== 'connected') {
         regionalClient.onConnectionDisconnected();
+        hostRemoteDesktop.disconnected();
         if (wasConnected) refreshWindowBindings(true);
         dismissAllPluginConfirmations();
       } else if (!wasConnected) {
@@ -3406,6 +3465,7 @@ function installHostClientMode(): boolean {
     onPluginUiState: frame => { relayPluginUiState(frame); },
     onPluginPush: (channel, payload, ownerStamp) => {
       if (relayHost.receive(channel, payload, ownerStamp)) return;
+      if (hostRemoteDesktop.receive(channel, payload, ownerStamp)) return;
       if (providerShare.windows.route(channel, payload, ownerStamp)) return;
       if (providerGroup.receivePush(channel, payload, ownerStamp)) return;
       if (isDocumentScopedImPushChannel(channel)) {
@@ -4620,7 +4680,7 @@ function listLocalWindowsAgentProcesses(): RegisteredLocalAgentProcess[] {
 }
 
 try {
-  startAgentProcessPriorityWatcher({
+  startDesktopAgentProcessPriorityWatcher({
     listAcpHarnessPids: peekLivePluginHarnessPids,
     listLocalAgentProcesses: listLocalWindowsAgentProcesses,
     listTaskExecutorProcesses,
@@ -5593,7 +5653,7 @@ function isPathAllowed(filePath: string): boolean {
 }
 
 let mainWindowRef: BrowserWindow | null = null;
-const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, readRelaunchActivitySources);
+const routineHandover = createDesktopRoutineHandover(() => mainWindowRef, readRelaunchActivitySources, () => mainWindowHasVoiceCall);
 const personalLoadFailures = new WeakMap<BrowserWindow, number>();
 let mainWindowMaximizeRecoveryController: MainWindowMaximizeRecoveryController | null = null;
 let startupWindowCreationAllowed = false;
@@ -6914,6 +6974,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
     return { observedMainWindowState, observedScreenState };
   });
   installWindowHiddenBroadcast(mainWindow);
+  installScreenLockedBroadcast(mainWindow);
   const setWallpaperProjection = installWallpaperOcclusion(mainWindow);
   installWindowNavigationGestures(mainWindow, { role: 'main' });
   attachWorkLouderCodexWindowReveal(mainWindow);
@@ -8141,6 +8202,7 @@ const registerIpcHandlers = () => {
     };
     void syncSubscriptionAccountUsage(providerId).then(broadcast, broadcast);
   });
+  setGrokLoginReplacedHandler((providerId) => triggerXaiSubscriptionUsageRefresh(providerId, { source: 'poll' }));
   setXaiAuthInvalidatedHandler((providerId) => {
     if (providerId !== 'xai') {
       void clearSubscriptionAccountDiscoveredModels(providerId);
@@ -8193,6 +8255,20 @@ const registerIpcHandlers = () => {
   registerSidebarWindowExpansionIpc();
   registerWindowMaximizedStateIpc();
   registerMainConfirmationIpc();
+  registerUnsentWorkIpc();
+  if (hasStaleMacLoginSessionNotice()) {
+    const showStaleLoginSessionNotice = () => {
+      if (!hasStaleMacLoginSessionNotice()) return true;
+      if (!showNoticeInWindow(mainWindowRef, t('profileHandover.MAC_LOGIN_SESSION_BUSY'))) return false;
+      consumeStaleMacLoginSessionNotice();
+      return true;
+    };
+    if (!showStaleLoginSessionNotice()) {
+      const stop = onMainConfirmationHostReady(() => {
+        if (showStaleLoginSessionNotice()) stop();
+      });
+    }
+  }
   ipcMain.on('window-minimize', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? mainWindowRef;
     if (window) minimizeWindow(window);
@@ -8643,7 +8719,7 @@ const registerIpcHandlers = () => {
         .finally(() => { if (!hostClientMode) authCredentialRecovery.request(); });
       const markAuthMilestone = (s: authManager.AuthState) => {
         if (s.isAuthenticated) markStartupMilestone('auth-initialized');
-        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && hasManagedRetirement()) {
+        if (!hostClientMode && s.canEnterApp && s.dataOwnerId && (hasManagedRetirement() || managedSwitchPostponedReason() === 'not-in-applications')) {
           setImmediate(() => {
             if (!s.ownerBoundaryPending && getActiveAppSession().dataOwnerId === s.dataOwnerId) void routineHandover.signedIn();
           });
@@ -8681,11 +8757,14 @@ const registerIpcHandlers = () => {
     }
   });
 
-  ipcMain.handle('auth:get-login-state', async () => authManager.getLoginState());
+  ipcMain.handle('auth:get-login-state', async event => {
+    assertTrustedAppRendererEvent(event);
+    return authManager.readLoginForDocument(embeddedDocument(event.sender));
+  });
 
   ipcMain.handle('auth:dispatch-login-action', async (event, action: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return authManager.dispatchLoginAction(action).finally(() => authCredentialRecovery.request());
+    return authManager.dispatchLoginAction(action, embeddedDocument(event.sender)).finally(() => authCredentialRecovery.request());
   });
 
   ipcMain.handle('auth:get-captcha-challenge-url', async (event) => {
@@ -8710,12 +8789,33 @@ const registerIpcHandlers = () => {
     return authManager.decideQrLoginHandoff(id, approve);
   });
 
-  ipcMain.handle('auth:logout', async () => {
-    await authManager.logout();
+  authManager.configureSharedExecution(hasSharedExecution, holdSharedExecution);
+  const accountLeave = createAccountLeaveGuard(activeOwnerScopeKey, hasSharedExecution, authManager.loginEpoch);
+  function accountDocument(event: Electron.IpcMainInvokeEvent, requireMain = false) {
+    if ((requireMain && event.sender !== mainWindowRef?.webContents) || !event.senderFrame ||
+        event.senderFrame !== event.sender.mainFrame || isAppSessionBoundaryPending())
+      throwIpcError('AUTH_FLOW_SUPERSEDED', 'Account changed');
+    return embeddedDocument(event.sender);
+  }
+
+  ipcMain.handle('auth:logout', async (event, options) => {
+    assertTrustedAppRendererEvent(event);
+    const source = accountDocument(event, options?.sharedExecutionReceipt !== undefined);
+    try {
+      accountLeave.start('logout', options, source);
+    } catch (error) {
+      throwAuthAccountIpcError(error);
+    }
+    const release = holdSharedExecution();
+    try { await authManager.logout(); } finally { release(); }
   });
 
-  ipcMain.handle('auth:accounts:list', (event) => {
+  ipcMain.handle('auth:accounts:list', (event, input) => {
     assertTrustedAppRendererEvent(event);
+    if (input?.leaveAction !== undefined) {
+      try { return accountLeave.preview(input, accountDocument(event, true)); }
+      catch (error) { throwAuthAccountIpcError(error); }
+    }
     return authManager.listSavedAccounts();
   });
 
@@ -8728,19 +8828,25 @@ const registerIpcHandlers = () => {
     }
   });
 
-  ipcMain.handle('auth:accounts:switch', async (event, accountKey: unknown) => {
+  ipcMain.handle('auth:accounts:switch', async (event, accountKey: unknown, options) => {
     assertTrustedAppRendererEvent(event);
+    const source = accountDocument(event, options?.sharedExecutionReceipt !== undefined);
     try {
-      await authManager.switchSavedAccount(accountKey);
+      const check = accountLeave.start('switch', options, source, accountKey);
+      const release = holdSharedExecution();
+      try { await authManager.switchSavedAccount(accountKey, { validateBeforeCommit: check }); }
+      finally { release(); }
     } catch (error) {
       throwAuthAccountIpcError(error);
     }
   });
 
-  ipcMain.handle('auth:accounts:begin-add', async (event) => {
+  ipcMain.handle('auth:accounts:begin-add', async (event, options) => {
     assertTrustedAppRendererEvent(event);
+    const source = accountDocument(event, options?.sharedExecutionReceipt !== undefined);
     try {
-      return await authManager.beginAddAccountLogin();
+      const check = accountLeave.start('add-account', options, source);
+      return await authManager.beginAddAccountLogin(check);
     } catch (error) {
       throwAuthAccountIpcError(error);
     }
@@ -8748,6 +8854,8 @@ const registerIpcHandlers = () => {
 
   ipcMain.handle('auth:accounts:cancel-add', (event) => {
     assertTrustedAppRendererEvent(event);
+    if (!authManager.acceptsLoginDocument(embeddedDocument(event.sender))) throwIpcError('AUTH_FLOW_SUPERSEDED', 'Login changed');
+    accountLeave.cancelAdd();
     authManager.cancelAddAccountLogin();
   });
 
@@ -9105,8 +9213,15 @@ const registerIpcHandlers = () => {
         return getProjectAutomationLoader();
       });
       registerGoalHandlers();
-      setGoalClearObserver((sid) => {
-        void getGoalController()?.clearGoal(sid);
+      setGoalClearObserver(async (sid) => {
+        const controller = getGoalController();
+        if (controller) {
+          await controller.clearGoal(sid);
+          return;
+        }
+        await new GoalStorage(() => getDbClient().drizzle).clear(sid);
+        const lateController = getGoalController();
+        if (lateController) await lateController.clearGoal(sid);
       });
       setGoalIdleObserver((sid) => {
         void getGoalController()?.maybeContinueActiveGoal(sid);
@@ -9215,30 +9330,32 @@ const registerIpcHandlers = () => {
         }
       });
     }
-    const managedCliInFlight = new Map<'claude-code' | 'codex', Promise<{
+    const managedCliOperations = createManagedCliOperations<{
       disabled: boolean;
       lockedByEnv: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
-    }>>();
+    }>();
     ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
       assertTrustedAppRendererEvent(event);
-      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install')) {
+      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'wait-install' && action !== 'uninstall' && action !== 'install')) {
         throwIpcError('INVALID_PARAMS', 'kind and action required');
       }
-      if (action === 'get') {
+      const runningInstall = managedCliOperations.runningInstall(kind);
+      if (action === 'wait-install' && runningInstall) return runningInstall;
+      if (action === 'get' || action === 'wait-install') {
         const disabled = isManagedCliDisabled(kind);
         return {
           disabled,
           lockedByEnv: isManagedCliEnvDisabled(kind),
           hasResidualFiles: disabled ? hasResidualManagedCliFiles(kind) : false,
+          ...(runningInstall ? { installing: true } : {}),
         };
       }
-      const existing = managedCliInFlight.get(kind);
-      if (existing) {
+      if (managedCliOperations.isBusy(kind)) {
         throwIpcError('PRECONDITION_FAILED', 'managed cli operation already in progress');
       }
-      const task = (async () => {
+      return managedCliOperations.run(kind, action, async () => {
         if (action === 'uninstall') {
           setManagedCliDisabled(kind, true);
           await abortBinaryBackgroundUpdate(kind);
@@ -9279,13 +9396,7 @@ const registerIpcHandlers = () => {
           cleanupIncomplete: false,
           hasResidualFiles: false,
         };
-      })().finally(() => {
-        if (managedCliInFlight.get(kind) === task) {
-          managedCliInFlight.delete(kind);
-        }
       });
-      managedCliInFlight.set(kind, task);
-      return task;
     });
   }
 
@@ -9306,6 +9417,7 @@ const registerIpcHandlers = () => {
     canRegisterPi: () => getMakerIfReady() === null || registerPiAgentIfAvailable(),
     createPiRecovery: () => createPiRuntimeRecovery({
       isOnline: () => net.isOnline(),
+      probeConnectivity: checkHostOutboundConnectivity,
       prepare: () => binaryPrepare('pi', {
         broadcastFailure: false,
         broadcastProgress: false,
@@ -10061,6 +10173,31 @@ const registerIpcHandlers = () => {
       assertTrustedAppRendererEvent(event);
       const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
       return readFileBytesForPreview(params, {
+        isPathAllowed: (p) => isPathAllowedAgainst(p, getSensitiveMediaBlocklist()),
+        realpath: (p) => fs.promises.realpath(p),
+        stat: (p) => fs.promises.stat(p, { bigint: true }),
+        open: async (p) => {
+          const handle = await fs.promises.open(p, fs.constants.O_RDONLY | noFollow);
+          return {
+            stat: () => handle.stat({ bigint: true }),
+            read: (buffer, offset, length, position) =>
+              handle.read(buffer, offset, length, position),
+            close: () => handle.close(),
+          };
+        },
+      });
+    },
+  );
+
+  ipcMain.handle(
+    READ_DOCX_PREVIEW_CHANNEL,
+    async (
+      event: Electron.IpcMainInvokeEvent,
+      params: ReadDocxPreviewParams,
+    ): Promise<DocxPreviewData> => {
+      assertTrustedAppRendererEvent(event);
+      const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+      return readDocxPreview(params, {
         isPathAllowed: (p) => isPathAllowedAgainst(p, getSensitiveMediaBlocklist()),
         realpath: (p) => fs.promises.realpath(p),
         stat: (p) => fs.promises.stat(p, { bigint: true }),
@@ -12358,7 +12495,7 @@ async function initializeReadyDesktop(): Promise<void> {
           getActiveAppSession().dataOwnerId === userId;
         await discoverAccountProviderModels(
           {
-            loadXaiLkg: loadXaiModelsFromDiskCache,
+            loadXaiLkg: () => loadAccountXaiModelsFromDiskCache(catalogMayWrite),
             refreshProviderModels: requestProviderModelAutoRefresh,
             log: accountSwitchLog,
           },
@@ -12435,7 +12572,7 @@ async function initializeReadyDesktop(): Promise<void> {
                 await stages.observe('model-discovery', async () => {
                   await discoverAccountProviderModels(
                     {
-                      loadXaiLkg: loadXaiModelsFromDiskCache,
+                      loadXaiLkg: () => loadAccountXaiModelsFromDiskCache(catalogMayWrite),
                       refreshProviderModels: (trigger, providerIds) =>
                         requestProviderModelAutoRefresh(trigger, providerIds, stages.observe),
                       log: accountSwitchLog,
@@ -12656,7 +12793,7 @@ async function initializeReadyDesktop(): Promise<void> {
   registerRemoteResourcesIpc();
   const disableDesktop = () => writeDeviceLinkSetting('remoteDesktopEnabled', false);
   const desktopServiceProfile = () => resolveAttachedServiceProfile(app.getPath('userData'));
-  if (app.isPackaged && !getInstanceConfig()) {
+  if (!hostClientMode && app.isPackaged && !getInstanceConfig()) {
     await consumeDesktopStop(desktopServiceProfile(), disableDesktop);
   }
   initDeviceLinkService({
@@ -12692,7 +12829,7 @@ async function initializeReadyDesktop(): Promise<void> {
       onEdgeStateChanged: updateRemoteDaemonEdgeState,
       onDelegationChanged: setDeviceLinkDelegatedToDaemon,
     });
-  } else if (app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&
+  } else if (!hostClientMode && app.isPackaged && !getInstanceConfig() && !process.env.CINDY_USER_DATA_DIR &&
       !process.argv.some(arg => arg === '--user-data-dir' || arg.startsWith('--user-data-dir='))) {
     const exeDir = path.dirname(app.getPath('exe'));
     let restoringSession = getPersistedAppSessionMode() === 'cloud';
@@ -12813,7 +12950,7 @@ async function initializeReadyDesktop(): Promise<void> {
     configureRemoteDecisionsAccess(remoteModelsAccess);
     configureRemoteUtilityTextAccess(remoteModelsAccess);
   }
-  onQuit('self-hosted-relay', registerSelfHostedRelayIpc(), 'async');
+  onQuit('self-hosted-relay', registerSelfHostedRelayIpc({ hostClientMode }), 'async');
   setAgentNetSwitchRemoteHandler(agentNetSwitchRemoteHandler());
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler({
     remotelyUsed: (ignoredViewerDeviceId) => getUpdateRelaunchControllers(ignoredViewerDeviceId).length > 0,
@@ -12866,6 +13003,7 @@ async function initializeReadyDesktop(): Promise<void> {
   const stopNoteSystemSuspend = onPowerMonitorEvent('suspend', noteSystemSuspend);
   const stopNoteSystemResume = onPowerMonitorEvent('resume', noteSystemResume);
   const stopDeviceLinkSystemSuspend = onPowerMonitorEvent('suspend', handleDeviceLinkSystemSuspend);
+  const stopDeviceLinkUserActive = installDeviceLinkUserActiveReconnect();
 
   const stopVoiceInputPowerRelease = installVoiceInputPowerRelease({
     powerMonitor,
@@ -12953,6 +13091,7 @@ async function initializeReadyDesktop(): Promise<void> {
       stopNoteSystemSuspend();
       stopNoteSystemResume();
       stopDeviceLinkSystemSuspend();
+      stopDeviceLinkUserActive();
       stopVoiceInputPowerRelease();
       stopSystemResume();
     },
@@ -13150,7 +13289,7 @@ onQuit('im', async () => {
     throw error;
   }
   if (!proceed && (hasManagedRetirement() || managedSwitchPostponed() || process.env.CINDY_MANAGED_HANDOVER === '1')) return stopImConnection('quit');
-  if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host'))) ||
+  if (!app.isPackaged || (!proceed && (!['darwin', 'linux'].includes(process.platform) || !process.argv.includes('--handover-to-host') || installedHandoverSwitch()?.outsideApplications?.() === true)) ||
       process.env.CINDY_HOST_API || (!proceed && await routineHandover.blocked())) return stopImConnection('quit');
   const customVersion = proceed ? undefined : prepareCustomVersionForHandoverWithRollback(profileDir, process.platform);
   if (customVersion && !customVersion.ready) return stopImConnection('quit');

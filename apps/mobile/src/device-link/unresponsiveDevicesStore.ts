@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
-import { DeviceLinkError, isAwaitingPeerAckError, parseSharedTaskPeer, type DeviceLinkErrorCode } from '@cindy/device-link';
+import { DeviceLinkError, isAwaitingPeerAckError, isScopedPeer, parseSharedTaskPeer, type DeviceLinkErrorCode } from '@cindy/device-link';
 import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
+import { isFocusedRecoveryDevice } from './foregroundRecovery';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import {
@@ -70,8 +71,15 @@ export function createDeviceUnresponsiveError(deviceId: string): DeviceLinkError
 
 const breaker = createDeviceResponsivenessBreaker({
   onOpenChanged: (deviceId, open) => {
-    if (open) unresponsiveDevicesStore.markUnresponsive(deviceId);
-    else unresponsiveDevicesStore.clearUnresponsive(deviceId);
+    if (!open) {
+      unresponsiveDevicesStore.clearUnresponsive(deviceId);
+      return;
+    }
+    if (appActive && isFocusedRecoveryDevice(deviceId) && !isScopedPeer(deviceId)
+      && !revokedDevicesStore.has(deviceId) && localNetworkStore.getSnapshot().status !== 'unavailable') {
+      breaker.expediteProbe(deviceId, { preserveBackoff: true });
+    }
+    unresponsiveDevicesStore.markUnresponsive(deviceId);
   },
 });
 

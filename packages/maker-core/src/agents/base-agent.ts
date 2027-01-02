@@ -297,6 +297,7 @@ export class PiNativeProviderProxyNotReadyError extends Error {
 
 export interface PiExtraSpawnConfigContext {
   agentKind?: AgentKind;
+  providerId?: string;
   sessionId?: string;
   sessionInstanceId?: string;
   workingDir: string;
@@ -722,6 +723,8 @@ export interface AgentDeps {
 
   derivePiProxySessionToken?: (sessionId: string) => string;
 
+  derivePiModelRequestRetentionSecret?: (sessionId: string) => string | undefined;
+
   resolvePiNativeProviders?: (
     ctx: {
       workingDir: string;
@@ -890,6 +893,8 @@ export interface AgentDeps {
   registerLocalAgentProcess?: (
     info: LocalAgentProcessRegistration,
   ) => void | (() => void);
+
+  trackClaudeRequestSession?: (sdkSessionId: string) => () => void;
 
   prepareCodexLocalCredentialModeSwitch?: (
     ctx: CodexLocalCredentialModeSwitchContext,
@@ -1766,6 +1771,8 @@ export interface AgentSessionHandle {
   getUsageSnapshot(): UsageSnapshot;
   getPendingTurnUsage?(): Record<string, unknown> | undefined;
   isCompactingDeliveredReply?(): boolean;
+
+  isCompacting?(): boolean;
 
   getContextUsage?(): Promise<ContextUsageData>;
 

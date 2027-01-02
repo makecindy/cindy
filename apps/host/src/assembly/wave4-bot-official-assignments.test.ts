@@ -17,8 +17,8 @@ import { assembleHostCompanionImCleanup } from './companion-im-cleanup.js';
 type Assignments = Partial<Record<OfficialCompanionProvider, string | null>>;
 
 const none = () => {};
-const seeded: Assignments = { slack: 'gone', telegram: 'kept', feishu: 'gone', discord: 'kept', x: 'gone', wecom: null, dingtalk: 'gone' };
-const cleared: Assignments = { slack: null, telegram: 'kept', feishu: null, discord: 'kept', x: null, wecom: null, dingtalk: null };
+const seeded: Assignments = { slack: 'gone', telegram: 'kept', feishu: 'gone', discord: 'kept', x: 'gone', wecom: null, dingtalk: 'gone', taptap: 'gone' };
+const cleared: Assignments = { slack: null, telegram: 'kept', feishu: null, discord: 'kept', x: null, wecom: null, dingtalk: null, taptap: null };
 
 async function fixture(t: TestContext, shared = true) {
   const profile = await mkdtemp(path.join(await realpath(os.tmpdir()), 'host-official-assignments-'));

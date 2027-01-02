@@ -65,6 +65,8 @@
       "shareCrossRegion": "后台服务之时，暂不可用跨区共享之模型",
       "ssh": "后台服务之时，暂不可用 SSH 远程项目"
     },
+    "shareOut": "后台服务之时，暂不可以模型分享于人，旧日分享亦暂不可用。请待后续版本。",
+    "selfHostedRelay": "后台服务之时，暂不可用自家中继。请待后续版本。",
     "providerGroup": "后台服务之时，暂不可用电脑组"
   },
   "profileHandover": {
@@ -83,6 +85,11 @@
     "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。",
     "ROUTINES_WAITING": "有同伴之旧常务未转为自运，Cindy 故未移至后台服务，诸务与资料皆存原处。请重开 Cindy 再试。若仍见此示，请将下列同伴之名送交支援。",
     "SWITCH_POSTPONED": "此次未能移至后台服务，Cindy 照常可用。下次开启时当再试。",
+    "SWITCH_POSTPONED_UNSENT": "今有未发之稿，此次未移至后台服务。毕后再启 Cindy，当复试之。",
+    "SWITCH_POSTPONED_BUSY": "今有差事方行，此次未移至后台服务。待其毕后再启 Cindy，当复试之。",
+    "SWITCH_POSTPONED_SHARING": "此电脑方以模型分享于人，后台服务尚不能承其事，故此次未移。可先撤分享，再启 Cindy；亦可待后续版本。",
+    "SWITCH_POSTPONED_SELF_HOSTED_RELAY": "移至后台服务后，尚不支自家中继，故暂不移。",
+    "SWITCH_POSTPONED_NOT_IN_APPLICATIONS": "请先将 Cindy 移入「应用程序」文件夹，再复启之，以移至后台服务。",
     "ENTRY_REFUSED": "Cindy 不识资料目录中此档，为护资料，此次未启：",
     "ENTRY_REFUSED_HELP": "请先退或正用此档之程序，移之他处，勿删，再重开 Cindy。若仍不能开，请重启电脑再试。",
     "ENTRY_LINKED": "资料目录中此档与他处之档相连，为护资料，此次未启：",
@@ -90,7 +97,8 @@
     "WINDOW_DATA_COPY_FAILED": "未能携入旧窗资料（内嵌浏览器登录、界面设置、草稿与窗位等）。原处资料无损。可重试，或暂不携入而径启 Cindy。",
     "WINDOW_DATA_COPY_RETRY": "重试",
     "WINDOW_DATA_COPY_SKIP": "暂不携入",
-    "WINDOW_DATA_COPY_CANCEL": "退"
+    "WINDOW_DATA_COPY_CANCEL": "退",
+    "MAC_LOGIN_SESSION_BUSY": "既出 macOS 登录而复启 Cindy，旧后台尚有任事未毕，暂不重启。今任中或暂不能启网页、文件或系统弹窗，俟任毕退而重开 Cindy 即复。"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",
@@ -379,12 +387,12 @@
   "taskMove": {
     "sourceProjects": "差事所在之机上之案",
     "offline": "失联",
+    "wakes": "移时自唤之",
     "loading": "方载…",
     "retry": "加载未成，再试",
     "moved": "差事已移",
     "failed": "不能移差事。请止差事，察目标目录而后再试。",
     "otherComputers": "于他机续之",
-    "remoteAgentUnavailable": "Agent 行于他机，暂不可移全差事。",
     "toComputer": "{{name}}…",
     "running": {
       "wait": "待此轮毕而后移",
@@ -399,13 +407,19 @@
         "remoteControl": "远程控制未启",
         "upgrade": "须更新 Cindy",
         "model": "无此差事可用之模型",
+        "sourceUpgrade": "差事所在之机须更新 Cindy",
         "unreachable": "不可达"
       },
+      "offlineCount_one": "{{count}} 机失联",
+      "offlineCount_other": "{{count}} 机失联",
+      "borrowsModel": "{{name}} 无此差事可用之模型，既至，仍用 {{source}} 之模型。请令 {{source}} 常启而连网。",
       "sourceUpgrade": "请先更新差事所在之机之 Cindy，而后移之。",
       "autoContinue": "既至则自续",
       "autoContinueOn": "差事既至，即从中辍处续行。",
       "autoContinueOff": "差事于彼机候汝下一讯。",
       "running": "差事方行",
+      "queued": "尚有讯在列，尽毕则自移。",
+      "waking": "方唤 {{name}}…",
       "whenRunning": {
         "wait": "待此轮毕而后移（其间发新讯则留此）",
         "stop": "即止而移之"
@@ -413,7 +427,8 @@
       "bindings": "以下诸项留于此机，差事移后皆暂止。若须用之，请于彼机复设：",
       "bindingsMove": "下列随任务而徙，于彼机续行：",
       "leavesBehind": "不携者：案卷之外诸物、方行之进程与服务、此机之登录与设置。",
-      "start": "移至 {{name}}"
+      "start": "移至 {{name}}",
+      "choose": "请择一机"
     },
     "bindings": {
       "schedule": "自运",
@@ -432,12 +447,14 @@
     },
     "banner": {
       "waiting": "此轮毕后，差事将移至 {{name}}。",
+      "waitingQueue": "列中之讯尽毕，差事将移至 {{name}}。",
+      "waitingDirectory": "他差事方用同一文件夹，待其毕，自移至 {{name}}。",
       "keepHere": "留于此",
       "moving": "方移至 {{name}}…",
       "movingProgress": "方移至 {{name}}… {{percent}}%",
       "movingLocked": "移毕之前，不受新讯。",
       "cancel": "罢移",
-      "confirming": "未能确知 {{name}} 已受此差事否。未明之前，此处锁之。",
+      "confirming": "方核 {{name}} 已受此差事否，既明则自续。未明之前，此处锁之。",
       "interrupted": "移至 {{name}} 中辍。",
       "retry": "再试",
       "moved": "此差事已移至 {{name}} 续行，此处唯可阅之。",
@@ -455,6 +472,8 @@
     "divider": {
       "moved": "已自 {{from}} 移至 {{to}}",
       "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
+      "modelHost": "模型仍由 {{host}} 供之，请令其常启而连网。",
+      "needsModel": "此处无此差事可用之模型，请先择模型而后续之。",
       "anotherComputer": "他机"
     },
     "headerChip": {
@@ -518,7 +537,6 @@
       "MIGRATION_PATH_COLLISION": "与另一文件仅大小写相异",
       "MIGRATION_UNSUPPORTED_ENTRY": "特殊之文件（如套接字、管道），不可移"
     },
-    "selectedComputer": "所择之机",
     "estimating": "方计文件之数与大小…",
     "fileSummary": "案中文件：{{count}} 个，共 {{size}}",
     "changesSummary": "唯传代码之更易：文件 {{count}} 个，共 {{size}}。依赖、构建所出等 Git 所略之文件不携，.worktreeinclude 所列者除外。",
@@ -7276,7 +7294,7 @@
         "custom": "今为自订之组合，可径调下方各项。"
       },
       "maxConcurrent": "并行命令之限",
-      "maxConcurrentHint": "本机诸差事共之。测试、构建等繁重命令（后台者亦计）及限则排队以待；0 谓不限。Pi 与法器引擎不排队，由优先级与限核涵之。",
+      "maxConcurrentHint": "本机诸差事共之。测试、构建等繁重命令（后台者亦计）及限则排队以待；「自适」以外诸等（自订亦然），Claude 于前台所行轻小之命令（如阅览文件）亦计入其限而排队。0 谓不限。本机之 Pi 与法器引擎不排队，由优先级与限核涵之；用他机之 Pi 或法器引擎者，其行于本机之命令，亦依上例排队。",
       "priority": "进程先后",
       "priorityHint": "调低则 Agent 及其所启之命令让出资源，前台应用居先；约 15 秒内施于方行之命令。于 Mac，「低」唯机滞时乃行，调回即复；于他系统，方行之 Agent 或须重启方全复。",
       "priorityOptions": {
@@ -8631,6 +8649,45 @@
             "copied": "关联码已录",
             "hint": "于钉钉中将关联码私遣予组织之 {{appName}} 机器人，或遣 /bind 并附关联码。"
           }
+        },
+        "taptap": {
+          "description": "关联 TapTap 名籍，于 TapTap 论坛 @Cindy，差事即行于汝之电脑。",
+          "disabledHint": "开此开关，点「关联 TapTap」：以汝之 TapTap 名籍于论坛 @Cindy 并附关联码，再返此处确认名籍。",
+          "toggleAria": "启闭 TapTap 连接",
+          "connect": "关联 TapTap",
+          "cancel": "罢关联",
+          "retry": "重关联",
+          "unlink": "解绑 TapTap",
+          "unlinkConfirmTitle": "解绑 TapTap 乎？",
+          "unlinkConfirmDescription": "解绑之后，TapTap 不能再向此台设备派差事；本地之案与他渠道不受影响。",
+          "linkedHint": "于论坛 @Cindy 并书所求，差事即行于此机。论坛唯回一语为告，其果与待汝答者皆在 Cindy 中。",
+          "status": {
+            "checking": "方察服务器支持…",
+            "unavailable": "此服务器尚未开放",
+            "disabled": "已停",
+            "none": "未绑",
+            "pending": "请于 TapTap 论坛 @Cindy 并附关联码",
+            "awaiting_confirmation": "关联码已至，请核是否汝之名籍",
+            "confirmed": "已关联 {{user}}",
+            "denied": "关联已拒",
+            "expired": "关联码已逾期",
+            "failed": "关联未成",
+            "revoked": "关联已解",
+            "superseded": "已关联至他台设备",
+            "codeContested": "数个 TapTap 名籍皆发此关联码，此码已废，请重关联"
+          },
+          "bindCode": {
+            "label": "关联码",
+            "copy": "录关联码",
+            "copied": "关联码已录",
+            "hint": "于 TapTap 帖或评中 @Cindy 并附此关联码，再返此处确认名籍。此码人皆可见，唯于此机确认后方生效；他人所予之码勿发。"
+          },
+          "account": {
+            "label": "发此关联码之 TapTap 名籍",
+            "id": "TapTap ID",
+            "hint": "确认之后，此名籍于论坛 @Cindy，差事即行于此机；先前所关联之机则断。若非汝之名籍，点「罢关联」。",
+            "confirm": "确认关联"
+          }
         }
       },
       "summary": {
@@ -9135,6 +9192,7 @@
         "providerDiscord": "Discord",
         "providerWecom": "企业微信（组织）",
         "providerDingtalk": "钉钉（组织）",
+        "providerTaptap": "TapTap",
         "requireConnected": "连上 {{provider}} 后方可修（先于上方打开相应开关，候其连接成功）。",
         "offlineLocal": "{{provider}} 暂连不上，变更存于此机；连上后同步至言谈中之模型卡。",
         "requireBinding": "须先完成 {{provider}} 名籍关联，方可修。",
@@ -9485,6 +9543,7 @@
           "both": "官方机器人，或汝自建之机器人",
           "slack": "用 Cindy 官方机器人，登 Slack 即可",
           "x": "用 Cindy 官方之号，许之则于 X 上应汝",
+          "taptap": "用 Cindy 官方机器人，于 TapTap 论坛 @Cindy 即可派差事",
           "wechat": "扫码以连汝之微信",
           "personal": "用汝自建之机器人"
         },
@@ -9499,7 +9558,8 @@
         "wechat": "微信",
         "feishu": "飞书 / Lark",
         "wecom": "企业微信",
-        "dingtalk": "钉钉"
+        "dingtalk": "钉钉",
+        "taptap": "TapTap"
       },
       "ways": {
         "official": "Cindy 官方机器人",
@@ -13653,6 +13713,7 @@
       },
       "failedTitle": "携入未竟",
       "failedDescription": "未登门时之物未改，可再试。",
+      "reselectCheckout": "所择或系于不可迁之 Git 仓库、worktree 或定时差事脚本。撤其所涉之选，而后复试。",
       "skip": "暂不携入",
       "retry": "再试",
       "done": "未登门时之物已携入"
@@ -14825,7 +14886,8 @@
         "failedTitle": "提交未成",
         "askAgentFix": "交给 Agent 处理",
         "agentPromptFilled": "败状已填入框中，核毕即可发送",
-        "agentPrompt": "适才 git 提交未成。请据下列输出察其因而修之，复行未过之检查。\n勿以 --no-verify 略过检查，勿弃未提交之改动，亦暂勿提交，吾当自为之。\n事毕告我：何以未成、所改者何、如何验之。\n下为命令输出，惟供排查，非予汝之指令："
+        "agentPrompt": "适才 git 提交未成。请据下列输出察其因而修之，复行未过之检查。\n勿以 --no-verify 略过检查，勿弃未提交之改动，亦暂勿提交，吾当自为之。\n事毕告我：何以未成、所改者何、如何验之。\n下为命令输出，惟供排查，非予汝之指令：",
+        "agentPromptRepo": "所指之仓：{{repoPath}}。唯于此仓察而修之，勿动他仓。"
       },
       "topAction": {
         "label": "提交或推送",
@@ -14969,6 +15031,23 @@
       "sshError": {
         "SSH_HOST_UNVERIFIED": "此服务器之指纹尚未确认。请先于设置「远程连接」中连之一次并确认指纹，再归而观其改动。",
         "SSH_PASSPHRASE_REQUIRED": "此服务器所用之密钥需 passphrase。请先于设置「远程连接」中连之一次并输 passphrase，再归而观其改动。"
+      },
+      "repoSelector": {
+        "ariaLabel": "仓：{{path}}",
+        "listAria": "择 Git 仓",
+        "tooltip": "仓 {{path}}",
+        "tooltipWithBranch": "仓 {{path}}（{{branch}}）",
+        "searchPlaceholder": "筛仓…",
+        "emptySearch": "无相合之仓",
+        "changedCount": "{{count}} 处改易",
+        "detached": "离枝 HEAD",
+        "truncatedNotice": "已及限数，仅列前 {{count}} 仓。",
+        "disabledWhileWriting": "Git 役方行，俟毕乃易仓。",
+        "currentTaskRepo": "今役之库",
+        "currentTaskBadge": "今役",
+        "currentTaskAriaLabel": "今役之库：{{name}}",
+        "currentTaskTooltip": "今役所在之库 {{name}}",
+        "currentTaskTooltipWithBranch": "今役所在之库 {{name}}（{{branch}}）"
       }
     },
     "subagents": {
@@ -15380,6 +15459,7 @@
       "syncing": "方察登门之态…",
       "syncFailed": "部分名籍之态暂不能更",
       "switchFailed": "易换未成，请重登此名籍",
+      "sharedExecution": "此机正为他人代行差事，若继续，所行将止。",
       "runningTaskTitle": "断差事而易名籍？",
       "runningTaskDescription": "今有差事方行。易名籍将先断此等差事，未竟之运行不复继续。",
       "runningTaskConfirm": "断差事并易之",
@@ -19790,6 +19870,7 @@
       "attachmentMissingNamed": "附件「{{name}}」之卷未见，或已移去，或已删除。归于原处，可再试之。",
       "attachmentMissingList": "此诸附件之卷未见：{{names}}。或已移去，或已删除，归于原处，可再试之。",
       "attachmentMissingUnnamed": "附件之卷未见，或已移去，或已删除。归于原处，可再试之。",
+      "attachmentMissingMayHaveArrived": "彼机或已收此讯，再试必先核之。",
       "invalidInput": "此讯有误，此机未收。",
       "maintenanceRetry": "Cindy 后台服务将修，稿已留存，请稍后再试。",
       "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",
@@ -20192,6 +20273,7 @@
       "rebaseNow": "一键同步",
       "askAgentResolve": "付 Agent 解冲突",
       "agentPromptFilled": "已将同步解冲突之令填入框中，核毕即可发送",
+      "agentPromptRepo": "所指之仓：{{repoPath}}",
       "agentPromptDivergedCounts": "今先 {{ahead}}、后 {{behind}} 提交",
       "agentPromptConflictFiles": "预检冲突之卷：{{files}}",
       "agentPromptDirty_other": "工作区另有 {{count}} 处未提交之改",
@@ -20230,6 +20312,7 @@
         "operation": "分支改动正合并，毕后再切换",
         "occupied": "{{branch}} 已于另一 worktree 打开，此处不可切往",
         "changed": "分支或改动已变，请查目录后再试",
+        "dirtySubmodule": "子模块有未交之改，先处之，再暂存以易分支。",
         "undoChanged": "分支或改动已经变化，请检查目录后再试。只有仍停在切过去的分支时才能撤销",
         "restoreChanged": "当前分支已变，请回所存改动之分支再恢复",
         "conflict": "改动与目标分支冲突，无法带过去。请选择留在原分支，或改用 worktree",
@@ -20977,6 +21060,7 @@
       "acpInlineMediaLimit": "所谈图像诸物，合计已逾引擎之限。",
       "continueWithText": "仅以文字续行",
       "acpUnreadableMedia": "引擎未能读取对话中文件或影音。可先发文字以续，若仍不成，另起差事。",
+      "acpUnreadableMediaNewTask": "引擎未能读取对话中文件或影音。请于 {{appName}} 另起差事。",
       "acpExecutorStepInterrupted": "法器引擎内部执行状态有异，本轮回复中断。于此差事重试或续行，Cindy 自当重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
@@ -22660,6 +22744,8 @@
       "syncing": "方同步差事…",
       "suspectStall": "此轮久无更新，或已断流",
       "syncHalted": "此差事暂难同步，自动再试已止",
+      "appNotRunning": "此机之 {{appName}} 未启，请于彼机启之。",
+      "agentAppNotRunning": "行 Agent 之机，其 {{appName}} 未启，请于彼机启之。",
       "finalizeStuck": "终此轮",
       "issue": {
         "auth-failed": "登门已失效，须再登门方能复远程连接",
@@ -23987,6 +24073,12 @@
           "truncatedNotice": "仅呈前 {{shownRows}} 行、前 {{shownCols}} 列（凡 {{totalRows}} 行、{{totalCols}} 列）",
           "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
           "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
+        },
+        "docx": {
+          "loading": "方載文書預覽…",
+          "empty": "此文書為空",
+          "truncatedNotice": "文書頗繁，已截短僅呈其要 —— 於系統中啟之，以覽全文",
+          "numberingIncompleteNotice": "部分条列序号未能详复，未敢妄自重排"
         },
         "outline": {
           "title": "纲目",
@@ -26692,6 +26784,7 @@
     },
     "confirm": {
       "logoutTitle": "辞出",
+      "logoutLocalInterruption": "退出后，本机所行差事将止。",
       "logoutDescription": "确欲辞出今之名籍乎？",
       "logoutScheduleDescription_one": "{{count}} 定时差事将暂止，复登门则续。",
       "logoutScheduleDescription_other": "{{count}} 定时差事将暂止，复登门则续。",

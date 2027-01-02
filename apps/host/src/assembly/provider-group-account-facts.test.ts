@@ -15,6 +15,7 @@ import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/cod
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../../../desktop/src/main/provider-group/cooling.js';
 import { clearSubscriptionAccountCooling } from '../../../desktop/src/main/provider-group/coolingStore.js';
+import { freezeDesktopProviders } from '../../../desktop/src/main/provider-group/writeBarrierCore.js';
 import { saveCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.js';
 import { poolBoundBelowReserve } from '../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { accountDirectory, accountOwnerPrefix, defaultPool, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
@@ -34,8 +35,18 @@ import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.
 import { createHostMixedAccountAllocator, createHostSubscriptionCoolingStore } from './mixed-account-allocator.ts';
 import { createHostProviderGroupAccountPorts, type HostProviderGroupAccountPortsDeps } from './provider-group-account-ports.ts';
 import { createHostProviderGroupStore, hostProviderGroupOwnerAccountSources, hostProviderGroupOwnerExecution, hostProviderGroupOwnerPool } from './provider-group-owner.ts';
-import { createHostSubscriptionAccounts } from './subscription-accounts.js';
+import { createHostSubscriptionAccounts, type HostSubscriptionAccountsDeps } from './subscription-accounts.js';
 import type { HostSubscriptionAccountFactsDeps } from './subscription-account-facts.js';
+
+async function removeOnceSaved(folder: string) {
+  const writes = freezeDesktopProviders();
+  try {
+    await writes.drain(new AbortController().signal, () => {});
+  } finally {
+    writes.resume();
+  }
+  await fs.promises.rm(folder, { recursive: true, force: true });
+}
 
 const CLAUDE_MODEL = 'claude-fable-5-2';
 const CODEX_MODEL = 'gpt-5.4';
@@ -44,6 +55,7 @@ const MINUTE = 60_000;
 const BELOW_RESERVE = /MODEL_SELECTION_UNAVAILABLE.*belowReserve/;
 const ok = () => {};
 type ClaudeStatus = Awaited<ReturnType<HostSubscriptionAccountFactsDeps['claude']['refreshClaudeCliLoginStatus']>>;
+type ClaudeSignIn = Awaited<ReturnType<HostSubscriptionAccountsDeps['claude']['runClaudeCliLogin']>>;
 type ClaudeUsage = Awaited<ReturnType<HostSubscriptionAccountFactsDeps['claude']['readClaudeCliPlanUsage']>>;
 
 const KINDS: readonly [string, SubscriptionProvider, string][] = [
@@ -59,7 +71,7 @@ async function sharedFixture(
 ) {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-shared-facts-')));
-  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  cleanup.after(() => removeOnceSaved(tmp));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
   const codexHome = path.join(profile, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
@@ -121,11 +133,13 @@ async function sharedFixture(
     statusCalls: 0,
     usageCalls: 0,
     upstreamListeners: 0,
+    claudeSignIn: async (): Promise<ClaudeSignIn> => assert.fail('no Claude sign-in'),
   };
 
   const accounts = createHostSubscriptionAccounts({
     remoteInvocationAllowed: () => false,
     claude: {
+      runClaudeCliLogin: () => state.claudeSignIn(),
       refreshClaudeCliLoginStatus: async () => {
         state.statusCalls++;
         return { loggedIn: true, email: state.email } as ClaudeStatus;
@@ -149,6 +163,7 @@ async function sharedFixture(
     changed() {},
     assertWritable() {},
     outboundFetch: async () => { throw new Error('this fixture sends no request'); },
+    republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null, profileDir: profile,
   });
   cleanup.after(() => accounts.close());
   accounts.attachCodex({
@@ -166,7 +181,7 @@ async function sharedFixture(
         },
       };
     },
-  } as never);
+  } as never, { getState: async () => assert.fail('no main sign-in'), triggerLogin: async () => assert.fail('no main sign-in') });
 
   const realFacts = accounts.facts;
   const retireSpy = setActiveHostSubscriptionAccounts({
@@ -257,7 +272,7 @@ async function sharedFixture(
     groupBelow: (pool = primary.pool) => pool.readBoundSubscriptionBelowReserve(kind, 's1', model, RESERVE),
     groupAdapterBelow,
     legacyHostBelow: () => readHostBoundSubscriptionBelowReserve(kind, 's1', model, RESERVE),
-    hostBelow: () => accounts.belowReserve(kind, accountId, model, RESERVE),
+    hostHold: () => accounts.boundReserveHold(kind, accountId, model, RESERVE),
     start: async () => {
       (await accounts.acquire(kind, model, ['task:s1'], false, { resuming: true, reservePercent: RESERVE }))!.release();
     },
@@ -282,7 +297,7 @@ for (const [name, kind, model] of KINDS) {
     assert.equal(await f.groupBelow(), false);
     assert.equal(f.state.usageCalls, 1);
 
-    assert.equal(await f.hostBelow(), false);
+    assert.equal(await f.hostHold(), false);
     await f.start();
     assert.equal(f.state.usageCalls, 1, 'Host reserve check and launch reuse the exact same shared facts cache');
     assert.equal(
@@ -309,7 +324,7 @@ for (const [name, kind, model] of KINDS) {
     const noPool = await sharedFixture(t, kind, model, { pooled: false });
     assert.equal(await noPool.groupAdapterBelow(), false);
     assert.equal(await noPool.legacyHostBelow(), false);
-    assert.equal(await noPool.hostBelow(), false);
+    assert.equal(await noPool.hostHold(), false);
     assert.equal(noPool.state.usageCalls, 1, 'no-pool group facts and Host reserve share a single live read');
 
     noPool.signIn('second@example.invalid', { main: 90 });
@@ -317,7 +332,7 @@ for (const [name, kind, model] of KINDS) {
 
     assert.equal(await noPool.groupAdapterBelow(), true, 'no-pool: group facts adapter sees new login quota immediately without stale TTL');
     assert.equal(await noPool.legacyHostBelow(), true);
-    assert.equal(await noPool.hostBelow(), true);
+    assert.equal(await noPool.hostHold(), 'belowReserve');
     assert.equal(noPool.pool.accountFacts.known(kind, 'default')?.identity, 'second@example.invalid');
     assert.ok(noPool.changes.includes('login'), 'no-pool: group receives upstream login change notice');
 
@@ -385,7 +400,7 @@ test('profile hold and group restart unsubscribe from shared facts without closi
   await assert.rejects(f.pool.accountFacts.facts('anthropic', f.accountId, ok), /PRECONDITION_FAILED/);
   assert.equal(await f.groupBelow(), undefined);
   assert.equal(f.state.usageCalls, readsBeforeHold, 'held group triggers zero shared reads');
-  assert.equal(await f.hostBelow(), false, 'shared subscription accounts stay alive during group hold');
+  assert.equal(await f.hostHold(), false, 'shared subscription accounts stay alive during group hold');
 
   assert.equal(f.profileWritableListeners.size, 1, 'adapter subscribes to profileWritableListeners');
 
@@ -396,7 +411,7 @@ test('profile hold and group restart unsubscribe from shared facts without closi
   f.signIn('after-hold@example.invalid', { main: 92 });
   f.accounts.loginChanged('anthropic', false);
   assert.ok(f.changes.includes('login'), 're-subscribed adapter receives login change emitted right after hold release before any group read');
-  assert.equal(await f.hostBelow(), true, 'ordinary Host read detects account-switch right after hold release');
+  assert.equal(await f.hostHold(), 'belowReserve', 'ordinary Host read detects account-switch right after hold release');
   assert.ok(f.changes.includes('account-switch'), 're-subscribed adapter receives upstream account-switch before any group read');
   assert.equal(await f.groupBelow(), true);
 
@@ -409,7 +424,7 @@ test('profile hold and group restart unsubscribe from shared facts without closi
   assert.equal(f.pool.accountFacts.known('anthropic', f.accountId), null);
   assert.equal(await f.groupBelow(), undefined);
 
-  assert.equal(await f.hostBelow(), true, 'closing group pool never closes the shared activeHostSubscriptionAccounts instance');
+  assert.equal(await f.hostHold(), 'belowReserve', 'closing group pool never closes the shared activeHostSubscriptionAccounts instance');
 
   const restarted = f.makeGroup();
   assert.equal(f.state.upstreamListeners, 1, 'restarted group attaches cleanly to the surviving shared instance');
@@ -417,10 +432,38 @@ test('profile hold and group restart unsubscribe from shared facts without closi
   assert.equal(restarted.pool.accountFacts.known('anthropic', f.accountId)?.identity, 'after-hold@example.invalid');
 });
 
+test('groups see an account being signed in from the account settings, then read the new login once, with one notice for it', async t => {
+  const f = await sharedFixture(t, 'anthropic', CLAUDE_MODEL, { pooled: true });
+  const composed = hostProviderGroupOwnerAccountSources({ pool: f.ports.pool, accountFacts: f.ports.accountFacts, accounts: f.ports.accounts });
+  const pool = hostProviderGroupOwnerPool({ pool: composed.pool, accountFacts: composed.accountFacts, isProfileHeld: () => false },
+    { profileHoldGeneration: () => 0 }) ?? assert.fail('the owner built no pool');
+  t.after(() => pool.close());
+  const changes: SubscriptionAccountChange['reason'][] = [];
+  pool.accountFacts.onAccountChange(change => changes.push(change.reason));
+  assert.equal(await f.groupBelow(pool), false);
+  const reads = f.state.statusCalls;
+  const page = Promise.withResolvers<ClaudeSignIn>();
+  const opened = Promise.withResolvers<void>();
+  f.state.claudeSignIn = () => { opened.resolve(); return page.promise; };
+  const login = f.accounts.change({ action: 'login', providerId: 'anthropic', accountId: f.accountId, loginKey: 'one' });
+  await opened.promise;
+  assert.equal((await pool.accountFacts.facts('anthropic', f.accountId, ok))?.signingIn, true);
+  assert.equal(pool.accountFacts.known('anthropic', f.accountId)?.signingIn, true);
+  assert.deepEqual(changes, []);
+
+  f.signIn(f.state.email, { main: 90 });
+  page.resolve({ ok: true, status: { loggedIn: true, email: f.state.email } });
+  await login;
+  assert.deepEqual(changes, ['quota-reset', 'login']);
+  assert.equal((await pool.accountFacts.facts('anthropic', f.accountId, ok))?.signingIn, undefined);
+  assert.equal(await f.groupBelow(pool), true, 'groups judge by the quota of the new login');
+  assert.equal(f.state.statusCalls, reads + 1, 'groups and the account settings share one read of it');
+});
+
 test('ports fail closed when activeHostSubscriptionAccounts is absent without creating a second source', async t => {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-no-shared-')));
-  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  cleanup.after(() => removeOnceSaved(tmp));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
   fs.mkdirSync(profile, { recursive: true });
   configureAppDataDir(tmp);
@@ -451,7 +494,7 @@ test('ports fail closed when activeHostSubscriptionAccounts is absent without cr
 test('the production ports read a legacy Codex account through the shared subscription accounts source', async t => {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-account-ports-')));
-  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  cleanup.after(() => removeOnceSaved(tmp));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
   const codexHome = path.join(profile, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
@@ -472,6 +515,7 @@ test('the production ports read a legacy Codex account through the shared subscr
     claude: {
       refreshClaudeCliLoginStatus: async () => assert.fail('no Claude read'),
       readClaudeCliPlanUsage: async () => assert.fail('no Claude read'),
+      runClaudeCliLogin: async () => assert.fail('no Claude sign-in'),
     },
     codexHome: () => codexHome,
     legacyCodexProvider: providerId => {
@@ -483,6 +527,7 @@ test('the production ports read a legacy Codex account through the shared subscr
     changed() {},
     assertWritable() {},
     outboundFetch: async () => { throw new Error('this fixture sends no request'); },
+    republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null, profileDir: profile,
   });
   cleanup.after(() => accounts.close());
 
@@ -514,7 +559,7 @@ const authFailed = () => Object.assign(new Error('on hold'), { sdkError: 'accoun
 async function twoAccountRejectionFixture(t: TestContext, kind: SubscriptionProvider, model: string) {
   const cleanup = lifoCleanup(t);
   const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-shared-reject-')));
-  cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+  cleanup.after(() => removeOnceSaved(tmp));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
   const codexHome = path.join(profile, 'codex-home');
   fs.mkdirSync(codexHome, { recursive: true });
@@ -577,6 +622,7 @@ async function twoAccountRejectionFixture(t: TestContext, kind: SubscriptionProv
   const accounts = createHostSubscriptionAccounts({
     remoteInvocationAllowed: () => false,
     claude: {
+      runClaudeCliLogin: async () => assert.fail('no Claude sign-in'),
       refreshClaudeCliLoginStatus: async options => {
         const dir = options?.configDir ?? '';
         const email = dir.includes(s1) ? 'alice@example.invalid' : dir.includes(s2) ? 'bob@example.invalid' : '';
@@ -593,6 +639,7 @@ async function twoAccountRejectionFixture(t: TestContext, kind: SubscriptionProv
     changed() {},
     assertWritable() {},
     outboundFetch: async () => { throw new Error('this fixture sends no request'); },
+    republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null, profileDir: profile,
   });
   cleanup.after(() => accounts.close());
   accounts.attachCodex({
@@ -600,7 +647,7 @@ async function twoAccountRejectionFixture(t: TestContext, kind: SubscriptionProv
       const main = { limitId: 'codex', planType: 'plus', ...codexWindow(10) };
       return { rateLimits: main, rateLimitsByLimitId: { codex: main } };
     },
-  } as never);
+  } as never, { getState: async () => assert.fail('no main sign-in'), triggerLogin: async () => assert.fail('no main sign-in') });
 
   const profileHolds = createProfileHoldNotifier();
   const profileWritableListeners = new Set<() => void>();
@@ -781,7 +828,7 @@ for (const [name, kind, model] of KINDS) {
   test(`${name}: without activeHostSubscriptionAccounts, group refuses execution and never creates a second facts source`, async t => {
     const cleanup = lifoCleanup(t);
     const tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-no-shared-exec-')));
-    cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
+    cleanup.after(() => removeOnceSaved(tmp));
     const profile = path.join(tmp, 'CindyHost', resolveHostRegion());
     fs.mkdirSync(profile, { recursive: true });
     configureAppDataDir(tmp);

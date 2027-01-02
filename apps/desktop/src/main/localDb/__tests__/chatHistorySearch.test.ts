@@ -55,9 +55,11 @@ function answerRankedRead(rows: readonly SearchRow[], sql: string, params: unkno
     .slice(0, Number(params.at(-1)));
 }
 
+const CLOUD_HISTORY_TASKS_SQL = 'SELECT s.id AS id FROM sessions s';
+
 function mockSearchRows(rows: readonly SearchRow[]): void {
   dbMocks.query.mockImplementation(async (sql: string, params: unknown[]) =>
-    answerRankedRead(rows, sql, params) ?? rows);
+    sql.startsWith(CLOUD_HISTORY_TASKS_SQL) ? [] : answerRankedRead(rows, sql, params) ?? rows);
 }
 
 describe('searchChatHistoryHybrid', () => {
@@ -88,7 +90,7 @@ describe('searchChatHistoryHybrid', () => {
 
     expect(dbMocks.query).toHaveBeenCalledTimes(2);
     expect(dbMocks.query.mock.calls[0][0]).toContain('messages_fts');
-    expect(dbMocks.query.mock.calls[1][0]).toContain('CROSS JOIN messages m');
+    expect(dbMocks.query.mock.calls[1][0]).toBe(CLOUD_HISTORY_TASKS_SQL);
     expect(dbMocks.queryOne).not.toHaveBeenCalled();
     expect(embeddingMocks.embedSync).not.toHaveBeenCalled();
     expect(result.vectorUsed).toBe(false);
@@ -115,7 +117,7 @@ describe('searchChatHistoryHybrid', () => {
 
     expect(dbMocks.query).toHaveBeenCalledTimes(2);
     expect(dbMocks.query.mock.calls[0][0]).toContain('messages_fts');
-    expect(dbMocks.query.mock.calls[1][0]).toContain('CROSS JOIN messages m');
+    expect(dbMocks.query.mock.calls[1][0]).toBe(CLOUD_HISTORY_TASKS_SQL);
     expect(dbMocks.queryOne).not.toHaveBeenCalled();
     expect(embeddingMocks.embedSync).not.toHaveBeenCalled();
     expect(result.vectorUsed).toBe(false);
@@ -298,7 +300,7 @@ describe('searchChatHistoryHybrid', () => {
           },
         ], sql, params);
       }
-      if (sql.includes('CROSS JOIN messages m')) {
+      if (sql.startsWith(CLOUD_HISTORY_TASKS_SQL)) {
         return [];
       }
       return [
@@ -446,7 +448,7 @@ describe('searchChatHistoryHybrid', () => {
     expect(dbMocks.query.mock.calls[1][0]).toContain('substr(m.content, 1, ?)');
     expect(dbMocks.query.mock.calls[1][1][0]).toBe(16_384);
     expect(dbMocks.query.mock.calls[1][1].at(-1)).toBe(51);
-    expect(dbMocks.query.mock.calls[2][0]).toContain('CROSS JOIN messages m');
+    expect(dbMocks.query.mock.calls[2][0]).toBe(CLOUD_HISTORY_TASKS_SQL);
     expect(result.hits.map((hit) => hit.sessionId)).toEqual(['s2']);
     expect(result.nextOffset).toBeNull();
   });

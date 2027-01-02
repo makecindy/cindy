@@ -28,6 +28,7 @@ export function createHostGeneratedImages(deps: {
   createMessage: GeneratedImageDeliveryPlatform['createMessage'];
   publish: (event: unknown) => void;
   isProfileHeld: () => boolean;
+  isClosing?: () => boolean;
   registerProfileRelease: (resumeRecovery: () => Promise<void>) => void;
 }) {
   const log = createLogger('generated-images');
@@ -60,7 +61,9 @@ export function createHostGeneratedImages(deps: {
     },
   });
   let deferred: { clientEpoch: number; sessions: Set<string> } | undefined;
+  const activeProfileReleases = new Set<Promise<void>>();
   async function recoverFromHistory(sessionId: string) {
+    if (deps.isClosing?.()) return;
     if (!deps.isProfileHeld()) return delivery.recover(sessionId);
     const owner = getCurrentDbClientSnapshot();
     if (!owner) return;
@@ -70,15 +73,42 @@ export function createHostGeneratedImages(deps: {
     deferred.sessions.add(sessionId);
   }
   async function onProfileReleased() {
+    if (deps.isClosing?.()) {
+      deferred = undefined;
+      return;
+    }
     const pending = deferred;
     deferred = undefined;
     if (!pending) return;
-    for (const sessionId of pending.sessions) {
-      if (getCurrentDbClientSnapshot()?.clientEpoch !== pending.clientEpoch) return;
-      await recoverFromHistory(sessionId).catch(() => undefined);
+    const run = (async () => {
+      for (const sessionId of pending.sessions) {
+        if (deps.isClosing?.()) return;
+        if (getCurrentDbClientSnapshot()?.clientEpoch !== pending.clientEpoch) return;
+        await recoverFromHistory(sessionId).catch(() => undefined);
+      }
+    })();
+    activeProfileReleases.add(run);
+    try {
+      await run;
+    } finally {
+      activeProfileReleases.delete(run);
     }
   }
-  setGeneratedImageRecovery(recoverFromHistory, () => delivery.reconcile(), () => delivery.drainRecoveries());
+  async function drainAll(options?: { abortNetwork?: boolean }) {
+    if (options?.abortNetwork) {
+      deferred = undefined;
+      delivery.abortNetwork();
+    }
+    while (activeProfileReleases.size > 0) {
+      await Promise.allSettled([...activeProfileReleases]);
+    }
+    await delivery.drainRecoveries(options);
+  }
+  setGeneratedImageRecovery(
+    recoverFromHistory,
+    (signal) => (deps.isClosing?.() ? Promise.resolve() : delivery.reconcile(signal)),
+    drainAll,
+  );
   deps.registerProfileRelease(onProfileReleased);
 
   function deliverCodexGeneratedImage(sessionId: string, event: AgentEvent): Promise<readonly AgentEvent[]> {
@@ -96,5 +126,5 @@ export function createHostGeneratedImages(deps: {
   function retry(sessionId: string, imageId: string, check: () => void) {
     return retryAdmission.run(check, () => delivery.recover(sessionId, imageId));
   }
-  return { delivery, deliverCodexGeneratedImage, retry };
+  return { delivery, deliverCodexGeneratedImage, retry, open: () => delivery.open() };
 }

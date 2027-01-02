@@ -539,6 +539,22 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   }
 }
 
+type ResultOnlyFallbackStage = 'putFinalHead' | 'sendFinalPart' | 'sendNotice' | 'sendFile';
+
+function controlledRemovedQuestionCode(err: unknown): 230011 | 230110 | 'unknown' {
+  if (!err || typeof err !== 'object') return 'unknown';
+  const direct = (err as { code?: unknown }).code;
+  const nested = (err as { response?: { data?: { code?: unknown } } }).response?.data?.code;
+  const code = typeof direct === 'number' ? direct : typeof nested === 'number' ? nested : undefined;
+  return code === 230011 || code === 230110 ? code : 'unknown';
+}
+
+function fileRejectionError(result: { ok: boolean; reason?: string; messageId?: string }): { code: number } | undefined {
+  if (result.ok || result.messageId || !result.reason) return undefined;
+  const match = /^SEND_REJECTED:([1-9][0-9]*)$/.exec(result.reason);
+  return match ? { code: Number(match[1]) } : undefined;
+}
+
 function personalDeps(
   openId: string,
   opts: { threadTs?: string; assertCurrent?: () => void } | undefined,
@@ -555,7 +571,42 @@ function personalDeps(
     try { opts?.assertCurrent?.(); return true; } catch { return false; }
   };
   const stay = { ...opts, advanceRound: false };
-  const answerAt = resultOnly && pin ? { ...stay, replyTo: pin } : stay;
+  let activePin = resultOnly ? pin : null;
+  let loggedRemovedQuestionFallback = false;
+  const answerAt = () => ({
+    pin: activePin,
+    opts: activePin ? { ...stay, replyTo: activePin } : stay,
+  });
+  const fallbackAnswerAt = (
+    stage: ResultOnlyFallbackStage,
+    attemptedPin: ReplyPin | null,
+    err: unknown,
+  ) => {
+    if (!resultOnly || claimedOpener || !attemptedPin || !isCurrent()) return undefined;
+    const fallback = removedQuestionFallback(openId, attemptedPin, err);
+    if (!fallback) return undefined;
+    activePin = fallback;
+    if (!loggedRemovedQuestionFallback) {
+      loggedRemovedQuestionFallback = true;
+      log.warn(
+        `[feishu/streamingText] result-only removed-question fallback stage=${stage} code=${controlledRemovedQuestionCode(err)}`,
+      );
+    }
+    return { ...stay, replyTo: fallback };
+  };
+  const withRemovedQuestionFallback = async <T>(
+    stage: ResultOnlyFallbackStage,
+    send: (sendOpts: typeof stay & { replyTo?: ReplyPin }) => Promise<T>,
+  ): Promise<T> => {
+    const attempted = answerAt();
+    try {
+      return await send(attempted.opts);
+    } catch (err) {
+      const retry = fallbackAnswerAt(stage, attempted.pin, err);
+      if (!retry) throw err;
+      return send(retry);
+    }
+  };
   const rebuildAt = roundPin ? { ...stay, replyTo: roundPin } : stay;
   return {
     resultOnly,
@@ -566,7 +617,7 @@ function personalDeps(
       if (resultOnly) {
         let sentId: string;
         try {
-          sentId = (await sendCardRaw(openId, card, answerAt)).messageId;
+          sentId = (await withRemovedQuestionFallback('putFinalHead', (sendOpts) => sendCardRaw(openId, card, sendOpts))).messageId;
         } catch (err) {
           if (messageId === null || !isCurrent()) throw err;
           const msg = err instanceof Error ? err.message : String(err);
@@ -602,14 +653,18 @@ function personalDeps(
       }
     },
     async sendFinalPart(_index, card) {
-      await sendCardRaw(openId, card, answerAt);
+      await withRemovedQuestionFallback('sendFinalPart', (sendOpts) => sendCardRaw(openId, card, sendOpts));
     },
     async recallEmpty(messageId) {
       await recallMessage(messageId);
       if (claimedOpener && isCurrent()) rearmAnchorToTrigger(openId, messageId);
     },
     async sendNotice(text) {
-      await sendText(openId, text, resultOnly ? answerAt : opts);
+      if (!resultOnly) {
+        await sendText(openId, text, opts);
+        return;
+      }
+      await withRemovedQuestionFallback('sendNotice', (sendOpts) => sendText(openId, text, sendOpts));
     },
     media: {
       resolveImagePath: (url) =>
@@ -617,7 +672,23 @@ function personalDeps(
         resolveFeishuMediaUrl(url, getHost().paths.feishuMediaDir).absPath,
       uploadImage: (absPath) => uploadImage(absPath),
       async sendFile(absPath, name) {
-        return (await sendFile(openId, absPath, name, resultOnly ? answerAt : opts)).ok;
+        if (!resultOnly) {
+          return (await sendFile(openId, absPath, name, opts)).ok;
+        }
+        const attempted = answerAt();
+        let result: Awaited<ReturnType<typeof sendFile>>;
+        try {
+          result = await sendFile(openId, absPath, name, attempted.opts);
+        } catch (err) {
+          const retry = fallbackAnswerAt('sendFile', attempted.pin, err);
+          if (!retry) throw err;
+          return (await sendFile(openId, absPath, name, retry)).ok;
+        }
+        if (result.ok) return true;
+        const rejection = fileRejectionError(result);
+        const retry = rejection ? fallbackAnswerAt('sendFile', attempted.pin, rejection) : undefined;
+        if (!retry) return false;
+        return (await sendFile(openId, absPath, name, retry)).ok;
       },
     },
     log,

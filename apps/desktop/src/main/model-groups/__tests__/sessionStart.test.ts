@@ -51,6 +51,35 @@ describe('a mode picks the first source of a new task and is settled when its fi
     expect(resolveForStart).toHaveBeenCalledOnce();
   });
 
+  it('excludes full computers across models without cooling the model or committing a rejected start', async () => {
+    const { value, calls } = ports(routed('a'));
+    const recordFailure = vi.fn();
+    const clearBinding = vi.fn();
+    const discardDecision = vi.fn();
+    const start = createModelGroupSessionStart({
+      ...value, recordFailure, clearBinding, discardDecision, bindingRevision: () => 'rev',
+      resolve: async (_, limits) => {
+        const eligible = limits?.autoSwitchCandidate;
+        if (!eligible) return routed('a');
+        const candidate = { agentKind: 'codex' as const, providerId: 'other', model: 'other' };
+        expect(eligible({ ...candidate, agentDeviceId: 'a' })).toBe(false);
+        expect(eligible({ ...candidate, agentDeviceId: 'b' })).toBe(false);
+        expect(eligible({ ...candidate, agentKind: 'acp' })).toBe(false);
+        expect(eligible({ ...candidate, agentDeviceId: 'c' })).toBe(true);
+        return { outcome: 'unavailable', groupName: 'Daily', trace: [] };
+      },
+    });
+    const prepared = await start.prepare('daily', { keptModelName: 'saved' });
+    start.attach('worker', prepared!.token);
+    expect(await start.retryNext(prepared!.token, new Set(), { capacityRejectedDevices: new Set(['a', 'b']) })).toBeNull();
+    start.discardRejectedStart(prepared!.token, 'worker');
+    start.dispatched('worker', 'late');
+    expect(calls.commit).not.toHaveBeenCalled();
+    expect(recordFailure).not.toHaveBeenCalled();
+    expect(discardDecision).toHaveBeenCalledExactlyOnceWith('d1');
+    expect(clearBinding).toHaveBeenCalledExactlyOnceWith('worker');
+  });
+
   it('uses the start resolver with the retry limits when picking the next source', async () => {
     const { value, calls } = ports(routed('desk-1'));
     const resolveForStart = vi.fn()

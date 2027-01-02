@@ -2,7 +2,10 @@ import '../boot-settings.ts';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 
-import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, DeviceLinkClient, DeviceLinkError, providerShareHostPeer } from '@cindy/device-link';
+import {
+  CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, DeviceLinkClient, DeviceLinkError, PROVIDER_SHARE_GROUP_STATUS_REQUEST, providerShareHostPeer,
+  type InvokeResultPayload,
+} from '@cindy/device-link';
 import {
   DEVICE_LINK_REVOCATION_COUNTS_V1, DeviceLinkRevocationError, deviceLinkRevocationKey, shareHostRevocationTarget, type DeviceLinkCloseEpochs,
 } from '@cindy/maker-shared/device-link-revocation';
@@ -11,6 +14,7 @@ import { createDesktopOwnedSettings } from '../device-link/desktop-owned-setting
 
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { publishProviderShareAuthorityObservation } from '../../../desktop/src/main/device-link/providerShareListContinuity.ts';
+import { LIVE_SHARE_CATALOG_REQUEST } from '../../../desktop/src/shared/controlledModelCatalog.ts';
 import { LOCAL, owner } from '../test-support/provider-group-fixture.ts';
 import { SHARE_CATALOG, shareDirectoryFixture, shareMember, until } from '../test-support/share-directory-fixture.ts';
 
@@ -371,6 +375,40 @@ test('a shared member still refuses every channel other than the catalog read, a
   assert.equal(await f.runtime.directory.probe('share:a', 'anthropic'), 'offline');
   await f.drain();
   assert.deepEqual([f.invoked, f.opened(), f.list.hits], [[], 0, 1]);
+});
+
+test('a picker read reaches the sharer on the channel it asked for, a live read as a plain one, and any other channel not at all', { timeout: 15_000 }, async t => {
+  const f = await confirmed(t);
+  if (!f.trusted) return;
+  const groupStatus = [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }];
+  const reads: Array<[channel: string, args: unknown[], sent?: unknown[]]> = [
+    ['maker:provider:list', ARGS], ['maker:provider:list', groupStatus], ['maker:provider:list', [LIVE_SHARE_CATALOG_REQUEST], []],
+    ['maker:get-capabilities', ['claude-code']], ['maker:agent:status', ['codex']], ['maker:list-available-agents', []],
+  ];
+  for (const [channel, args] of reads) assert.deepEqual(await f.directory.readModelSource('a', channel, args, guard), ok);
+  await assert.rejects(f.directory.readModelSource('a', 'maker:session:create', [], guard), { code: 'INVALID_PARAMS' });
+  await f.drain();
+  assert.deepEqual(f.hosts['a@desk']!.asked, reads.map(([channel, args, sent]) => [channel, sent ?? args]));
+});
+
+test('a picker read returns what the sharer answers, adopts its refusal, rejects a malformed reply and stops once the share is turned off', { timeout: 15_000 }, async t => {
+  const f = await confirmed(t);
+  if (!f.trusted) return;
+  const host = f.hosts['a@desk']!;
+  const read = () => f.directory.readModelSource('a', 'maker:list-available-agents', [], guard);
+  host.state.behaviour = 'refuse';
+  assert.deepEqual(await read(), { ok: false, error: { code: 'IPC_ERROR', message: SHARE_UNAVAILABLE } });
+  await f.drain();
+  assert.equal(f.list.hits, 2);
+  host.state.refusal = { ok: true, result: ['claude-code'] };
+  assert.deepEqual(await read(), host.state.refusal);
+  host.state.refusal = { ok: false } as InvokeResultPayload;
+  await assert.rejects(read(), { code: 'INTERNAL' });
+  const before = host.asked.length;
+  await f.closeSetting(CLOSES['share setting']);
+  await assert.rejects(read(), DeviceLinkRevocationError);
+  await f.drain();
+  assert.equal(host.asked.length, before);
 });
 
 test('a link failure that is not a refusal keeps its code and is neither adopted nor turned into a list refresh', { timeout: 15_000 }, async t => {

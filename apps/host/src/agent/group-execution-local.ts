@@ -1,10 +1,13 @@
 import { lstat } from 'node:fs/promises';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, parseBotGroupIdFromRouteKey } from '@cindy/maker-shared/botGroupChat';
 import { readHostDeviceName } from '../platform/machine-status.js';
 import { createTaskImageDelivery } from '../../../desktop/src/main/cindy-media/taskImageDeliveryCore.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { botSessionLinks } from '../../../desktop/src/main/localDb/schema.js';
+import { botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../../../desktop/src/main/device-link/broadcast-tap.js';
+import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
+import { chatErrorDiagnostic } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { ensureBotGroupLane, type BotGroupLanePorts } from '../../../desktop/src/main/localDb/ipc/botGroupLaneCore.js';
 import { ensureBotGroupLaneRoom, joinBotGroupLaneRoom } from '../../../desktop/src/main/localDb/ipc/botGroupLaneRoom.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial, type GroupToolAuthority } from '../../../desktop/src/main/maker-ipc/botGroupToolAuthorizationCore.js';
@@ -65,6 +68,8 @@ export function createHostGroupExecutionLocal(ports: {
   authority: ReturnType<typeof createHostGroupToolAuthority>;
   lane: Omit<BotGroupLanePorts, 'captureOwner' | 'db'>;
   registeredProject: (dir: string) => Promise<string | null>;
+  announceArchived?: (sessionId: string, ownerStamp?: DataOwnerPushStamp) => void;
+  log?: ChatExecutionCorePorts['runtime']['log'];
 }): LocalExecutionPorts & {
   ensureLane: ChatExecutionCorePorts['runtime']['ensureLane'];
   autoContinueRooms: ReturnType<typeof chatServerAutoContinueRooms>;
@@ -104,13 +109,25 @@ export function createHostGroupExecutionLocal(ports: {
     groupBotSettings: createGroupBotSettingsPort(() => { assertCurrent(); return ports.userDataDir; }),
     async archiveGroupLanes(roomId: string) {
       if (!current()) return [];
-      const archived = await db().tx('botGroups.archiveLanes', {
+      const ownerScope = captureDataOwnerBroadcastScope();
+      const mayAnnounce = () => current() && isDataOwnerBroadcastScopeCurrent(ownerScope);
+      const { archivedSessionIds } = await db().tx('botGroups.archiveLanes', {
         routeKey: botGroupLaneRouteKey(roomId),
         routeKeyPrefix: botGroupAllLanesRouteKeyPrefix(roomId),
         botIds: null,
         now: Date.now(),
       });
-      return archived.archivedSessionIds;
+      if (!archivedSessionIds.length || !mayAnnounce()) return archivedSessionIds;
+      try {
+        const archived = await db().drizzle.select({ id: sessions.id }).from(sessions)
+          .where(and(inArray(sessions.id, archivedSessionIds), eq(sessions.status, 'archived')));
+        for (const { id } of archived) {
+          if (!mayAnnounce()) break;
+          try { ports.announceArchived?.(id, ownerScope.ownerStamp); }
+          catch (error) { ports.log?.warn('Host group lane archive notice failed', chatErrorDiagnostic(error)); }
+        }
+      } catch (error) { ports.log?.warn('Host group lane archive notice failed', chatErrorDiagnostic(error)); }
+      return archivedSessionIds;
     },
     async listActiveCloudLaneRoomIds() {
       if (!current()) return [];

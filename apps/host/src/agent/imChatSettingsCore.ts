@@ -169,6 +169,7 @@ export function createImChatSettingsCore() {
         refresh: options.refresh === true,
         summary: options.summary === true,
         ...(connectionId ? { connectionId } : {}),
+        assertWriter: check,
       });
       check();
       return list;

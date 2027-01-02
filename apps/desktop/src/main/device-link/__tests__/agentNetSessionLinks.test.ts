@@ -3010,6 +3010,43 @@ describe('AgentNetSessionLinks', () => {
     links.host.stop();
   });
 
+  it('marks legacy onPeerPathChanged events as superseded when Agent-Net owns the live session', async () => {
+    const { links } = pair();
+    const pathListeners: Array<(change: { deviceId: string; path: 'direct' | 'relay'; reason?: string }) => void> = [];
+    const emitTargetPath = (change: { deviceId: string; path: 'direct' | 'relay'; reason?: string }) => {
+      for (const listener of pathListeners) listener(change);
+    };
+    const target = {
+      ...idleDeviceLink([]),
+      onFrame: () => () => {},
+      onPeerPathChanged: (cb: (change: { deviceId: string; path: 'direct' | 'relay'; reason?: string }) => void) => {
+        pathListeners.push(cb);
+        return () => {};
+      },
+      onPeerTransportReset: () => () => {},
+      onInboundPeerReleased: () => () => {},
+      retireSupersededInboundPeer: (dst: string) => {
+        emitTargetPath({ deviceId: dst, path: 'relay', reason: 'link-closed' });
+      },
+    } as unknown as DeviceLinkClient;
+    const hostRouted = routeSessionPeers(target, links.host);
+    const observed: Array<{ deviceId: string; path: string; reason?: string; superseded?: boolean }> = [];
+    hostRouted.onPeerPathChanged((change) => observed.push(change));
+    hostRouted.onFrame((env) => {
+      if (env.kind === 'link-open' && env.src && env.id) {
+        hostRouted.sendLinkAccept(env.src, env.id, { appVersion: 'host', allowlistHash: 'hash' });
+      }
+    });
+    await expect(links.controller.openLink('a-host', openPayload)).resolves.toMatchObject({ appVersion: 'host' });
+    emitTargetPath({ deviceId: 'other-peer', path: 'relay', reason: 'channel-closed' });
+    expect(observed).toEqual([
+      { deviceId: 'b-controller', path: 'relay', reason: 'link-closed', superseded: true },
+      { deviceId: 'other-peer', path: 'relay', reason: 'channel-closed' },
+    ]);
+    links.controller.stop();
+    links.host.stop();
+  });
+
   it('re-arms the direct null-rtt stall watchdog after inbound pushes and sibling invoke replies while work remains pending', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     try {

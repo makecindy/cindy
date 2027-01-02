@@ -94,6 +94,24 @@ export async function desktopDiagnosticId(lease: string): Promise<string> {
   ).join('');
 }
 
+export const SLOW_HOST_HEARTBEAT_MS = 1000;
+
+export class DiagnosticRepeatLimiter {
+  private readonly recorded = new Map<string, { at: number; skipped: number }>();
+
+  constructor(private readonly intervalMs = 60_000) {}
+
+  admit(key: string, at: number): { skipped: number } | null {
+    const last = this.recorded.get(key);
+    if (last && at - last.at < this.intervalMs) {
+      last.skipped++;
+      return null;
+    }
+    this.recorded.set(key, { at, skipped: 0 });
+    return { skipped: last?.skipped ?? 0 };
+  }
+}
+
 export const DESKTOP_ROUTE_CANDIDATE_TYPES = ['host', 'srflx', 'prflx', 'relay'] as const;
 export const DESKTOP_ROUTE_NETWORK_TYPES = [
   'ethernet',
@@ -160,6 +178,12 @@ export type DesktopHostDiagnostic =
       errorCode: number;
       serverKind: 'stun' | 'turn' | 'turns';
       transportKind: DesktopRouteProtocol;
+    }
+  | {
+      event: 'slow-heartbeat';
+      attemptId?: string;
+      elapsedMs: number;
+      skipped: number;
     };
 
 export type ParsedDesktopHostDiagnostic =
@@ -189,6 +213,12 @@ export type ParsedDesktopHostDiagnostic =
       errorCode: number;
       serverKind: 'stun' | 'turn' | 'turns';
       transportKind: DesktopRouteProtocol;
+    }
+  | {
+      event: 'slow-heartbeat';
+      attempt: string | null;
+      elapsedMs: number;
+      skipped: number;
     };
 
 const HOST_TRANSPORTS = new Set<string>(['direct', 'relay', 'video']);
@@ -326,6 +356,13 @@ export function parseDesktopHostDiagnostic(value: unknown): ParsedDesktopHostDia
       serverKind,
       transportKind,
     };
+  }
+  if (raw.event === 'slow-heartbeat') {
+    const elapsedMs = boundedCount(raw.elapsedMs, 86_400_000);
+    const skipped = boundedCount(raw.skipped);
+    return elapsedMs === null || skipped === null
+      ? null
+      : { event: 'slow-heartbeat', attempt, elapsedMs, skipped };
   }
   return null;
 }

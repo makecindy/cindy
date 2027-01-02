@@ -1342,6 +1342,9 @@ export function createTurnExecutor(deps) {
         const stored = await readExecutionSession(opts.id);
         if (opts.agentDeviceId === undefined && isDeviceAgentTask(stored)) opts.agentDeviceId = stored.agentDeviceId;
         assertHostTaskExecutionSupported(opts, stored);
+        if (!stored.remoteHostId && opts.workingDir) {
+          opts.workingDir = workingDirectory.resolveRecoveredWorkingDir(opts.id, opts.workingDir);
+        }
         if (!stored.remoteHostId) await prepareDirectoryGrantsForBootstrap(opts, {
           preservePersistedGrants: true,
           statDirectory,

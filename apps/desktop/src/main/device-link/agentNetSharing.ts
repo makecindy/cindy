@@ -30,6 +30,7 @@ import { agentNetMediaPeerUnavailable, type AgentNetMediaFailureReason } from '.
 import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
 import { relayDataPath, secureStorageAvailable, readRelayConfig } from './selfHostedRelayConfig.js';
+import { scheduleUnrefTimeout } from '../utils/scheduleDeadline';
 import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import { hostJoinBaseUrl } from './selfHostedRelayAddress.js';
 import { agentNetAllowsLegacy } from './agentNetRuntime.js';
@@ -39,6 +40,7 @@ import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createSharedTaskJournal } from '../localDb/sharedTasks.js';
 import { agentNetMediaBinding, agentNetSharingSubject, delegationPrincipalMatches, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
+import type { DeviceShareList } from '../../shared/deviceShare.js';
 import { captureDeviceShareAccess, confirmDeviceShareRevocation, readDeviceShareSource } from './deviceShareManagementCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindLinkedProviderShares, ensureLinkedProviderShares, linkedProviderShareRouteViews,
@@ -2544,6 +2546,7 @@ export async function createAgentNetDeviceShare(deviceName: string) {
   const created = await business(state, origin).request<AgentNetDeviceShare & { invitation: string }>(
     deviceSharesPath, { method: 'POST', body: { deviceName } });
   state.guard();
+  deviceShareReads.delete(state);
   const row = checkedDeviceShare(created);
   if (row.hostDeviceId !== origin.hostDeviceId || !row.expiresAt) throw new Error('INVALID_DEVICE_SHARE');
   const route = resourceRoute(origin, 'device-share', row.shareId, row.hostDeviceId);
@@ -2560,6 +2563,7 @@ export async function joinAgentNetDeviceShare(input: string): Promise<JoinedDevi
   const row = checkedDeviceShare(await business(state, route).request<AgentNetDeviceShare>(
     deviceSharesPath + '/join', { method: 'POST', body: { invitation } }));
   state.guard();
+  deviceShareReads.delete(state);
   if (row.shareId !== route.resourceId || row.hostDeviceId !== route.hostDeviceId || !row.memberId || !row.memberVersion
     || !row.guestSubject || row.guestSubject !== deviceShareSubject(state, route)) throw new Error('INVALID_DEVICE_SHARE_ADMISSION');
   rememberAgentNetSharingGuest(route, row.memberId, { clearLocalPark: true });
@@ -2595,7 +2599,7 @@ function readDeviceShares(state: Session, origin: AgentNetSharingRoute, received
   return read;
 }
 
-export async function listAgentNetDeviceShares(received: boolean): Promise<AgentNetDeviceShare[]> {
+export async function listAgentNetDeviceShares(received: boolean): Promise<DeviceShareList<AgentNetDeviceShare>> {
   const state = owner();
   const known = state.vault.routes.filter(r => r.kind === 'device-share' && !r.retired && !!r.memberId === received);
   const sources = new Map<string, AgentNetSharingRoute>();
@@ -2611,6 +2615,7 @@ export async function listAgentNetDeviceShares(received: boolean): Promise<Agent
   }
   const result: AgentNetDeviceShare[] = [];
   const origins = [...sources.values()];
+  const unread: string[] = [];
   let available = 0;
   let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(4, origins.length) }, async () => {
@@ -2618,7 +2623,10 @@ export async function listAgentNetDeviceShares(received: boolean): Promise<Agent
       const origin = origins[cursor++];
       const rows = await readDeviceShareSource(() => readDeviceShares(state, origin, received), state.guard);
       state.guard();
-      if (!rows) continue;
+      if (!rows) {
+        for (const route of known) if (listIdentityKey(route) === listIdentityKey(origin)) unread.push(route.resourceId);
+        continue;
+      }
       available++;
       for (const row of rows) {
         const old = agentNetSharingRoute('device-share', row.shareId);
@@ -2640,7 +2648,7 @@ export async function listAgentNetDeviceShares(received: boolean): Promise<Agent
   }));
   state.guard();
   if (origins.length && !available) throw new Error('DEVICE_SHARE_UNAVAILABLE');
-  return result;
+  return { shares: result, ...(available < origins.length ? { unread } : {}) };
 }
 
 export async function revokeAgentNetDeviceShare(shareId: string): Promise<void> {
@@ -3047,7 +3055,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           state.sockets.set(key, liveEntry);
           if (route.kind === 'provider-share' && hadFailureState) notifyProviderShareRecovered(route.resourceId);
           if (control) control.wasUnavailable = false;
-          let renewal: ReturnType<typeof setTimeout> | undefined, ended = false, inRetryBackoff = false;
+          let renewal: (() => void) | undefined, ended = false, inRetryBackoff = false;
           let stableTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
             stableTimer = undefined;
             if (!ended && state.sockets.get(key) === live) {
@@ -3059,10 +3067,10 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           let renewTransientFailures = 0, renewRejectedFailures = 0, renewParked = false;
           const schedule = (delayMs?: number) => {
             if (ended || !lease || !identity || !live.api.delegation) return;
-            if (renewal) clearTimeout(renewal);
+            renewal?.();
             inRetryBackoff = delayMs !== undefined;
             const wait = delayMs ?? Math.max(1000, live.api.delegation.expiresAt - Date.now() - 60_000);
-            renewal = setTimeout(() => { renewal = undefined; inRetryBackoff = false; void renew(); }, wait); renewal.unref();
+            renewal = scheduleUnrefTimeout(() => { renewal = undefined; inRetryBackoff = false; void renew(); }, wait);
           };
           const renew = async () => {
             let startedAt = Date.now(), grant = live.api.delegation;
@@ -3147,7 +3155,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
                 renewParked = false;
                 renewRejectedFailures = singleProbe ? 2 : 0;
                 renewTransientFailures = 0;
-                if (renewal) clearTimeout(renewal);
+                renewal?.();
                 renewal = undefined;
                 if (serverWait > 0) { schedule(serverWait); return; }
                 inRetryBackoff = false;
@@ -3158,7 +3166,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
               renewParked = false;
               renewRejectedFailures = singleProbe ? 2 : 0;
               renewTransientFailures = 0;
-              if (renewal) clearTimeout(renewal);
+              renewal?.();
               renewal = undefined;
               inRetryBackoff = false;
               void renew();
@@ -3166,7 +3174,7 @@ function installRoute(state: Session, route: AgentNetSharingRoute, initialContro
           }
           schedule(); socket.once('close', (closeCode: number) => {
             diagnostic({ stage: 'close', outcome: 'closed', grant: live.api.delegation, closeCode });
-            ended = true; liveEntry.closed = true; if (renewal) clearTimeout(renewal);
+            ended = true; liveEntry.closed = true; renewal?.(); renewal = undefined;
             if (stableTimer) { clearTimeout(stableTimer); stableTimer = undefined; }
             if (control) control.wakeRenew = undefined;
           });

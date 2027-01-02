@@ -24,11 +24,14 @@ import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createUnsentWorkBridge } from './unsentWorkBridge';
 import { createComposerClipboardBridge } from './composerClipboard';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
 import { createVoiceInputBridge } from './voiceInputBridge';
 import { createWallpaperOcclusionBridge } from './wallpaperOcclusion';
+import { createLatchedBooleanBridge } from './latchedBoolean';
+import { SCREEN_LOCKED_CHANGE_CHANNEL } from '../shared/screenLock';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
 import { createPluginFontReader } from './appearanceSnapshot';
 import type { CompanionImportApi, CompanionImportSelection } from '@cindy/maker-shared/companion-import';
@@ -353,6 +356,7 @@ import type {
   ReviewCommitResult,
   ReviewData,
   ReviewDirtySummary,
+  ReviewReposResult,
   FileDiff,
   ReviewFileDiffData,
   ReviewFileDiffRequest,
@@ -413,6 +417,8 @@ import type {
   DesktopAccountDeletionConfirmInput,
   DesktopAccountDeletionConfirmResult,
   DesktopAccountDeletionStatusResult,
+  AccountLeavePreview,
+  SharedExecutionConfirmation,
   DesktopAccountSwitcherSnapshot,
   DesktopContactChangeAvailability,
   DesktopContactChangeCodeSent,
@@ -1313,6 +1319,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
   networkFileKey: readNetworkFileKeyFromArgv(process.argv),
   accessibilitySupport: createAccessibilitySupportBridge(),
+  unsentWork: createUnsentWorkBridge(),
   composerClipboard: createComposerClipboardBridge(),
   liveScreenEmbed: createLiveScreenEmbedBridge(),
   liveScreenRelay: createLiveScreenRelayBridge(),
@@ -2518,17 +2525,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('auth:qr-handoff:decide', handoffId, approve),
   authGetCaptchaChallengeUrl: (): Promise<string> =>
     ipcRenderer.invoke('auth:get-captcha-challenge-url'),
-  authLogout: (): Promise<void> => ipcRenderer.invoke('auth:logout'),
-  authListAccounts: (): Promise<DesktopAccountSwitcherSnapshot> =>
-    ipcRenderer.invoke('auth:accounts:list'),
+  authLogout: (options?: SharedExecutionConfirmation): Promise<void> =>
+    options === undefined ? ipcRenderer.invoke('auth:logout') : ipcRenderer.invoke('auth:logout', options),
+  authListAccounts: (input?: AccountLeavePreview): Promise<DesktopAccountSwitcherSnapshot> =>
+    input === undefined ? ipcRenderer.invoke('auth:accounts:list') : ipcRenderer.invoke('auth:accounts:list', input),
   authSyncAccounts: (): Promise<DesktopAccountSwitcherSnapshot> =>
     ipcRenderer.invoke('auth:accounts:sync'),
-  authSwitchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }): Promise<void> =>
+  authSwitchAccount: (accountKey: string, options?: SharedExecutionConfirmation & { interruptConfirmed?: boolean }): Promise<void> =>
     options === undefined
       ? ipcRenderer.invoke('auth:accounts:switch', accountKey)
       : ipcRenderer.invoke('auth:accounts:switch', accountKey, options),
-  authBeginAddAccount: (): Promise<DesktopLoginActionResult> =>
-    ipcRenderer.invoke('auth:accounts:begin-add'),
+  authBeginAddAccount: (options?: SharedExecutionConfirmation): Promise<DesktopLoginActionResult> =>
+    options === undefined ? ipcRenderer.invoke('auth:accounts:begin-add') : ipcRenderer.invoke('auth:accounts:begin-add', options),
   authCancelAddAccount: (): Promise<void> => ipcRenderer.invoke('auth:accounts:cancel-add'),
   authEnterLocal: () => ipcRenderer.invoke('auth:enter-local'),
   authExitLocal: () => ipcRenderer.invoke('auth:exit-local'),
@@ -4388,7 +4396,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
         | { type: 'public-group'; address: string }
-        | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+        | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: DataOwnerPushStamp }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -4400,6 +4408,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         type?: unknown;
         target?: unknown;
         orgImConnect?: unknown;
+        ownerStamp?: unknown;
         engineKey?: unknown;
         id?: unknown;
         workingDir?: unknown;
@@ -4471,11 +4480,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
           ...(typeof p.threadRootId === 'string' ? { threadRootId: p.threadRootId } : {}) });
       } else if (p.type === 'settings-navigation') {
         const target = parseSettingsNavigationTarget(p.target);
+        if (p.ownerStamp !== undefined && !isDataOwnerPushStamp(p.ownerStamp)) return;
         if (target) {
           callback({
             type: 'settings-navigation',
             target,
             ...(p.orgImConnect === 'wecom' || p.orgImConnect === 'dingtalk' ? { orgImConnect: p.orgImConnect } : {}),
+            ...(p.ownerStamp !== undefined ? { ownerStamp: p.ownerStamp } : {}),
           });
         }
       } else if (
@@ -4564,7 +4575,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'chat-invite'; token: string }
     | { type: 'chat-invite-malformed' }
     | { type: 'public-group'; address: string }
-    | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk' }
+    | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' | 'dingtalk'; ownerStamp?: DataOwnerPushStamp }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }
@@ -4994,6 +5005,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     truncatedColumns: boolean;
   }> => ipcRenderer.invoke('read-spreadsheet-preview', params),
 
+  readDocxPreview: (params: {
+    filePath: string;
+  }): Promise<import('../shared/docxPreview').DocxPreviewData> =>
+    ipcRenderer.invoke('read-docx-preview', params),
+
   peekFileHeader: (params: {
     filePath: string;
     bytes?: number;
@@ -5064,10 +5080,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('engine-root:source', kind, action),
     managedCli: (
       kind: 'claude-code' | 'codex',
-      action: 'get' | 'uninstall' | 'install',
+      action: 'get' | 'uninstall' | 'install' | 'wait-install',
     ): Promise<{
       disabled: boolean;
       lockedByEnv: boolean;
+      installing?: boolean;
       cleanupIncomplete?: boolean;
       hasResidualFiles?: boolean;
     }> =>
@@ -5267,6 +5284,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFullscreen: (): Promise<boolean> => ipcRenderer.invoke('toggle-fullscreen'),
 
   onWindowHiddenChange: fanOutWindowHiddenChange,
+  onScreenLockedChange: createLatchedBooleanBridge(SCREEN_LOCKED_CHANGE_CHANNEL),
   ...(process.platform === 'darwin'
     ? { onWallpaperOcclusionChange: createWallpaperOcclusionBridge() }
     : {}),
@@ -5285,6 +5303,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fetchReleaseNotesIndex: (): Promise<string[] | null> =>
     ipcRenderer.invoke('release-notes:fetch-index'),
 
+  prepareRemoteDesktop: (): Promise<void> => ipcRenderer.invoke(REMOTE_VIEWER.PREPARE),
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }): Promise<void> =>
     ipcRenderer.invoke(REMOTE_VIEWER.OPEN, target),
   getActiveRemoteDesktopTargets: (): Promise<string[]> =>
@@ -5969,7 +5988,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setLifecycleAnnouncement: (enabled: boolean): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-lifecycle-announcement', { enabled }),
     setProviderEnabled: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       enabled: boolean,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-enabled', { provider, enabled }),
@@ -5980,13 +5999,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setXCompanion: (botId: string | null, expectedBotId: string | null): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-x-companion', { botId, expectedBotId }),
     setProviderCompanion: (
-      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom' | 'dingtalk',
+      provider: 'slack' | 'telegram' | 'feishu' | 'discord' | 'x' | 'wecom' | 'dingtalk' | 'taptap',
       botId: string | null,
       expectedBotId: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-companion', { provider, botId, expectedBotId }),
     setProviderDefaultWorkspace: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       alias: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-default-workspace', { provider, alias }),
@@ -6001,16 +6020,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:hook-control:revoke-team', { teamId }),
     cancelPendingBind: (): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:cancel-pending-bind'),
-    providerBindStart: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk', scopeId?: string): Promise<{ hook: unknown }> =>
+    providerBindStart: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap', scopeId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-start', { provider, ...(scopeId ? { scopeId } : {}) }),
-    providerBindCancel: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk'): Promise<{ hook: unknown }> =>
+    providerBindCancel: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap'): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-cancel', { provider }),
-    providerBindSelect: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk', bindingId?: string): Promise<{ hook: unknown }> =>
+    providerBindConfirm: (provider: 'taptap', attemptId: string, principalId: string): Promise<{ hook: unknown }> =>
+      ipcRenderer.invoke('maker:hook-control:provider-bind-confirm', { provider, attemptId, principalId }),
+    providerBindSelect: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap', bindingId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-select', { provider, ...(bindingId === undefined ? {} : { bindingId }) }),
-    providerBindRevoke: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk', bindingId?: string): Promise<{ hook: unknown }> =>
+    providerBindRevoke: (provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap', bindingId?: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:provider-bind-revoke', { provider, ...(bindingId === undefined ? {} : { bindingId }) }),
     openProviderAction: (
-      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk',
+      provider: 'telegram' | 'x' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'taptap',
       action: 'connect' | 'provider' | 'add-to-group',
       scopeId?: string,
     ): Promise<{ ok: true }> =>
@@ -6125,49 +6146,58 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   gitReview: {
-    get: (params: { sessionId: string; ignoreWhitespace?: boolean }): Promise<ReviewData> =>
+    repos: (params: { sessionId: string }): Promise<ReviewReposResult> =>
+      ipcRenderer.invoke('git-review:repos', params),
+    get: (params: { sessionId: string; ignoreWhitespace?: boolean; repoPath?: string | null }): Promise<ReviewData> =>
       ipcRenderer.invoke('git-review:get', params),
-    summary: (params: { sessionId: string }): Promise<ReviewDirtySummary> =>
+    summary: (params: { sessionId: string; repoPath?: string | null }): Promise<ReviewDirtySummary> =>
       ipcRenderer.invoke('git-review:summary', params),
     commits: (params: {
       sessionId: string;
       baseRef?: string | null;
+      repoPath?: string | null;
     }): Promise<ReviewCommitListData> => ipcRenderer.invoke('git-review:commits', params),
     commitDiff: (params: {
       sessionId: string;
       oid: string;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewCommitDiffData> => ipcRenderer.invoke('git-review:commit-diff', params),
     branchDiff: (params: {
       sessionId: string;
       baseRef?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewBranchDiffData> => ipcRenderer.invoke('git-review:branch-diff', params),
     fileDiff: (
-      params: { sessionId: string } & ReviewFileDiffRequest,
+      params: { sessionId: string; repoPath?: string | null } & ReviewFileDiffRequest,
     ): Promise<ReviewFileDiffData> => ipcRenderer.invoke('git-review:file-diff', params),
     imagePreview: (params: {
       sessionId: string;
       diff: FileDiff;
       commitOid?: string | null;
       branchBaseRef?: string | null;
+      repoPath?: string | null;
     }): Promise<ReviewImagePreviewData> => ipcRenderer.invoke('git-review:image-preview', params),
     markdownPreview: (params: {
       sessionId: string;
       diff: FileDiff;
       commitOid?: string | null;
       branchBaseRef?: string | null;
+      repoPath?: string | null;
     }): Promise<ReviewMarkdownPreviewData> =>
       ipcRenderer.invoke('git-review:markdown-preview', params),
-    openFile: (params: { sessionId: string; path: string }): Promise<void> =>
+    openFile: (params: { sessionId: string; path: string; repoPath?: string | null }): Promise<void> =>
       ipcRenderer.invoke('git-review:open-file', params),
     stageFile: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:stage-file', params),
     unstageFile: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> =>
       ipcRenderer.invoke('git-review:unstage-file', params),
     discardFile: (params: {
@@ -6175,6 +6205,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       targets: ReviewFileTarget[];
       expectedRepoRoot?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> =>
       ipcRenderer.invoke('git-review:discard-file', params),
     stageHunk: (params: ReviewHunkOperationRequest): Promise<ReviewStageOperationResult> =>
@@ -6186,16 +6217,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     stageAll: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:stage-all', params),
     unstageAll: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:unstage-all', params),
     discardAll: (params: {
       sessionId: string;
       targets: ReviewFileTarget[];
       expectedRepoRoot?: string | null;
       ignoreWhitespace?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:discard-all', params),
     commit: (params: ReviewCommitRequest): Promise<ReviewCommitResult> =>
       ipcRenderer.invoke('git-review:commit', params),
@@ -6207,6 +6241,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sessionId: string;
       confirmForce?: ReviewPushConfirmForce;
       syncBeforePush?: boolean;
+      repoPath?: string | null;
     }): Promise<ReviewPushResult> => ipcRenderer.invoke('git-review:push', params),
   },
 

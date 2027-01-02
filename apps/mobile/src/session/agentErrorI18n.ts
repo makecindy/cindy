@@ -1,3 +1,4 @@
+import { appNotRunningI18nKey } from '@/device-link/appNotRunningCopy';
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { shouldExplainUnreadableAcpMedia } from '@cindy/maker-shared/message-presentation';
@@ -324,6 +325,8 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const attachmentKey = attachmentTransferErrorI18nKey(message);
   if (attachmentKey) return attachmentKey;
+  const appNotRunningKey = appNotRunningI18nKey(message);
+  if (appNotRunningKey) return appNotRunningKey;
   const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT|MEMBER_RELAY_RATE)\]/.exec(message)?.[1];
   if (limitReason) return `session.remoteError.REMOTE_AGENT_${limitReason}`;
   const parsed = parseAgentErrorCode(message);
@@ -345,6 +348,8 @@ export function remoteActionErrorI18nKey(message: string): string | null {
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
   const attachmentKey = attachmentTransferErrorI18nKey(message);
   if (attachmentKey) return attachmentKey;
+  const appNotRunningKey = appNotRunningI18nKey(message);
+  if (appNotRunningKey) return appNotRunningKey;
   if (message.includes('[REMOTE_AGENT_BUSY] [MEMBER_RELAY_RATE]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_RELAY_RATE';
   const code = parseAgentErrorCode(message)?.code;
   const key = code ? `session.remoteError.${code}` : null;

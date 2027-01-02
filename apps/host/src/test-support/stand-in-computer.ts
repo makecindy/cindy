@@ -13,8 +13,9 @@ export const STAND_IN_MEMBER = {
   limit: 4, weight: 1, paused: false,
 };
 export const THIS_COMPUTER = 'this-computer';
+export const standInOffline = (log: string) => log + '.offline';
 
-function hostedAgent(input: HostedStartInput, record: (text: string) => void): AgentSessionHandle {
+export function hostedAgent(input: Pick<HostedStartInput, 'hostSessionId' | 'kind'> & { options: { model: string } }, record: (text: string) => void): AgentSessionHandle {
   const items: AgentEvent[] = [];
   let wake: (() => void) | null = null, ended = false;
   const push = (event?: AgentEvent) => { if (event) items.push(event); else ended = true; wake?.(); wake = null; };
@@ -39,10 +40,14 @@ function hostedAgent(input: HostedStartInput, record: (text: string) => void): A
 }
 
 export function withStandInComputer(link: Link, options: { log: string; model: string; runsRoot: string }): Link {
+  const note = (kind: string, seen: object) => fs.appendFileSync(options.log, JSON.stringify({ kind, host: STAND_IN_COMPUTER, ...seen }) + '\n');
   const remote = createRemoteAgentHost({
     checkHostedReserve: async () => 'ok' as const, isAgentAvailable: () => true,
-    startHosted: async input => hostedAgent(input, text =>
-      fs.appendFileSync(options.log, JSON.stringify({ kind: 'answered', host: STAND_IN_COMPUTER, text }) + '\n')),
+    startHosted: async input => hostedAgent(input, text => note('answered', { text })),
+    async fastPolicy(_controller, { group, revision, allowFast }) {
+      note('fast', { group, allowFast });
+      return { revision, allowFast };
+    },
     isControllerAuthorized: controller => controller === THIS_COMPUTER,
     captureOwner: () => 'stand-in-owner', isOwnerCurrent: () => true, runsRoot: path.join(options.runsRoot, 'runs'),
   });
@@ -52,7 +57,9 @@ export function withStandInComputer(link: Link, options: { log: string; model: s
   const provider = { id: STAND_IN_MEMBER.providerId, name: 'Claude', source: 'builtin', auth: { method: 'oauth', native: 'claude' }, agents: ['claude-code'],
     connected: true, remoteInvocationEnabled: true, routing: { 'claude-code': {} },
     models: { 'claude-code': [{ id: options.model, name: 'Stand-in', contextWindow: 200_000, efforts: [], defaultEffort: null }] } };
-  const only = (peer: string) => { if (peer !== STAND_IN_COMPUTER) throw new Error('[DEVICE_LINK_NOT_CONNECTED] unknown computer'); };
+  const only = (peer: string) => {
+    if (peer !== STAND_IN_COMPUTER || fs.existsSync(standInOffline(options.log))) throw new Error('[DEVICE_LINK_NOT_CONNECTED] unknown computer');
+  };
   const stand = {
     getSelfDeviceId: () => THIS_COMPUTER,
     getKnownDeviceName: () => 'Mini',

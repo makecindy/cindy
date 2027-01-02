@@ -9,7 +9,7 @@ const runtime = vi.hoisted(() => ({
   receive: vi.fn(),
 }));
 const diagnosticLog = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: diagnosticLog }) }));
+vi.mock('@/lib/logger', () => ({ createLogger: () => ({ debug: diagnosticLog, info: vi.fn() }) }));
 vi.mock('../../../../shared/remoteDesktopDiagnostics', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../../shared/remoteDesktopDiagnostics')>()),
   desktopDiagnosticId: async () => 'hashed-session',

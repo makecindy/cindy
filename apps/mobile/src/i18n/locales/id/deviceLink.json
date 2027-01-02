@@ -116,6 +116,8 @@
     "taskBusyArchiveBlocked": "Tugas ini masih berjalan atau memiliki pekerjaan latar belakang. Hentikan dulu sebelum mengarsipkan.",
     "preconditionFailed": "Kondisi operasi berubah. Muat ulang lalu konfirmasi lagi.",
     "transient": "Jaringan atau komputer jarak jauh sementara tidak tersedia. Sinkronkan lagi nanti.",
+    "appNotRunning": "{{appName}} tidak berjalan di komputer itu. Buka di komputer tersebut.",
+    "agentAppNotRunning": "{{appName}} tidak berjalan di komputer yang menjalankan Agent. Buka di komputer tersebut.",
     "callFailed": "Panggilan jarak jauh tidak selesai. Coba lagi nanti.",
     "unclassified": "Tindakan ini tidak selesai. Coba lagi nanti.",
     "notFound": "Item itu sudah tidak ada. Kembali ke daftar dan muat ulang sebelum mencoba lagi."

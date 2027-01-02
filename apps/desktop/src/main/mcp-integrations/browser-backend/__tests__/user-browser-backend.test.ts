@@ -876,14 +876,23 @@ describe('UserBrowserBackend · 读取与动作', () => {
       });
       await vi.waitFor(() => expect(failing.jobs.at(-1)?.[1]).toMatchObject({ op: 'abort' }));
       expect(failing.jobs.some(([, payload]) => payload.op === 'finish')).toBe(false);
-      expect(
-        await call(b, {
-          action: 'upload',
-          targetId: 't1',
-          paths: ['/etc/hosts'],
-          __mcpSessionId: 's1',
-        }),
-      ).toMatchObject({ ok: false });
+      const allowed = pathMod.join(root, 'allowed');
+      await fsp.mkdir(allowed);
+      const restricted = backend(fake.control, async () => [allowed]);
+      await call(restricted, { action: 'tabs' });
+      const count = fake.jobs.length;
+      const denied = await call(restricted, {
+        action: 'upload', targetId: 't1', paths: [file], __mcpSessionId: 's1',
+      });
+      expect(denied).toMatchObject({
+        ok: false, errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST', data: { error: 'UPLOAD_PATH_NOT_ALLOWED' },
+        message: expect.stringContaining('任务工作目录'),
+      });
+      expect(JSON.stringify(denied)).not.toContain(file);
+      expect(await call(b, {
+        action: 'upload', targetId: 't1', paths: [file], query: { label: 'attachment' }, __mcpSessionId: 's1',
+      })).toMatchObject({ ok: false, data: { error: 'UPLOAD_TARGET_UNSUPPORTED' } });
+      expect(fake.jobs).toHaveLength(count);
     } finally {
       await fsp.rm(root, { recursive: true, force: true });
     }

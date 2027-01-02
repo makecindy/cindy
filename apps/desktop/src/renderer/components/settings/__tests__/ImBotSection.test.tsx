@@ -18,6 +18,7 @@ const authState = vi.hoisted(() => ({
 const officialFeishuVisible = vi.hoisted(() => ({ value: true }));
 const officialWecomVisible = vi.hoisted(() => ({ value: false }));
 const officialDingtalkVisible = vi.hoisted(() => ({ value: false }));
+const officialTaptapVisible = vi.hoisted(() => ({ value: false }));
 const officialShows = vi.hoisted(() => [] as unknown[]);
 const wechatState = vi.hoisted(() => ({ configured: false }));
 const telegramState = vi.hoisted(() => ({ configured: true }));
@@ -60,7 +61,8 @@ vi.mock('../HookConnectionsSection', () => ({
       const feishu = { ...visible, visible: officialFeishuVisible.value };
       const wecom = { ...visible, visible: officialWecomVisible.value };
       const dingtalk = { ...visible, visible: officialDingtalkVisible.value };
-      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, wecom, dingtalk, x: visible });
+      const taptap = { ...visible, visible: officialTaptapVisible.value };
+      onSummary?.({ slack: visible, telegram: visible, feishu, discord: visible, wecom, dingtalk, taptap, x: visible });
     }, [onSummary]);
     return show && show !== 'list' ? <div data-testid={`official-${show}`} /> : null;
   },
@@ -132,6 +134,7 @@ describe('ImBotSection', () => {
     officialFeishuVisible.value = true;
     officialWecomVisible.value = false;
     officialDingtalkVisible.value = false;
+    officialTaptapVisible.value = false;
     officialShows.length = 0;
     telegramState.configured = true;
     wechatState.configured = false;
@@ -295,6 +298,35 @@ describe('ImBotSection', () => {
     fireEvent.click(screen.getByText('settings.imBot.ways.official'));
     expect(screen.getByTestId('official-dingtalk')).toBeTruthy();
     expect(officialShows).toContain('dingtalk');
+  });
+
+  it('leaves TapTap out of the app list while its endpoint is not published', () => {
+    renderWithSearch();
+
+    expect(appRows()).toContain('discord');
+    expect(appRows()).not.toContain('taptap');
+  });
+
+  it('lists TapTap once published and offers only the official bot', () => {
+    officialTaptapVisible.value = true;
+    renderWithSearch();
+    const row = document.querySelector('[data-im-bot-app="taptap"]')!;
+    expect(row.textContent).toContain('settings.imBot.apps.taptap');
+    expect(row.textContent).toContain('settings.imBot.list.hint.taptap');
+    fireEvent.click(row);
+
+    expect(screen.queryByText('settings.imBot.ways.personalSetupTitle')).toBeNull();
+    fireEvent.click(screen.getByText('settings.imBot.ways.official'));
+    expect(screen.getByTestId('official-taptap')).toBeTruthy();
+    expect(officialShows).toContain('taptap');
+  });
+
+  it('opens the official TapTap page from its search result', () => {
+    officialTaptapVisible.value = true;
+    renderWithSearch('imBot.cindy.taptap');
+
+    expect(screen.getByTestId('official-taptap')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /^settings\.imBot\.apps\.taptap · settings\.imBot\.ways\.official/ })).toBeTruthy();
   });
 
   it('opens the official DingTalk (organization) page from its search result', () => {

@@ -8,6 +8,7 @@ import {
 } from '../appSessionState';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
 import type { MigrationHandoff } from './handoff';
+import type { MovedModelNote } from './moveRouteCore';
 import type { RestoredBindings, TaskMoveBindingsBundle } from './moveBindingsBundle';
 
 export interface IncomingMigration {
@@ -34,17 +35,22 @@ export interface IncomingMigration {
   };
   commitWriter?: { pid: number; nonce: string };
   workingDir: string;
-  workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string; sourceWorkingDir?: string }>;
+  workers?: Array<{
+    sessionId: string;
+    sourceSessionId: string;
+    workingDir: string;
+    sourceWorkingDir?: string;
+    note?: MovedModelNote;
+  }>;
   retainedWorkingDirs?: string[];
   selectedProject?: ProjectPlacement;
   newProject?: true;
   move?: IncomingMove;
 }
-export interface IncomingMove {
+export interface IncomingMove extends MovedModelNote {
   autoContinue: boolean;
   sourceDeviceName?: string;
   sourceWorkingDir?: string;
-  model?: { from: string; to: string };
   divided?: true;
   continued?: true;
   changesOnly?: { branch: string | null; push?: { remote: string; branch: string } };

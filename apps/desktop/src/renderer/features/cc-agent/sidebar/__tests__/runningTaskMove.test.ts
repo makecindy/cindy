@@ -95,7 +95,7 @@ it('waits for every member to finish its turn, then moves once and clears the pe
 it('stops the running members like the stop button and retries while the computer winds down', async () => {
   const move = vi.fn().mockRejectedValueOnce(new Error('running')).mockResolvedValue(undefined);
   const { onFailed } = request({ choice: 'stop', move });
-  expect(store.stop).toHaveBeenCalledExactlyOnceWith('worker', { keepQueue: true, pauseQueue: true });
+  expect(store.stop).toHaveBeenCalledExactlyOnceWith('worker', { keepQueue: true, pauseQueue: true, stopTrigger: 'move-task' });
   expect(getPendingLocalTaskMoveNotice('lead')).toBeNull();
   await vi.advanceTimersByTimeAsync(500);
   expect(move).toHaveBeenCalledOnce();

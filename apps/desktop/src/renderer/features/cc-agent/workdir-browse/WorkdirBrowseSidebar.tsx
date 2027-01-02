@@ -591,6 +591,8 @@ export function WorkdirBrowseSidebar({
                 return (
                   <DropdownMenuItem
                     key={project.projectKey}
+                    role="menuitemradio"
+                    aria-checked={active}
                     onSelect={() => handleSwitchProject(project)}
                   >
                     <span className="min-w-0 flex-1 truncate">{project.displayName}</span>

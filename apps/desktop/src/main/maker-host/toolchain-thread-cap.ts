@@ -43,16 +43,19 @@ const TOOLCHAIN_THREAD_VARIABLES = [
   'VITEST_MAX_FORKS', 'VITEST_MAX_THREADS', 'CARGO_BUILD_JOBS', 'GOMAXPROCS', 'RAYON_NUM_THREADS',
 ] as const;
 
+export function explicitToolchainThreads(localEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(TOOLCHAIN_THREAD_VARIABLES.flatMap((name) => {
+    const value = localEnv[name];
+    return value === undefined ? [] : [[name, value] as const];
+  }));
+}
+
 export function withLocalToolchainThreads(
   localEnv: NodeJS.ProcessEnv,
   caps: Record<string, string>,
 ): Record<string, string> {
   if (Object.keys(caps).length === 0) return {};
-  const explicit = TOOLCHAIN_THREAD_VARIABLES.flatMap((name) => {
-    const value = localEnv[name];
-    return value === undefined ? [] : [[name, value] as const];
-  });
-  return { ...caps, ...Object.fromEntries(explicit) };
+  return { ...caps, ...explicitToolchainThreads(localEnv) };
 }
 
 export function localCommandThreadCapEnv(localEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {

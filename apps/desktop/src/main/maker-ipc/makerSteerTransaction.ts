@@ -25,6 +25,7 @@ import { markSharedGuestSteer } from '../maker-host/sharedGuestTurnRegistry.js';
 import { resolveExecutionActorFromTurnContext } from '../policy/executionPolicyBridgeCore.js';
 import { buildClientEnvironmentNote, isDeviceInputSource, DEVICE_INPUT_ORIGIN, type DeviceInputOrigin, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
+import { QUEUED_EXECUTION_SOURCE, type QueuedExecutionSource } from './queuedInputOrigin.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
 import { buildVoiceDictationInputNote } from '@cindy/maker-shared/message-source';
 import { buildUiLanguageErrorNote, turnClassicalStyleFromSendOpts, turnUiLanguageFromSendOpts } from './uiLanguageErrorNote.js';
@@ -98,7 +99,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       sourcePlugin?: unknown;
       sharedTaskAuthor?: unknown;
       feishuGuestScope?: unknown;
+      peerInbox?: unknown;
       channelGuestInput?: true;
+      readonly [QUEUED_EXECUTION_SOURCE]?: QueuedExecutionSource;
       expectedClearBoundaryMs?: number | null;
       expectedInputGeneration?: number;
       expectedTurnSession?: object;
@@ -332,14 +335,17 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       const steerOriginKind = typeof (so.sourceOrigin as { kind?: unknown } | undefined)?.kind === 'string'
         ? (so.sourceOrigin as { kind: string }).kind
         : undefined;
+      const executionSource = so[QUEUED_EXECUTION_SOURCE];
       const executionActor = resolveExecutionActorFromTurnContext({
         sessionId,
         sharedTaskGuest: Boolean(so.sharedTaskAuthor),
+        peerInboxGuest: Boolean(so.peerInbox),
         feishuGuest: Boolean(so.feishuGuestScope),
         channelGuest: so.channelGuestInput === true,
-        originKind: steerOriginKind,
-        sourcePlugin: Boolean(so.sourcePlugin),
-        forwardedRequest: Boolean(so[FORWARDED_REQUEST_RECEIPT]),
+        originKind: executionSource?.originKind ?? steerOriginKind,
+        autoResume: executionSource?.autoResume === true,
+        sourcePlugin: Boolean(so.sourcePlugin) || executionSource?.sourcePlugin === true,
+        forwardedRequest: Boolean(so[FORWARDED_REQUEST_RECEIPT]) || executionSource?.forwardedRequest === true,
         fromMobileClient: so.fromMobileClient === true,
       });
       if (handoffPhase) handoffPhase.engineHandoffEntered = true;

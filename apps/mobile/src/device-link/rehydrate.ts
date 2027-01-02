@@ -1,4 +1,5 @@
 import type { Topic } from '@cindy/device-link';
+import { recoveryTopicOrder } from './foregroundRecovery';
 import type { RehydratePlan } from '@/device-link/topicRegistry';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import { SnapshotReadSupersededError } from '@/device-link/sessionSnapshotSingleFlight';
@@ -150,8 +151,11 @@ export async function rehydrateDeviceLinkPeer(
 
   if (deps.waitForEarlierReads && !await deps.waitForEarlierReads()) return { linkOpened, transientFailures };
 
-  for (const topic of plan.topics.filter((topic) => topic !== 'sessions')) {
+  let remaining = plan.topics.filter((topic) => topic !== 'sessions');
+  while (remaining.length > 0) {
     if (deps.isCancelled?.()) return { linkOpened, transientFailures };
+    remaining = recoveryTopicOrder(plan.deviceId, remaining);
+    const topic = remaining.shift()!;
     const sessionId = readSessionTopic(topic);
     if (sessionId) {
       if (deps.hasTopic && !deps.hasTopic(plan.deviceId, topic)) continue;

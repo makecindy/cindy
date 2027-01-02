@@ -88,6 +88,19 @@ it.each([
   await expect(api[method](params)).rejects.toBe(failure);
 });
 
+it('routes detached docx previews through read-docx-preview', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const filePath = path.resolve('report.docx');
+  const data = { blocks: [{ kind: 'paragraph', text: 'hello' }], truncated: false };
+  expect(api.readDocxPreview).toBeTypeOf('function');
+  bridge.invoke.mockClear().mockResolvedValueOnce(data);
+  await expect(api.readDocxPreview({ filePath })).resolves.toBe(data);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('read-docx-preview', { filePath });
+  bridge.invoke.mockRejectedValueOnce(new Error('read failed'));
+  await expect(api.readDocxPreview({ filePath })).rejects.toThrow('read failed');
+});
+
 it('lists last-turn changes in detached reviews without exposing mutations', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];

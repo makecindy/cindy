@@ -1095,6 +1095,32 @@ describe('BotChannelsPage unified Settings handover and legacy preload compatibi
     expect(mocks.navigate).toHaveBeenLastCalledWith('/settings?tab=im-bot&imApp=wecom');
   });
 
+  it('lists the handed-over official TapTap bot with the linked forum account', async () => {
+    installApi({ connections: [] });
+    Object.assign(window.electronAPI, {
+      hookControl: {
+        get: vi.fn(async () => ({
+          hook: {
+            enabled: false,
+            taptap: {
+              enabled: true,
+              status: 'connected',
+              companionBotId: 'bot-1',
+              binding: { state: 'confirmed', principalName: '示例玩家', principalId: '20001' },
+            },
+          },
+        })),
+        onStatusChanged: vi.fn(() => () => undefined),
+      },
+    });
+    render(<BotChannelsPage bot={mia} />);
+    const taptapRow = await screen.findByRole('button', { name: /settings\.imBot\.apps\.taptap/ });
+    expect(within(taptapRow).getByText('示例玩家')).toBeTruthy();
+    expect(within(taptapRow).getByText('bots.channels.status.connected')).toBeTruthy();
+    fireEvent.click(taptapRow);
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/settings?tab=im-bot&imApp=taptap');
+  });
+
   it('shows a single Settings redirect card when empty or when older preload APIs are absent', async () => {
     const api = installApi({ connections: [] });
     Object.assign(api, { add: undefined });

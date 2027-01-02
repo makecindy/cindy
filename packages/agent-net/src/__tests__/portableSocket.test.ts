@@ -615,6 +615,78 @@ it('resends a waiting link-open after its connection closes and the peer dials a
   } finally { client.stop(); }
 });
 
+it.each([
+  { name: 'resends it when the peer had used that connection', used: true, firstCopyAnswered: false, resent: true },
+  { name: 'keeps one link when the peer also answers the first copy', used: true, firstCopyAnswered: true, resent: true },
+  { name: 'leaves it to the losing channel of a simultaneous dial', used: false, firstCopyAnswered: false, resent: false },
+])('a link-open waiting on our own young connection when the peer dials in: $name', async ({ used, firstCopyAnswered, resent }) => {
+  const local = generateIdentity('b-local'), remote = generateIdentity('a-remote');
+  const { root, bootstrap } = createPrivateNetwork('Young connection redial', local);
+  const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
+  const device: DeviceView = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
+  const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [],
+    send() {}, presence() {}, onDatagram() {}, close() {} });
+  const remoteId = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const makeChannel = () => {
+    let receive: (bytes: Uint8Array) => void = () => undefined;
+    const send = vi.fn(), close = vi.fn();
+    const channel: PeerChannel = { remoteId, send, onData(handler) { receive = handler; }, onClose() {}, close, path: () => 'relay' };
+    const requests = () => send.mock.calls.map(([bytes]) => JSON.parse(Buffer.from(bytes).subarray(4).toString()) as { kind: string; id?: string })
+      .filter(frame => frame.kind === 'link-open' || frame.kind === 'invoke').map(frame => `${frame.kind}:${frame.id}`);
+    const reply = (frame: object) => {
+      const body = Buffer.from(JSON.stringify({ v: PROTOCOL_VERSION, dst: 'b-local', ...frame })), header = Buffer.alloc(4);
+      header.writeUInt32BE(body.length); receive(Buffer.concat([header, body]));
+    };
+    return { channel, close, requests, reply };
+  };
+  const own = makeChannel();
+  let incoming: (channel: PeerChannel) => void = () => undefined;
+  let socket!: AgentNetSocket;
+  const client = new DeviceLinkClient({ getWsUrl: () => 'ws://local-node.invalid', getToken: async () => 'unit-marker',
+    getHello: () => ({ deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+    createWebSocket: async () => {
+      socket = await AgentNetSocket.openWithBindings({
+        client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+          connect: async () => uplink },
+        userId: bootstrap.ownerCertificate.subject,
+        bindings: {
+          verifyCertificate,
+          createTransport: async (request) => { incoming = request.onIncoming; return { id: 'local', dial: {}, connect: async () => own.channel, close: async () => undefined }; },
+        },
+      });
+      return socket as never;
+    },
+    backoffOfflineLinkOpen: true, peerFailurePolicy: 'isolate-peer',
+    logger: { debug() {}, info() {}, warn() {}, error() {} } });
+  const accept = { appVersion: '1', allowlistHash: 'unit' };
+  try {
+    client.start(); await client.waitUntilOnline(1000);
+    await vi.waitFor(() => expect(socket.pathTo('a-remote')).toBe('relay'));
+    if (used) own.reply({ kind: 'presence-changed', payload: { deviceName: 'Remote', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } });
+    const opened = client.openLink('a-remote', {}, 4_000);
+    void opened.catch(() => undefined);
+    await vi.waitFor(() => expect(own.requests()).toHaveLength(1));
+    const open = own.requests()[0], id = open.slice('link-open:'.length);
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'written-invoke', dst: 'a-remote', payload: { channel: 'test:echo', args: [] } }));
+    const preferred = makeChannel();
+    incoming(preferred.channel);
+    expect(own.close).toHaveBeenCalledOnce();
+    expect(preferred.close).not.toHaveBeenCalled();
+    expect(preferred.requests()).toEqual(resent ? [open] : []);
+    if (firstCopyAnswered) own.reply({ kind: 'link-accept', id, payload: accept });
+    preferred.reply({ kind: 'link-accept', id, payload: accept });
+    await expect(opened).resolves.toMatchObject(accept);
+    const next = makeChannel();
+    incoming(next.channel);
+    expect(next.requests()).toEqual([]);
+    expect(preferred.requests()).toEqual(resent ? [open] : []);
+    const echoed = client.invoke('a-remote', { channel: 'test:echo', args: ['after'] });
+    await vi.waitFor(() => expect(next.requests()).toHaveLength(1));
+    next.reply({ kind: 'invoke-result', id: next.requests()[0].slice('invoke:'.length), payload: { ok: true, result: 'after' } });
+    await expect(echoed).resolves.toMatchObject({ ok: true, result: 'after' });
+  } finally { client.stop(); }
+});
+
 it('reports drain once each time the backlog falls back under the low watermark', async () => {
   const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
   const { root, bootstrap } = createPrivateNetwork('Drain watermark', local);
@@ -824,6 +896,46 @@ it('keeps presence on the session with a new peer and still sends the frame to a
     expect(presenceFrames('c-old')).toMatchObject([{ payload: { deviceId: 'a-local', busy: true } }]);
     expect(channels.get('b-new')!.send).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); socket.close(); }
+});
+
+it('reports a cancelled reply without closing a session whose authorization just lapsed', async () => {
+  const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+  const { root, bootstrap } = createPrivateNetwork('Cancelled reply', local);
+  const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, delegations: [],
+    devices: [{ name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [],
+      certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' }) }],
+    send() {}, presence() {}, onDatagram() {}, close() {} });
+  let toLocal!: (lane: 'control' | 'normal' | 'background', bytes: Uint8Array) => void;
+  const channel: PeerChannel = {
+    remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'), send() {}, onData() {}, onClose() {}, close: vi.fn(), path: () => 'relay', sessionBodies: true,
+    declareSessions() {}, onSessionCapable(handler) { handler(); }, sessionFeatures: () => [AGENT_NET_SESSION_V2],
+    sessionWire: () => ({ bufferedAmount: 0, write() {}, onData: (handler) => { toLocal = handler; }, openBody: () => null }),
+  };
+  const socket = await AgentNetSocket.openWithBindings({
+    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+      connect: async () => uplink },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: { verifyCertificate, createTransport: async () => ({ id: 'local', dial: {}, close: async () => undefined, connect: async () => channel }) },
+  });
+  const asked: string[] = [], dropped: string[] = [];
+  try {
+    socket.useSessions({ laneFor: () => 'normal', handlers: () => ({
+      onRequest: ({ id }) => { asked.push(id); }, onResultDropped: (id) => { dropped.push(id); } }) });
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+    await vi.waitFor(() => expect(socket.session('b-remote')).not.toBeNull());
+    const session = socket.session('b-remote')!;
+    const caller = new SessionLanes({ write: (lane, bytes) => toLocal(lane, bytes), deliver() {}, onError(error) { throw error; } });
+    caller.send('normal', 'request', { t: 'invoke', id: 'late', channel: 'maker:list', args: [] });
+    await vi.waitFor(() => expect(asked).toEqual(['late']));
+    caller.send('control', 'control', { t: 'cancel', id: 'late' });
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    const authorized = vi.spyOn(socket as unknown as { authorized(id: string): boolean }, 'authorized').mockReturnValue(false);
+    session.respond('late', { ok: true, result: null });
+    authorized.mockRestore();
+    expect(dropped).toEqual(['late']);
+    expect(session.closedReason).toBeNull();
+    expect(channel.close).not.toHaveBeenCalled();
+  } finally { socket.close(); }
 });
 
 it('opens body streams only to a peer that declared session v2, on a channel that reads them', async () => {

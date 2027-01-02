@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule } from '@cindy/maker-scheduler';
 
+import { toast } from '@/lib/toast';
 import { SchedulerPage } from '../SchedulerPage';
 
 const fixtures = vi.hoisted(() => ({
@@ -188,6 +189,21 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it('shows an automation as paused before the computer answers and as active again when the pause fails', async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<undefined>();
+  fixtures.pause.mockImplementationOnce(() => answer.promise);
+  render(<SchedulerPage />);
+  await user.click(screen.getByRole('button', { name: 'scheduler.detail.moreActionsAria' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'scheduler.button.disable' }));
+  expect(await screen.findAllByText('scheduler.cell.subtitlePaused')).not.toHaveLength(0);
+  expect(fixtures.refresh).not.toHaveBeenCalled();
+  await act(async () => { answer.reject(new Error('offline')); });
+  await waitFor(() => expect(screen.queryByText('scheduler.cell.subtitlePaused')).toBeNull());
+  expect(toast.error).toHaveBeenCalledOnce();
+  expect(fixtures.pause).toHaveBeenCalledExactlyOnceWith('daily');
 });
 
 describe('SchedulerPage arrow key navigation', () => {

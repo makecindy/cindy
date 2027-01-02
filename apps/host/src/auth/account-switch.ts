@@ -91,10 +91,12 @@ export interface HostAccountSwitcherDeps {
   readonly isLogoutInFlight: () => boolean;
   readonly isLoginCommitSealed: () => boolean;
   readonly hasActiveRuntime: () => boolean;
+  readonly hasSharedExecution?: () => boolean;
   readonly hasRunningTurns: () => boolean;
   readonly getCurrentAccount: () => HostActiveAccountInfo | null;
   readonly readProjectionBoundaryState: () => GhostSkillProjectionBoundaryState | null;
   readonly runBoundary: <T>(steps: {
+    shouldRun?: () => boolean;
     beforeDispose?: () => Promise<unknown> | unknown;
     dispose: () => Promise<void>;
     afterDispose: () => Promise<T>;
@@ -432,6 +434,11 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     return { pair, realm, metadata };
   }
 
+  function checkSharedExecution(check?: () => void) {
+    if (check) check();
+    else if (deps.hasSharedExecution?.()) throw new HostAccountError(RUNNING_TURNS_CONFIRMATION_REQUIRED, 409);
+  }
+
   async function commitAndActivateAccount(input: {
     store: RecoverableAuthStore;
     pair: AuthTokenPair;
@@ -441,6 +448,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     restoreLoggedOutAccount: boolean;
     hadRunningTurns: boolean;
     requireInterruptConfirm?: boolean;
+    checkSharedExecution?: () => void;
     interruptConfirmed?: boolean;
     previousAccount: HostActiveAccountInfo | null;
     previousSessionRaw: string | null;
@@ -659,10 +667,16 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
     if (await deps.isProfileHeld()) {
       throw new HostAccountError('HOST_PROFILE_IN_USE_BY_DESKTOP', 409);
     }
-    hadRunningTurns = deps.hasRunningTurns();
-    if (input.requireInterruptConfirm && hadRunningTurns && input.interruptConfirmed !== true) {
-      throw new HostAccountError(RUNNING_TURNS_CONFIRMATION_REQUIRED, 409);
-    }
+    const checkImpact = () => {
+      checkSharedExecution(input.checkSharedExecution);
+      const local = deps.hasRunningTurns();
+      if (input.requireInterruptConfirm && local && input.interruptConfirmed !== true) {
+        throw new HostAccountError(RUNNING_TURNS_CONFIRMATION_REQUIRED, 409);
+      }
+      hadRunningTurns = local || !!deps.hasSharedExecution?.();
+      return true;
+    };
+    checkImpact();
 
     if (!deps.hasActiveRuntime()) {
       await writeNextSessionAndOwner();
@@ -713,8 +727,15 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
 
     let outcome: BoundaryFinalization;
     let teardownErrors: unknown[] = [];
+    let rejectedBeforeStop = false;
     try {
       const { result: commitPhase, errors } = await deps.runBoundary<BoundaryCommitOutcome>({
+        shouldRun: () => {
+          rejectedBeforeStop = true;
+          checkImpact();
+          rejectedBeforeStop = false;
+          return true;
+        },
         beforeDispose: deps.beforeDispose,
         dispose: deps.disposeRuntime,
         afterDispose: async () => {
@@ -766,7 +787,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         );
       }
     } finally {
-      deps.resumeOwnerRequests?.();
+      if (!rejectedBeforeStop) deps.resumeOwnerRequests?.();
     }
 
     if (outcome.kind === 'success') {
@@ -791,6 +812,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
 
   async function switchAccount(input: {
     accountKey: unknown;
+    checkSharedExecution?: () => void;
     interruptConfirmed?: boolean;
   }): Promise<{ switched: boolean }> {
     const parsedKey = parseDesktopAccountKey(input.accountKey);
@@ -803,6 +825,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
       return { switched: false };
     }
 
+    checkSharedExecution(input.checkSharedExecution);
     const hadRunningTurns = deps.hasRunningTurns();
     if (hadRunningTurns && input.interruptConfirmed !== true) {
       throw new HostAccountError(RUNNING_TURNS_CONFIRMATION_REQUIRED, 409);
@@ -824,6 +847,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           restoreLoggedOutAccount: false,
           hadRunningTurns,
           requireInterruptConfirm: true,
+          checkSharedExecution: input.checkSharedExecution,
           interruptConfirmed: input.interruptConfirmed,
           previousAccount: current,
           previousSessionRaw,
@@ -839,6 +863,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
   }
 
   async function adoptCompletedLogin(input: {
+    checkSharedExecution?: () => void;
     outcome: Extract<{ status: 'ok' } & AuthTokenPair & { accountRefreshToken?: string | null }, { status: 'ok' }>;
     realm: AuthRegion;
     accountRefreshToken?: string | null;
@@ -870,6 +895,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
           realm: input.realm,
           accountRefreshToken: input.accountRefreshToken ?? input.outcome.accountRefreshToken ?? null,
           memberships: input.memberships ?? [input.outcome.membership],
+          checkSharedExecution: input.checkSharedExecution,
           restoreLoggedOutAccount: true,
           hadRunningTurns,
           previousAccount: current,

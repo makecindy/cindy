@@ -1151,3 +1151,221 @@ describe('MarketSourceManager source identity', () => {
     expect(JSON.stringify(logged)).not.toMatch(/SECRET|ghp_/);
   });
 });
+
+describe('Windows refresh failure diagnostics', () => {
+  const originalPlatform = process.platform;
+  const url = 'https://git.example.test/acme/private-plugins.git';
+  const source = { source: url, ref: 'secret-branch' };
+
+  function simulateWindows(gitDirectory?: string) {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    vi.stubEnv('PATH', gitDirectory ?? '');
+    vi.spyOn(os, 'homedir').mockReturnValue(path.join(path.parse(os.tmpdir()).root, 'cindy-unrelated-home'));
+  }
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  function failingGit(fail: (args: readonly string[], cwd?: string) => void) {
+    const state = { failing: false, calls: [] as string[][] };
+    const executor: GitExecutor = async (args, options) => {
+      state.calls.push([...args]);
+      if (state.failing) fail(args, options.cwd);
+      if (args[0] === '--version') return { stdout: 'git version 2.53.0.windows.1\n', stderr: '' };
+      if (args[0] === 'clone') writeMarketplace(String(args.at(-1)), 'hub', [{ rel: 'p', id: 'alpha' }]);
+      return { stdout: args[0] === 'rev-parse' ? 'abc123\n' : '', stderr: '' };
+    };
+    return { executor, state };
+  }
+
+  function refreshLog(): Record<string, unknown> {
+    const records = logged.filter((entry) => String((entry as unknown[])[0]).startsWith('marketplace refresh'));
+    expect(records).toHaveLength(1);
+    return (records[0] as unknown[])[1] as Record<string, unknown>;
+  }
+
+  const gitError = (fields: Record<string, unknown>) =>
+    Object.assign(new Error(`Command failed: git clone ${url}`), {
+      stderr: `fatal: '$GIT_DIR' too big for https://alice:ghp_SECRET@git.example.test/`, ...fields,
+    });
+
+  it('records the failed clone before cleanup without private values', async () => {
+    const root = makeRoot();
+    const programFiles = path.join(root, 'Program Files');
+    const gitDirectory = path.join(programFiles, 'Git', 'cmd');
+    fs.mkdirSync(gitDirectory, { recursive: true });
+    fs.writeFileSync(path.join(gitDirectory, 'git.exe'), '');
+    let target = '';
+    const { executor, state } = failingGit((args) => {
+      if (args[0] === 'fetch') throw gitError({ code: 1 });
+      if (args[0] !== 'clone') return;
+      target = String(args.at(-1));
+      fs.mkdirSync(path.join(target, '.git'), { recursive: true });
+      throw gitError({ code: 128, killed: false, signal: null });
+    });
+    const manager = makeManager(root, executor);
+    await manager.addSource({ ...source, sparsePaths: ['secret-folder'] });
+    logged.splice(0);
+    state.failing = true;
+    simulateWindows(gitDirectory);
+    vi.stubEnv('ProgramFiles', programFiles);
+
+    await expect(manager.refreshSource('hub')).rejects.toMatchObject({ code: 'MARKET_CLONE_FAILED' });
+
+    expect(refreshLog()).toEqual({
+      fallbackReason: 'update-checkout:MARKET_CLONE_FAILED',
+      code: 'MARKET_CLONE_FAILED',
+      gitVersion: '2.53.0.windows.1',
+      gitLocation: 'program-files',
+      gitPathBytes: Buffer.byteLength(path.join(gitDirectory, 'git.exe')),
+      gitDirSet: null,
+      gitDirBytes: null,
+      gitArgs: 'clone --filter=blob:none --no-checkout <redacted:2>',
+      outcome: 'exit',
+      exitCode: 128,
+      signal: null,
+      errorCode: null,
+      cwdKind: 'process',
+      cwdBytes: Buffer.byteLength(process.cwd()),
+      targetBytes: Buffer.byteLength(target),
+      targetState: 'present',
+      targetGitDirBytes: Buffer.byteLength(path.join(target, '.git')),
+      targetGitDirState: 'present',
+    });
+    expect(JSON.stringify(logged)).not.toMatch(/SECRET|alice|secret-|example\.test|private-plugins|too big/);
+    expect(JSON.stringify(logged)).not.toContain(JSON.stringify(root).slice(1, -1));
+    expect(fs.existsSync(target)).toBe(false);
+    expect((await manager.listSources())[0]).toMatchObject({ status: 'ok', pluginCount: 1 });
+  });
+
+  it.each([
+    ['exit', { code: 3221225786, killed: false, signal: null }, { exitCode: 3221225786, signal: null, errorCode: null }],
+    ['signal', { code: null, killed: false, signal: 'SIGKILL' }, { exitCode: null, signal: 'SIGKILL', errorCode: null }],
+    ['timeout', { code: null, killed: true, signal: 'SIGTERM' }, { exitCode: null, signal: 'SIGTERM', errorCode: null }],
+    ['git-not-found', { code: 'ENOENT' }, { exitCode: null, signal: null, errorCode: 'ENOENT' }],
+    ['error', { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, { exitCode: null, signal: null, errorCode: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }],
+  ])('distinguishes a clone that ended with %s', async (outcome, fields, expected) => {
+    const root = makeRoot();
+    const { executor, state } = failingGit((args) => {
+      if (args[0] === 'fetch' || args[0] === 'clone') throw gitError(fields);
+    });
+    const manager = makeManager(root, executor);
+    await manager.addSource(source);
+    logged.splice(0);
+    state.failing = true;
+    simulateWindows();
+
+    await expect(manager.refreshSource('hub')).rejects.toMatchObject({ code: 'MARKET_CLONE_FAILED' });
+    expect(refreshLog()).toMatchObject({
+      outcome, ...expected, gitLocation: 'not-found', gitPathBytes: null,
+      targetState: 'missing', targetGitDirState: 'missing',
+    });
+  });
+
+  it.each([
+    ['missing Git', gitError({ code: 'ENOENT' }), { outcome: 'git-not-found', errorCode: 'ENOENT' }],
+    ['a version check timeout', gitError({ code: null, killed: true, signal: 'SIGTERM' }), { outcome: 'timeout', signal: 'SIGTERM' }],
+  ])('records %s when the refresh stops before cloning', async (_label, error, expected) => {
+    const root = makeRoot();
+    const { executor, state } = failingGit(() => { throw error; });
+    const manager = makeManager(root, executor);
+    await manager.addSource(source);
+    logged.splice(0);
+    state.failing = true;
+    simulateWindows();
+
+    await expect(manager.refreshSource('hub')).rejects.toMatchObject({ code: 'MARKET_GIT_UNAVAILABLE' });
+    expect(refreshLog()).toMatchObject({
+      code: 'MARKET_GIT_UNAVAILABLE', gitVersion: null, gitLocation: 'not-found', gitArgs: '--version', ...expected,
+    });
+  });
+
+  it('names the later command that failed and the directory it ran in', async () => {
+    const root = makeRoot();
+    let cwd = '';
+    const { executor, state } = failingGit((args, dir) => {
+      if (args[0] === 'fetch') throw gitError({ code: 1 });
+      if (args[0] !== 'checkout') return;
+      cwd = String(dir);
+      throw gitError({ code: 1 });
+    });
+    const manager = makeManager(root, executor);
+    await manager.addSource(source);
+    logged.splice(0);
+    state.failing = true;
+    simulateWindows();
+
+    await expect(manager.refreshSource('hub')).rejects.toMatchObject({ code: 'MARKET_CLONE_FAILED' });
+    expect(refreshLog()).toMatchObject({
+      gitArgs: 'checkout --detach <redacted:1>', exitCode: 1, cwdKind: 'staging',
+      cwdBytes: Buffer.byteLength(cwd), targetBytes: Buffer.byteLength(cwd),
+      targetState: 'present', targetGitDirState: 'missing',
+    });
+  });
+
+  it('does not blame a missing Git when moving the finished clone fails', async () => {
+    const root = makeRoot();
+    const { executor, state } = failingGit((args) => {
+      if (args[0] === 'fetch') throw gitError({ code: 1 });
+      if (args[0] !== 'clone') return;
+      vi.spyOn(fs.promises, 'rename').mockRejectedValue(Object.assign(new Error('gone'), { code: 'ENOENT' }));
+    });
+    const manager = makeManager(root, executor);
+    await manager.addSource(source);
+    logged.splice(0);
+    state.failing = true;
+    simulateWindows();
+
+    await expect(manager.refreshSource('hub')).rejects.toMatchObject({ code: 'MARKET_CLONE_FAILED' });
+    expect(refreshLog()).toMatchObject({
+      gitArgs: null, outcome: 'error', errorCode: 'ENOENT', exitCode: null, cwdKind: null, cwdBytes: null, targetState: 'present',
+    });
+  });
+
+  it('keeps the original error, cleanup and cached version when diagnostics cannot be read', async () => {
+    const root = makeRoot();
+    let target = '';
+    const { executor, state } = failingGit((args) => {
+      if (args[0] === 'fetch') throw gitError({ code: 1 });
+      if (args[0] !== 'clone') return;
+      target = String(args.at(-1));
+      fs.mkdirSync(target, { recursive: true });
+      vi.spyOn(process, 'cwd').mockImplementation(() => { throw new Error('cwd is gone'); });
+      vi.spyOn(fs.promises, 'lstat').mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      vi.spyOn(fs.promises, 'stat').mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      throw gitError({ code: 128, stderr: 'Authentication failed' });
+    });
+    const manager = makeManager(root, executor);
+    await manager.addSource(source);
+    logged.splice(0);
+    state.failing = true;
+    simulateWindows(path.join(root, 'git'));
+
+    await expect(manager.refreshSource('hub')).rejects.toMatchObject({ code: 'MARKET_CLONE_AUTH_FAILED' });
+    expect(refreshLog()).toMatchObject({
+      exitCode: 128, cwdBytes: null, targetState: 'unknown', targetGitDirState: 'unknown', gitLocation: 'unknown',
+    });
+    vi.restoreAllMocks();
+    expect(fs.existsSync(target)).toBe(false);
+    expect((await manager.listSources())[0]).toMatchObject({ status: 'ok', pluginCount: 1 });
+  });
+
+  it('adds no Git command or log on a successful refresh', async () => {
+    const root = makeRoot();
+    const { executor, state } = failingGit(() => undefined);
+    const manager = makeManager(root, executor);
+    await manager.addSource(source);
+    logged.splice(0);
+    state.calls.splice(0);
+    simulateWindows();
+
+    await manager.refreshSource('hub');
+    expect(state.calls.map((args) => args[0])).toEqual(
+      ['--version', 'ls-remote', 'fetch', 'reset', 'rev-parse', 'rev-parse', 'ls-remote'],
+    );
+    expect(logged).toEqual([]);
+  });
+});

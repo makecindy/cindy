@@ -937,7 +937,10 @@ export const RightSidebarShell = memo(function RightSidebarShell({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+    <div
+      data-displayed-sidebar-tab={shellVisible ? activeTab?.id : undefined}
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden"
+    >
       {header}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
         {!contentReady || soloMode || !sessionId || !isPrimaryGroup ? null : tabs.length === 0 ? (

@@ -7,7 +7,7 @@ import {
 import { authorizedIMessageRoute, readBotImConnection } from './shared/botImConnectionStore.js';
 import { buildPersonalBotCommandMenu } from './shared/botCommands.js';
 import { imChatMembersAllowed } from './shared/chatSettingsStore.js';
-import { imCompanionSettingsKey } from './shared/guestGate.js';
+import { ensureImChatMembersSeeded, imCompanionSettingsKey } from './shared/guestGate.js';
 
 export function createWebhookReceivers(): BlueBubblesOptions['receiver'] {
   const receivers = new Map<string, LocalWebhookReceiver>();
@@ -63,6 +63,12 @@ export function createBotImTransports(host: IMHost, ports: BotTransportPorts) {
       return createFeishuIM(host, {
         secretKeyPrefix, ipc: false,
         guests: (chatId) => companionChatMembersAllowed('feishu', connectionId, chatId),
+        prepareGuests: async () => {
+          const record = read(connectionId);
+          if (record?.botContextId) {
+            await ensureImChatMembersSeeded('feishu', record.botContextId, record.botId, ports.check);
+          }
+        },
         shouldAnnounceLifecycle: ports.shouldAnnounceFeishuLifecycle,
         requestGuard: ports.feishuRequestGuard,
         directTopics: () => read(connectionId)?.feishuReply?.directTopics === true,

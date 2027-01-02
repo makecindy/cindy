@@ -66,10 +66,39 @@ export type InspectPdfFn = (input: {
   timeoutMs: number;
 }) => Promise<DocsPdfInspection>;
 
+export type SheetCell = string | number | boolean | null;
+
+export interface SheetRead {
+  rows: SheetCell[][];
+  totalRows: number;
+  totalColumns: number;
+  startColumn: number;
+  endColumn: number;
+  sheetName?: string;
+  sheetNames?: string[];
+  unavailableFormulaCells?: number;
+}
+
+export interface XlsxSheetWindow {
+  archive: Uint8Array;
+  sheetSelector?: string | number;
+  startRow: number;
+  maxRows: number;
+  startColumn: number;
+  maxColumns: number;
+}
+
+export interface ReadXlsxSheetInput extends XlsxSheetWindow {
+  timeoutMs: number;
+}
+
+export type ReadXlsxSheetFn = (input: ReadXlsxSheetInput) => Promise<SheetRead>;
+
 export interface DocsMcpDeps {
   writeDocsOutput?: WriteDocsOutputFn;
   renderHtmlToPdf?: RenderHtmlToPdfFn;
   inspectPdf?: InspectPdfFn;
+  readXlsxSheet?: ReadXlsxSheetFn;
   authorizeCall?: ToolCallAuthorizer;
   logger?: LiziMcpLogger;
 }

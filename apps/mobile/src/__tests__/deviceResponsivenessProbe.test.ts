@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import {
   DeviceLinkError,
   DL_SUBSCRIBE_CHANNEL,
@@ -23,6 +24,66 @@ import {
   settleDeviceSend,
   unresponsiveDevicesStore,
 } from '@/device-link/unresponsiveDevicesStore';
+
+it('gives the focused device one immediate DB check without allowing normal requests or skipping failed probe backoff', () => {
+  resetDeviceResponsivenessTracking();
+  const leave = focusRecoverySession('pc', 'shown');
+  try {
+    for (const id of ['pc', 'other']) {
+      for (let i = 0; i < 3; i++) settleDeviceSend(id, acquireDeviceSendSlot(id), 'timeout');
+    }
+    expect(isDeviceProbeDue('other')).toBe(false);
+    expect(isDeviceProbeDue('pc')).toBe(true);
+    expect(() => acquireDeviceSendSlot('pc')).toThrow(/unresponsive/);
+    const probe = acquireDeviceSendSlot('pc', undefined, { allowProbe: true });
+    expect(probe.decision).toBe('probe');
+    expect(() => acquireDeviceSendSlot('pc', undefined, { allowProbe: true })).toThrow(/unresponsive/);
+    settleDeviceSend('pc', probe, 'timeout');
+    expect(isDeviceProbeDue('pc')).toBe(false);
+    expect(unresponsiveDevicesStore.has('pc')).toBe(true);
+  } finally {
+    leave();
+    resetDeviceResponsivenessTracking();
+  }
+});
+
+it('publishes an immediately usable probe slot, keeps the circuit open on a handshake and ignores late timeouts after proof', () => {
+  resetDeviceResponsivenessTracking();
+  const leave = focusRecoverySession('pc', 'active');
+  const changes: boolean[] = [];
+  const off = unresponsiveDevicesStore.subscribe(() => changes.push(isDeviceProbeDue('pc')));
+  try {
+    const old = acquireDeviceSendSlot('pc');
+    for (let i = 0; i < 3; i++) settleDeviceSend('pc', acquireDeviceSendSlot('pc'), 'timeout');
+    expect(changes).toEqual([true]);
+    const probe = () => acquireDeviceSendSlot('pc', undefined, { allowProbe: true });
+    settleDeviceSend('pc', probe(), 'inconclusive');
+    expect(unresponsiveDevicesStore.has('pc')).toBe(true);
+    settleDeviceSend('pc', probe(), classifyDeviceSendSuccess(DEVICE_RESPONSIVENESS_PROBE_CHANNEL, true));
+    settleDeviceSend('pc', old, 'timeout');
+    for (let i = 0; i < 2; i++) settleDeviceSend('pc', acquireDeviceSendSlot('pc'), 'timeout');
+    expect(changes).toEqual([true, false]);
+    expect(unresponsiveDevicesStore.has('pc')).toBe(false);
+  } finally {
+    off();
+    leave();
+    resetDeviceResponsivenessTracking();
+  }
+});
+
+it('keeps delegated hosts on their existing probe schedule even while focused', () => {
+  resetDeviceResponsivenessTracking();
+  const id = sharedTaskHostPeer('11111111-1111-4111-8111-111111111111', 'host-1');
+  const leave = focusRecoverySession(id, 'active');
+  try {
+    for (let i = 0; i < 3; i++) settleDeviceSend(id, acquireDeviceSendSlot(id), 'timeout');
+    expect(unresponsiveDevicesStore.has(id)).toBe(true);
+    expect(isDeviceProbeDue(id)).toBe(false);
+  } finally {
+    leave();
+    resetDeviceResponsivenessTracking();
+  }
+});
 
 describe('DEVICE_RESPONSIVENESS_PROBE_CHANNEL 契约', () => {
   it('探测通道在 allowlist 内(被控端不会以 CHANNEL_NOT_ALLOWED 拒绝)', () => {

@@ -1476,6 +1476,75 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('settles a payload skip as cancelled without dispatching HTTP', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-payload-skip-'));
+    const before = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(buildDeps()).startSession({ sessionId: 'payload-skip', workingDir,
+        model: 'pi-test-model', permissionMode: 'bypassPermissions' });
+      const events: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle!.events()) {
+        events.push(event);
+        if (event.type === 'done') return event;
+      } })();
+      await handle.send({ type: 'user', content: 'Skip at payload.' }, {
+        [MODEL_REQUEST_CONTROL]: async input => (input.phase === 'payload' ? { skip: true } : {}),
+      });
+      expect((await done)?.data).toMatchObject({ status: 'cancelled' });
+      expect(events.filter(event => event.type === 'error')).toHaveLength(0);
+      expect(seenRequests.length).toBe(before);
+    } finally {
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks a plugin-rejected payload from dispatching, settles the turn as a control error, and recovers on an allowed turn', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-request-block-'));
+    const before = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(buildDeps()).startSession({ sessionId: 'request-block', workingDir,
+        model: 'pi-test-model', permissionMode: 'bypassPermissions' });
+      const events: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle!.events()) {
+        events.push(event);
+        if (event.type === 'done') return event;
+      } })();
+      await handle.send({ type: 'user', content: 'Block this reply.' }, {
+        [MODEL_REQUEST_CONTROL]: async input => {
+          if (input.phase !== 'payload') return {};
+          throw Object.assign(new Error('private block reason'), { action: 'block' });
+        },
+      });
+      expect((await done)?.data).toMatchObject({ status: 'failed' });
+      const errors = events.filter(event => event.type === 'error');
+      expect(errors).toHaveLength(1);
+      expect(JSON.stringify(errors[0])).toContain('Model request blocked by task plugin');
+      expect(JSON.stringify(errors)).not.toContain('private block reason');
+      expect(seenRequests.length).toBe(before);
+      const blockedAfter = before;
+      const allowedDone = (async () => { for await (const event of handle!.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'done') return event;
+      } })();
+      await handle.send({ type: 'user', content: 'Allowed reply.' }, {
+        [MODEL_REQUEST_CONTROL]: async input => {
+          if (input.phase !== 'payload') return {};
+          return { request: { ...input.request, max_tokens: 1234 } };
+        },
+      });
+      expect((await allowedDone)?.data).toMatchObject({ status: 'completed' });
+      const bodies = seenRequests.slice(blockedAfter).map(row => JSON.parse(row.body));
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0].max_tokens).toBe(1234);
+    } finally {
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps Learn commands out of the native catalog while preserving user input and explicit invocation', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-learn-catalog-'));
     const skill = path.join(REPO_ROOT, 'apps/desktop/resources/system-skills/learn/SKILL.md');

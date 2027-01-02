@@ -26,6 +26,7 @@ import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../f
 import type { DbClient } from '../DbClient.js';
 import { createDbClient } from '../DbClient.js';
 import { getInlineDbWorkerCode } from '../inlineDbWorkerCode.js';
+import { compactSessionToolResults } from '../../toolResultCompactionCore.js';
 import type { SkillUsageApplyMutationArgs } from '../tx/types.js';
 import * as currentDb from '../current.js';
 import { readAgentHandoffHistoryPage } from '../../agentHandoffHistory.js';
@@ -1355,6 +1356,111 @@ describe('db worker tx handlers', () => {
       }, { useInlineWorker });
     },
   );
+
+  it.each([false, true])(
+    'lets reads run between archived compaction batches and matches the single-pass result (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(async (client) => {
+        await seedToolResults(client, 'batched', 1_050);
+        await seedToolResults(client, 'single', 1_050);
+        const countCompacted = async () => (await client.queryOne<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM messages WHERE session_id = 'batched' AND content LIKE '{\"type\":\"tool_result_compacted\"%'",
+        ))!.n;
+
+        let settled = false;
+        const compacting = compactSessionToolResults({
+          client, sessionId: 'batched', drainWrites: async () => undefined,
+        }).finally(() => { settled = true; });
+        const observed: number[] = [];
+        while (!settled) observed.push(await countCompacted());
+        await compacting;
+        const total = await countCompacted();
+
+        expect(total).toBeGreaterThan(900);
+        expect(observed.some((count) => count > 0 && count < total)).toBe(true);
+
+        await client.tx('toolResults.compactSession', { sessionId: 'single', now: 1 });
+        expect(await readToolResults(client, 'batched')).toEqual(await readToolResults(client, 'single'));
+      }, { useInlineWorker });
+    },
+  );
+
+  it.each([false, true])(
+    'compacts deleted tasks in batches down to the earliest stored timestamp (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(async (client) => {
+        for (const sessionId of ['batched', 'single']) {
+          await seedToolResults(client, sessionId, 250);
+          await client.exec("UPDATE sessions SET status = 'deleted' WHERE id = ?", [sessionId]);
+          await client.exec('UPDATE messages SET created_at = ? WHERE id = ?', [Number.MIN_SAFE_INTEGER - 1, `${sessionId}-0`]);
+        }
+        await compactSessionToolResults({ client, sessionId: 'batched', drainWrites: async () => undefined });
+        await client.tx('toolResults.compactSession', { sessionId: 'single', now: 1 });
+
+        const batched = await readToolResults(client, 'batched');
+        expect(batched[0]).toMatchObject({ type: 'tool_result_compacted' });
+        expect(batched).toEqual(await readToolResults(client, 'single'));
+      }, { useInlineWorker });
+    },
+  );
+
+  it('resumes an interrupted archived compaction and leaves finished rows untouched', async () => {
+    await withClient(async (client) => {
+      await seedToolResults(client, 'resumed', 450);
+      await seedToolResults(client, 'single', 450);
+      let batches = 0;
+      const interrupted: DbClient = Object.create(client, {
+        tx: {
+          value: async (...args: Parameters<DbClient['tx']>) => {
+            batches += 1;
+            if (batches === 3) throw new Error('window closed');
+            return client.tx(...args);
+          },
+        },
+      });
+      await compactSessionToolResults({
+        client: interrupted, sessionId: 'resumed', drainWrites: async () => undefined,
+      });
+      const finished = (await client.query<{ id: string; content: string }>(
+        "SELECT id, content FROM messages WHERE session_id = 'resumed' AND content LIKE '{\"type\":\"tool_result_compacted\"%' ORDER BY id",
+      ));
+      expect(finished.length).toBeGreaterThan(100);
+      expect(finished.length).toBeLessThan(200);
+
+      await compactSessionToolResults({ client, sessionId: 'resumed', drainWrites: async () => undefined });
+      const after = new Map((await client.query<{ id: string; content: string }>(
+        "SELECT id, content FROM messages WHERE session_id = 'resumed'",
+      )).map((row) => [row.id, row.content]));
+      for (const row of finished) expect(after.get(row.id)).toBe(row.content);
+      await client.tx('toolResults.compactSession', { sessionId: 'single', now: 1 });
+      expect(await readToolResults(client, 'resumed')).toEqual(await readToolResults(client, 'single'));
+    });
+  });
+
+  it('stops compacting once the archived session is restored', async () => {
+    await withClient(async (client) => {
+      await seedToolResults(client, 'restored-midway', 450);
+      let batches = 0;
+      const restoring: DbClient = Object.create(client, {
+        tx: {
+          value: async (...args: Parameters<DbClient['tx']>) => {
+            const result = await client.tx(...args);
+            batches += 1;
+            if (batches === 1) await client.exec("UPDATE sessions SET status = 'active' WHERE id = 'restored-midway'");
+            return result;
+          },
+        },
+      });
+      await compactSessionToolResults({
+        client: restoring, sessionId: 'restored-midway', drainWrites: async () => undefined,
+      });
+      expect(batches).toBe(2);
+      const untouched = await client.queryOne<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM messages WHERE session_id = 'restored-midway' AND content LIKE '%plain output%'",
+      );
+      expect(untouched!.n).toBeGreaterThan(300);
+    });
+  });
 
   it.each([false, true])(
     'compacts SSH sessions and every local source while skipping restored sessions (inline=%s)',
@@ -6343,6 +6449,31 @@ function createMigratedTxDb(dbPath: string): void {
   } finally {
     db.close();
   }
+}
+
+async function seedToolResults(client: DbClient, sessionId: string, count: number): Promise<void> {
+  await seedSession(client, sessionId);
+  const card = JSON.stringify({ ok: true, xdt_card_id: 'card-1', output: 'x'.repeat(64) });
+  const image = JSON.stringify({
+    ok: true, xdt_image_urls: [`cindy-media://blobs/${'a'.repeat(64)}.png`], output: 'y'.repeat(12_000),
+  });
+  await client.exec(
+    `WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?)
+     INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, created_at)
+     SELECT ? || '-' || i, ? || '-' || i, ?, CASE WHEN i % 10 = 9 THEN 'assistant' ELSE 'tool_result' END,
+            CASE WHEN i % 50 = 3 THEN ? WHEN i % 50 = 7 THEN ? ELSE json_quote('plain output ' || i || ' ' || hex(zeroblob(300))) END,
+            'tool-' || i, 1000 + i / 7
+       FROM seq`,
+    [count, sessionId, sessionId, sessionId, card, image],
+  );
+  await client.exec("UPDATE sessions SET status = 'archived' WHERE id = ?", [sessionId]);
+}
+
+async function readToolResults(client: DbClient, sessionId: string): Promise<unknown[]> {
+  const rows = await client.query<{ content: string }>(
+    'SELECT content FROM messages WHERE session_id = ? ORDER BY created_at, rowid', [sessionId],
+  );
+  return rows.map((row) => JSON.parse(row.content.replace(/"compactedAt":\d+/, '"compactedAt":0')));
 }
 
 async function seedSession(

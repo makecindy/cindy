@@ -31,6 +31,8 @@ import {
   updatePool,
   writeAccountBindings,
 } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { subscriptionUsageFingerprint } from '../../../desktop/src/main/subscription-accounts/usageFingerprint.js';
+import { writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { ProviderGroupConfig } from '../../../desktop/src/shared/providerGroup.js';
@@ -48,13 +50,14 @@ import {
   type HostProviderGroupOwnerServices,
 } from './provider-group-owner.js';
 import { createHostProviderShareDeviceLinkInboundBridge } from './provider-share-device-link-inbound.js';
-import { createHostShareGroupGuestRuntime } from './provider-share-group-relay.js';
+import { createHostShareGroupGuestRuntime, type HostShareGroupSource } from './provider-share-group-relay.js';
 import {
   createHostProviderShareOwnerInbound,
   type OwnerInboundShareSession,
 } from './provider-share-owner-inbound.js';
 import { createHostSubscriptionAccounts } from './subscription-accounts.js';
 import { createSessionControlAdmission } from './wiring/services.js';
+import { quietFastPolicies } from '../test-support/quiet-fast-policies.js';
 
 const CLAUDE_MODEL = 'claude-fable-5-2';
 const OPENAI_MODEL = 'gpt-5';
@@ -257,7 +260,7 @@ async function createJointFixture(t: TestContext, options: {
   groupConfig?: ProviderGroupConfig;
   peerDeviceCatalog?: ProviderView[];
   memberAccountSwitchReply?: { ok: boolean; result?: unknown };
-  canSwitchPluginEngineAccount?: (providerId: string, hostSessionId: string, model: string, nativeSessionId?: string) => Promise<boolean>;
+  canSwitchPluginEngineAccount?: (providerId: string, hostSessionId: string, model: string, nativeSessionId?: string, reservePercent?: number) => Promise<boolean>;
 } = {}) {
   const cleanup = lifoCleanup(t);
   const sharedProviderId = options.sharedProviderId ?? 'anthropic';
@@ -321,6 +324,7 @@ async function createJointFixture(t: TestContext, options: {
       last_turn_ended_at INTEGER,
       source TEXT
     );
+    CREATE TABLE account_usage_snapshots (agent_kind TEXT PRIMARY KEY, snapshot TEXT NOT NULL, updated_at INTEGER NOT NULL);
   `);
   const dbClient = createDbClientForHandle({ db: dbHandle, drizzle: drizzle(dbHandle, { schema }) });
   setCurrentDbClient(dbClient, 'owner-a');
@@ -398,7 +402,9 @@ async function createJointFixture(t: TestContext, options: {
     claude: {
       refreshClaudeCliLoginStatus: async () => ({ loggedIn: false }),
       readClaudeCliPlanUsage: async () => null,
+      runClaudeCliLogin: async () => assert.fail('no Claude sign-in'),
     },
+    republish: async () => {}, codexAccounts: { loginCodexAccount: async () => assert.fail('no ChatGPT sign-in') }, codexBinary: () => null, profileDir: profile,
     codexHome: () => path.join(profile, 'codex-home'),
     legacyCodexProvider: () => ({ authenticated: true }),
     held: () => held,
@@ -474,6 +480,7 @@ async function createJointFixture(t: TestContext, options: {
   const owner = wireHostProviderGroupOwner(services, store, {
     ...accountPorts,
     codexRuntime: () => null,
+    fastPolicies: () => quietFastPolicies,
     nativeHistoryLink: () => null,
     deviceLink: () => deviceLink as never,
     isProfileHeld: () => held,
@@ -1010,6 +1017,101 @@ test('4: owner switch, profile hold, and disconnect/close invalidate groupRelay,
   );
   assert.equal(released, 1, 'disposing bridge mid-plan must release the reserved load lease');
   raceBridge.close();
+});
+
+test('5a: a replacement account is offered only while it is above the quota kept back, and never while that setting cannot be read', async t => {
+  const pluginReserves: Array<number | undefined> = [];
+  const f = await createJointFixture(t, {
+    sharedProviderId: 'openai',
+    groupConfig: { strategy: 'order', autoSwitch: true, members: [
+      { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'openai', paused: false, limit: 4, weight: 1 },
+    ] },
+    canSwitchPluginEngineAccount: async (_providerId, _hostSessionId, _model, _nativeSessionId, reservePercent) => {
+      pluginReserves.push(reservePercent);
+      return true;
+    },
+  });
+  const addAccount = async (name: string, usedPercent: number | null) => {
+    const id = `cindy-${accountOwnerPrefix()}-${randomUUID()}`;
+    const identity = `${name}@example.invalid`;
+    const accountKey = codexAccountDisplayKey(identity, name);
+    assert.ok(accountKey);
+    fs.mkdirSync(accountDirectory('openai', id), { recursive: true });
+    fs.writeFileSync(path.join(accountDirectory('openai', id), 'auth.json'), JSON.stringify({
+      auth_mode: 'chatgpt', account: { email: identity }, tokens: { access_token: `synthetic-${name}`, refresh_token: 'rt', account_id: name },
+    }));
+    await saveCodexModelSnapshot(id, accountKey, { confirmedAt: Date.now(),
+      models: [{ id: OPENAI_MODEL, name: OPENAI_MODEL, contextWindow: 128_000, efforts: [], defaultEffort: null }] }, () => true);
+    if (usedPercent !== null) await writeStoredAccountUsage('openai', id, {
+      limitId: 'codex', primary: { usedPercent, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3_600 }, secondary: null,
+      accountFingerprint: subscriptionUsageFingerprint('openai', { identity, accountKey }), updatedAt: Date.now(),
+    });
+    return { id, paused: false, limit: 4, weight: 1 };
+  };
+  const current = await addAccount('current', 100);
+  const fifteenLeft = await addAccount('fifteen-left', 85);
+  const neverRead = await addAccount('never-read', null);
+  const usePool = (...accounts: Array<typeof current>) => updatePool('openai', () => ({ ...defaultPool(), accounts }));
+  await usePool(current, fifteenLeft);
+  await writeAccountBindings(['task:hs'], 'openai', current.id, 'openai', () => {});
+
+  const accessFile = ownerScopedUserDataPath('remote-model-access.json');
+  fs.mkdirSync(path.dirname(accessFile), { recursive: true });
+  const PLUGIN = 'acp-plugin:demo:engine';
+  const keepBack = (shareReservePercent: unknown) => fs.writeFileSync(accessFile, JSON.stringify({ providers:
+    Object.fromEntries(['openai', PLUGIN].map(id => [id, { members: {}, shareReservePercent }])) }));
+  const canSwitch = (trust: 'guest' | 'owner', controllerReservePercent?: number, providerId = 'openai') => f.guestRuntime.canSwitchLocalAccount({
+    providerId, hostSessionId: 'hs', model: OPENAI_MODEL, trust, ...(controllerReservePercent ? { controllerReservePercent } : {}) });
+
+  keepBack(10);
+  assert.equal(await canSwitch('guest'), true);
+  assert.equal(await canSwitch('owner'), true);
+  assert.equal(await canSwitch('owner', 20), false, 'the larger of the two reserves counts for your own computers');
+  assert.equal(await canSwitch('guest', 20), true, 'a guest cannot change the reserve');
+  keepBack(20);
+  assert.equal(await canSwitch('guest'), false);
+  assert.equal(await canSwitch('owner', 10), false);
+
+  await usePool(current, neverRead);
+  assert.equal(await canSwitch('guest'), false, 'an account whose quota was never read is not a replacement while a reserve is kept');
+  keepBack(0);
+  assert.equal(await canSwitch('guest'), true);
+
+  await usePool(current, fifteenLeft);
+  keepBack(20);
+  assert.equal(await canSwitch('guest', undefined, PLUGIN), true);
+  assert.equal(await canSwitch('owner', 30, PLUGIN), true);
+  assert.deepEqual(pluginReserves, [20, 30]);
+
+  keepBack('unreadable');
+  assert.equal(await canSwitch('guest'), false);
+  assert.equal(await canSwitch('owner', 10), false);
+  assert.equal(await canSwitch('guest', undefined, PLUGIN), false);
+  assert.deepEqual(pluginReserves, [20, 30]);
+});
+
+test('5b: a group replaced while the reserve is being read is not used to look for another account', async t => {
+  await createJointFixture(t);
+  const asked: string[] = [];
+  const source = (name: string) => ({
+    identity: { name },
+    ownerScope: () => ({ isCurrent: () => true }),
+    readGroup: () => null,
+    canSwitchSubscriptionAccount: async () => { asked.push(name); return true; },
+  }) as unknown as HostShareGroupSource;
+  let current = source('first');
+  const runtime = createHostShareGroupGuestRuntime({
+    group: () => current, admit() {}, selfDeviceId: () => 'here-device', connect: () => { throw new Error('unused'); },
+  });
+  const canSwitch = () => runtime.canSwitchLocalAccount({ providerId: 'openai', hostSessionId: 'hs', model: OPENAI_MODEL });
+
+  const waiting = canSwitch();
+  current = source('second');
+
+  assert.equal(await waiting, false);
+  assert.deepEqual(asked, []);
+  assert.equal(await canSwitch(), true);
+  assert.deepEqual(asked, ['second']);
 });
 
 test('5: account quota exhaustion switches only between allowed accounts (respecting autoSwitch, paused, unauthenticated, disabled model, and plugin-engine gate)', async t => {

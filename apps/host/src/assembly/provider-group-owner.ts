@@ -50,7 +50,7 @@ export const HOST_PROVIDER_GROUP_OWNER_NOTES = {
   deviceAuthorization: '远端发起的轮次由 #24107 的设备授权（createHostProviderGroupDeviceAuthorization）把关，这里用属主自己的 deviceLink 建，执行前置口里不再接受外面给的授权。执行核心在每个检查点把 execute 入口的 input.source 原对象交给它。授权函数始终在，不再决定有没有执行来源：每次检查现取 device link，取不到就按 TASK_ACTION_AUTHORIZATION_EXPIRED 拒绝，所以 device link 晚就绪、置空或重建都不用重新装配，本机轮次不经授权。',
   gate: '执行核心只在显式生产门打开时才建（executionGateCore）：门在 openExecution 里先于前置口判定一次，没传门或门关着就回 undefined，前置口都不读；生产 main.ts 不传门。测试要执行核心时显式交一个打开的门。',
   prerequisites: '执行来源按 bundle 打开时现读（openExecution）：acquireAccount、sessionSwitch 和设备授权在每个 bundle 打开时读一次，运行时 hostRuntimeCore 的 moves 判断和执行核心用的是同一份。acquireAccount 取不到时这个 bundle 没有执行核心，不放行；下一个 bundle 再读。',
-  login: '登录命令核实成功后调 pool.loginVerified(provider, accountId)，对齐桌面 subscription-accounts/runtime.ts：按 quota-reset 作废该账号事实，混合池据此清这个账号位的冷却，同号重登也清。被动出现的 login 通知不清冷却，分配器不改。Host 目前没有登录命令（maker:subscription-accounts 对账号变更回 UNSUPPORTED_CAPABILITY），所以这个入口还没有调用方。',
+  login: '登录命令核实成功后调 pool.loginVerified(provider, accountId)，对齐桌面 subscription-accounts/runtime.ts：按 quota-reset 作废该账号事实，混合池据此清这个账号位的冷却，同号重登也清。被动出现的 login 通知不清冷却，分配器不改。Host 的登录命令（subscriptionAccountCommandsCore）登录成功或移除账号后，经 shareSubscriptionAccountUse 登记的 clearCooling 走同一条路清冷却。',
   accounts: '分组执行的账号分配（D3 createHostProviderGroupAccountAllocation）在这里接到三个注入口：accountFacts 工厂交给它包一层，池子拿到的事实来源就是分配器读的那一个；pool 的 allocator 与 memoryCooling、执行前置口的 acquireAccount 都取它的，调用方另给的 acquireAccount 不再使用。没有 pool 输入或账号事实工厂时池子不建，分配器收不到事实来源，acquireAccount 回 null，bundle 没有执行核心，失败即拒绝。分配器随属主关闭，在池子关闭之后关，属主关闭会等它把已排队的冷却清除写完（有上界）；换属主由它自己按属主作用域关旧建新，退役不关它。',
   inbound: '对端电脑的 provider-group:remote 由 store.remote.handler 交给 Host 设备链接登记一次；属主装配时接上按 bundle 取当前入站的来源，关闭时撤下。',
 } as const;
@@ -91,7 +91,7 @@ export type HostProviderGroupAccountFactsFactory = (owner: SubscriptionAccountFa
 export interface HostProviderGroupOwnerAccountAllocation {
   accountFacts(factory: HostProviderGroupAccountFactsFactory): HostProviderGroupAccountFactsFactory;
   readonly acquireAccount: HostProviderGroupExecutionPrerequisites['acquireAccount'];
-  canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void): Promise<boolean>;
+  canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void, reservePercent?: number): Promise<boolean>;
   readonly allocator: NonNullable<HostPoolSchedulingDeps['allocator']>;
   readonly memoryCooling: NonNullable<HostPoolSchedulingDeps['memoryCooling']>;
   close(): void | Promise<void>;
@@ -106,8 +106,8 @@ export interface HostProviderGroupShareExecutionPort {
 }
 
 export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringSources,
-  'hostUsageService' | 'goal' | 'companionShadow' | 'withAvailabilityPolicyMutation'> {
-  codexRuntime(): (NonNullable<ReturnType<ProviderGroupWiringSources['codexRuntime']>> & HostCodexHistorySource) | null;
+  'hostUsageService' | 'fastPolicies' | 'goal' | 'companionShadow' | 'withAvailabilityPolicyMutation'> {
+  codexRuntime(): HostCodexHistorySource | null;
   nativeHistoryLink(): HostNativeHistoryLink | null;
   deviceLink(): Link | null;
   isProfileHeld(): boolean;
@@ -441,7 +441,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
         },
       }),
       hostUsageService: activeSources.hostUsageService,
-      codexRuntime: activeSources.codexRuntime,
+      fastPolicies: activeSources.fastPolicies,
       ...(activeSources.goal ? { goal: activeSources.goal } : {}),
       ...(activeSources.companionShadow ? { companionShadow: activeSources.companionShadow } : {}),
     });
@@ -525,8 +525,8 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
         noteReshareDenied: (agentDeviceId: string, reshareKey: string) => activeReshare.noteDenied(agentDeviceId, reshareKey),
         reshareNeedsUpdate: (agentDeviceId: string) => activeReshare.needsUpdate(agentDeviceId),
         bindFastPolicy: bundle.command.dispatchFastPolicy,
-        canSwitchSubscriptionAccount: (providerId: string, hostSessionId: string, model: string, check: () => void) =>
-          activeSources.accounts?.canSwitchAccount?.(providerId, hostSessionId, model, check) ?? Promise.resolve(false),
+        canSwitchSubscriptionAccount: (providerId: string, hostSessionId: string, model: string, check: () => void, reservePercent: number) =>
+          activeSources.accounts?.canSwitchAccount?.(providerId, hostSessionId, model, check, reservePercent) ?? Promise.resolve(false),
       };
     },
     sync(): void {

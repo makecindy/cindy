@@ -1,3 +1,5 @@
+import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
+import { createTaskActionAuthorizer, getConfirmationAttachments } from '../taskActionAuthorization.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -78,10 +80,40 @@ async function seedBlob(sessionId: string | null, bytes: Buffer, ext = '.png') {
   return `cindy-media://blobs/${hash}${ext}`;
 }
 
-function insertSession(id: string, dir: string | null, remoteHostId: string | null = null) {
+function insertSession(
+  id: string,
+  dir: string | null,
+  remoteHostId: string | null = null,
+  clearedAt: number | null = null,
+) {
   sqlite
     .prepare('INSERT INTO sessions (id, working_dir, remote_host_id, status, cleared_at) VALUES (?, ?, ?, ?, ?)')
-    .run(id, dir, remoteHostId, 'active', null);
+    .run(id, dir, remoteHostId, 'active', clearedAt);
+}
+
+function insertUserMessageWithFiles(params: {
+  id: string;
+  sessionId: string;
+  files: Array<Record<string, unknown>>;
+  createdAt?: number;
+  rewindAt?: number | null;
+  agentMeta?: string | null;
+}) {
+  sqlite
+    .prepare(
+      'INSERT INTO messages (id, session_id, client_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    )
+    .run(
+      params.id,
+      params.sessionId,
+      `client-${params.id}`,
+      'user',
+      JSON.stringify({ text: '请把这个发到群里', images: [], files: params.files }),
+      null,
+      params.agentMeta ?? null,
+      params.createdAt ?? 1000,
+      params.rewindAt ?? null,
+    );
 }
 
 beforeEach(async () => {
@@ -239,14 +271,14 @@ describe('chatServerGroupAttachmentsCore', () => {
       'sess-1',
       true,
       { group_id: 'group-uuid', target_message_id: 'msg-1', attachments: ['deck.pdf'] },
-      { blobStore, resolveGroupName: async () => '产品研发群' },
+      { blobStore, resolveTarget: async () => ({ ok: true, groupName: '产品研发群', isExternal: false, threadTitle: '产品计划' }) },
     );
     expect(ok).toEqual({
       ok: true,
       summary: {
         groupName: '产品研发群',
         isExternal: false,
-        threadTitle: 'msg-1',
+        threadTitle: '产品计划',
         files: [{ name: 'deck.pdf', size: 16 }],
         totalBytes: 16,
       },
@@ -259,6 +291,717 @@ describe('chatServerGroupAttachmentsCore', () => {
       { blobStore },
     );
     expect(denied).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  });
+
+  it.each([false, true])('allows an external attachment with delegated scope %s', async delegated => {
+    await fs.writeFile(path.join(workDir, 'deck.pdf'), '%PDF-1.7');
+    const resolveTarget = vi.fn(async () => ({ ok: true as const, groupName: '合作群', isExternal: true }));
+    const confirm = vi.fn(async (_id: string, _tool: string, input: unknown) => {
+      expect(getConfirmationAttachments(input)).toMatchObject({ groupName: '合作群', isExternal: true });
+      return true;
+    });
+    const authorize = createTaskActionAuthorizer({
+      capture: async () => delegated ? { key: 'task', delegated, ownerInput: false, assertCurrent: async () => {} } : null,
+      confirm,
+      summarizeDirectGroupAttachments: (id, thread, args) =>
+        summarizeDirectGroupAttachments(id, thread, args, { blobStore: makeBlobStore(), resolveTarget }),
+    });
+    const send = vi.fn(async () => 'sent');
+    expect(await withToolCallAuthority(authorize, {
+      sessionId: 'sess-1', server: 'cindy_helper', tool: 'send_group_message',
+      args: { group_id: '合作群', attachments: ['deck.pdf'] },
+    }, send)).toBe('sent');
+    expect(resolveTarget).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    expect(confirm).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('warns for external or unknown destinations and never substitutes the message ID', async () => {
+    await fs.writeFile(path.join(workDir, 'deck.pdf'), '%PDF-1.7');
+    for (const target of [
+      { ok: true, groupName: '合作群', isExternal: true },
+      { ok: true, groupName: '合作群' },
+      { ok: false, errorCode: 'SERVICE_ERROR', message: 'unavailable' },
+    ] as const) {
+      const result = await summarizeDirectGroupAttachments('sess-1', true,
+        { group_id: '合作群', target_message_id: 'msg-1', attachments: ['deck.pdf'] },
+        { blobStore: makeBlobStore(), resolveTarget: async () => target });
+      expect(result).toMatchObject({ ok: true, summary: { groupName: '合作群', isExternal: true } });
+      expect(result).not.toHaveProperty('summary.threadTitle');
+    }
+  });
+
+  it.each(['GROUP_NOT_FOUND', 'GROUP_ARCHIVED', 'GROUP_DISSOLVED', 'TARGET_MESSAGE_UNAVAILABLE'])(
+    'preserves %s from the group service', async errorCode => {
+      await fs.writeFile(path.join(workDir, 'deck.pdf'), '%PDF-1.7');
+      const result = await summarizeDirectGroupAttachments('sess-1', true,
+        { target_message_id: 'msg-1', attachments: ['deck.pdf'] },
+        { blobStore: makeBlobStore(), resolveTarget: async () => ({ ok: false, errorCode, message: 'missing' }) });
+      expect(result).toMatchObject({ ok: false, errorCode });
+    },
+  );
+
+  it('allows outside-workspace files from current session active user messages with original display name and exact digest', async () => {
+    const pdfBytes = Buffer.from('%PDF-1.7\nquarterly-report-body\n');
+    const diskPath = path.join(outsideDir, 'raw-upload-01.pdf');
+    await fs.writeFile(diskPath, pdfBytes);
+    const realDiskPath = await fs.realpath(diskPath);
+    insertUserMessageWithFiles({
+      id: 'u-att-1',
+      sessionId: 'sess-1',
+      files: [{ path: diskPath, name: 'fallback-name.pdf', originalName: '季度汇总.pdf' }],
+      createdAt: 1000,
+    });
+    const blobStore = makeBlobStore();
+
+    const prepared = await prepareExplicitGroupAttachments(
+      {
+        sessionId: 'sess-1',
+        attachments: [diskPath, pathToFileURL(diskPath).href, realDiskPath],
+      },
+      { blobStore },
+    );
+
+    expect(prepared.attachments).toHaveLength(1);
+    expect(prepared.attachments[0]).toMatchObject({
+      name: '季度汇总.pdf',
+      category: 'file',
+      mimeType: 'application/pdf',
+      size: pdfBytes.length,
+    });
+    expect(prepared.summary).toEqual({
+      files: [{ name: '季度汇总.pdf', size: pdfBytes.length }],
+      totalBytes: pdfBytes.length,
+    });
+    const bytes = await prepared.attachments[0]!.readBytes!();
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(
+      createHash('sha256').update(pdfBytes).digest('hex'),
+    );
+
+    const summary = await summarizeDirectGroupAttachments(
+      'sess-1',
+      false,
+      { group_id: 'group-uuid', attachments: [diskPath] },
+      { blobStore, resolveTarget: async () => ({ ok: true, groupName: '内部研发群', isExternal: false }) },
+    );
+    expect(summary).toEqual({
+      ok: true,
+      summary: {
+        groupName: '内部研发群',
+        isExternal: false,
+        files: [{ name: '季度汇总.pdf', size: pdfBytes.length }],
+        totalBytes: pdfBytes.length,
+      },
+    });
+  });
+
+  it('sanitizes unsafe display names and supports local sessions without workingDir for authorized user attachments', async () => {
+    insertSession('no-workdir-sess', null);
+    const pdfBytes = Buffer.from('%PDF-1.7\nno-workdir');
+    const diskPath = path.join(outsideDir, 'disk-doc.pdf');
+    const unrelatedPath = path.join(outsideDir, 'unrelated.pdf');
+    await fs.writeFile(diskPath, pdfBytes);
+    await fs.writeFile(unrelatedPath, Buffer.from('%PDF-1.7\nunrelated'));
+    insertUserMessageWithFiles({
+      id: 'u-nw-1',
+      sessionId: 'no-workdir-sess',
+      files: [{ path: diskPath, originalName: '../escape.pdf', name: 'safe-report.pdf' }],
+      createdAt: 1000,
+    });
+    const blobStore = makeBlobStore();
+
+    const prepared = await prepareExplicitGroupAttachments(
+      { sessionId: 'no-workdir-sess', attachments: [diskPath] },
+      { blobStore },
+    );
+    expect(prepared.attachments).toHaveLength(1);
+    expect(prepared.attachments[0]?.name).toBe('safe-report.pdf');
+
+    await expect(
+      prepareExplicitGroupAttachments(
+        { sessionId: 'no-workdir-sess', attachments: [unrelatedPath] },
+        { blobStore },
+      ),
+    ).rejects.toMatchObject({ errorCode: 'ATTACHMENT_UNAVAILABLE' });
+
+    await expect(
+      prepareExplicitGroupAttachments(
+        { sessionId: 'no-workdir-sess', attachments: ['relative.pdf'] },
+        { blobStore },
+      ),
+    ).rejects.toMatchObject({ errorCode: 'ATTACHMENT_UNAVAILABLE' });
+  });
+
+  it('rejects other-session, rewound, pre-clear, excluded-meta, remote-session, and unrelated outside files without reading them', async () => {
+    insertSession('other-sess', workDir);
+    insertSession('cleared-sess', workDir, null, 2000);
+    insertSession('remote-user-att', workDir, 'ssh-host-1');
+
+    const otherPdf = path.join(outsideDir, 'other-session.pdf');
+    const rewoundPdf = path.join(outsideDir, 'rewound.pdf');
+    const preClearPdf = path.join(outsideDir, 'pre-clear.pdf');
+    const boundaryClearPdf = path.join(outsideDir, 'boundary-clear.pdf');
+    const postClearPdf = path.join(outsideDir, 'post-clear.pdf');
+    const guestPdf = path.join(outsideDir, 'guest.pdf');
+    const feishuGuestScopePdf = path.join(outsideDir, 'feishu-guest-scope.pdf');
+    const peerInboxPdf = path.join(outsideDir, 'peer-inbox.pdf');
+    const silentInputPdf = path.join(outsideDir, 'silent-input.pdf');
+    const delegatedPdf = path.join(outsideDir, 'delegated.pdf');
+    const pluginPdf = path.join(outsideDir, 'plugin.pdf');
+    const malformedMetaPdf = path.join(outsideDir, 'malformed-meta.pdf');
+    const unrelatedPdf = path.join(outsideDir, 'unrelated.pdf');
+    const remotePdf = path.join(outsideDir, 'remote-local.pdf');
+
+    for (const file of [
+      otherPdf,
+      rewoundPdf,
+      preClearPdf,
+      boundaryClearPdf,
+      postClearPdf,
+      guestPdf,
+      feishuGuestScopePdf,
+      peerInboxPdf,
+      silentInputPdf,
+      delegatedPdf,
+      pluginPdf,
+      malformedMetaPdf,
+      unrelatedPdf,
+      remotePdf,
+    ]) {
+      await fs.writeFile(file, Buffer.from('%PDF-1.7\nsecret'));
+    }
+
+    insertUserMessageWithFiles({
+      id: 'u-other',
+      sessionId: 'other-sess',
+      files: [{ path: otherPdf, name: 'other-session.pdf' }],
+    });
+    insertUserMessageWithFiles({
+      id: 'u-rewound',
+      sessionId: 'sess-1',
+      files: [{ path: rewoundPdf, name: 'rewound.pdf' }],
+      rewindAt: 1500,
+    });
+    insertUserMessageWithFiles({
+      id: 'u-guest',
+      sessionId: 'sess-1',
+      files: [{ path: guestPdf, name: 'guest.pdf' }],
+      agentMeta: JSON.stringify({ channelGuestInput: true }),
+    });
+    insertUserMessageWithFiles({
+      id: 'u-feishu-guest-scope',
+      sessionId: 'sess-1',
+      files: [{ path: feishuGuestScopePdf, name: 'feishu-guest-scope.pdf' }],
+      agentMeta: JSON.stringify({ feishuGuestScope: 'mutating' }),
+    });
+    insertUserMessageWithFiles({
+      id: 'u-peer-inbox',
+      sessionId: 'sess-1',
+      files: [{ path: peerInboxPdf, name: 'peer-inbox.pdf' }],
+      agentMeta: JSON.stringify({ peerInbox: { messageId: 'peer-msg-1' } }),
+    });
+    insertUserMessageWithFiles({
+      id: 'u-silent-input',
+      sessionId: 'sess-1',
+      files: [{ path: silentInputPdf, name: 'silent-input.pdf' }],
+      agentMeta: JSON.stringify({ silentInput: true }),
+    });
+    insertUserMessageWithFiles({
+      id: 'u-delegated',
+      sessionId: 'sess-1',
+      files: [{ path: delegatedPdf, name: 'delegated.pdf' }],
+      agentMeta: JSON.stringify({ origin: { kind: 'session', senderSessionId: 'peer-1' } }),
+    });
+    insertUserMessageWithFiles({
+      id: 'u-plugin',
+      sessionId: 'sess-1',
+      files: [{ path: pluginPdf, name: 'plugin.pdf' }],
+      agentMeta: JSON.stringify({ sourcePlugin: { pluginId: 'plug-1' } }),
+    });
+    insertUserMessageWithFiles({
+      id: 'u-malformed',
+      sessionId: 'sess-1',
+      files: [{ path: malformedMetaPdf, name: 'malformed-meta.pdf' }],
+      agentMeta: '{broken-json',
+    });
+    insertUserMessageWithFiles({
+      id: 'u-pre-clear',
+      sessionId: 'cleared-sess',
+      files: [{ path: preClearPdf, name: 'pre-clear.pdf' }],
+      createdAt: 1999,
+    });
+    insertUserMessageWithFiles({
+      id: 'u-boundary-clear',
+      sessionId: 'cleared-sess',
+      files: [{ path: boundaryClearPdf, name: 'boundary-clear.pdf' }],
+      createdAt: 2000,
+    });
+    insertUserMessageWithFiles({
+      id: 'u-post-clear',
+      sessionId: 'cleared-sess',
+      files: [{ path: postClearPdf, name: 'post-clear.pdf' }],
+      createdAt: 2001,
+    });
+    insertUserMessageWithFiles({
+      id: 'u-remote',
+      sessionId: 'remote-user-att',
+      files: [{ path: remotePdf, name: 'remote-local.pdf' }],
+      createdAt: 1000,
+    });
+
+    const blobStore = makeBlobStore();
+    const openSpy = vi.spyOn(fs, 'open');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    try {
+      for (const deniedPath of [
+        otherPdf,
+        rewoundPdf,
+        guestPdf,
+        feishuGuestScopePdf,
+        peerInboxPdf,
+        silentInputPdf,
+        delegatedPdf,
+        pluginPdf,
+        malformedMetaPdf,
+        unrelatedPdf,
+      ]) {
+        await expect(
+          prepareExplicitGroupAttachments({ sessionId: 'sess-1', attachments: [deniedPath] }, { blobStore }),
+        ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+      }
+
+      for (const clearedPath of [preClearPdf, boundaryClearPdf]) {
+        await expect(
+          prepareExplicitGroupAttachments({ sessionId: 'cleared-sess', attachments: [clearedPath] }, { blobStore }),
+        ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+      }
+
+      await expect(
+        prepareExplicitGroupAttachments({ sessionId: 'remote-user-att', attachments: [remotePdf] }, { blobStore }),
+      ).rejects.toMatchObject({ errorCode: 'ATTACHMENT_UNAVAILABLE' });
+
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      readFileSpy.mockRestore();
+    }
+
+    const postClearPrepared = await prepareExplicitGroupAttachments(
+      { sessionId: 'cleared-sess', attachments: [postClearPdf] },
+      { blobStore },
+    );
+    expect(postClearPrepared.attachments).toHaveLength(1);
+    expect(postClearPrepared.attachments[0]?.name).toBe('post-clear.pdf');
+  });
+
+  it('rejects session user attachments replaced by symlinks, hard links, or mutated/rewound before readBytes', async () => {
+    const targetSecret = path.join(outsideDir, 'target-secret.pdf');
+    const symlinkAtt = path.join(outsideDir, 'symlink-att.pdf');
+    const hardlinkAtt = path.join(outsideDir, 'hardlink-att.pdf');
+    const hardlinkTwin = path.join(outsideDir, 'hardlink-twin.pdf');
+    const mutatedAtt = path.join(outsideDir, 'mutated-att.pdf');
+    const swappedToSymlinkAtt = path.join(outsideDir, 'swapped-link-att.pdf');
+    const rewoundLaterAtt = path.join(outsideDir, 'rewound-later-att.pdf');
+    const hardlinkLaterAtt = path.join(outsideDir, 'hardlink-later-att.pdf');
+    const hardlinkLaterTwin = path.join(outsideDir, 'hardlink-later-twin.pdf');
+
+    await fs.writeFile(targetSecret, Buffer.from('%PDF-1.7\nsecret'));
+    await fs.symlink(targetSecret, symlinkAtt);
+    await fs.writeFile(hardlinkAtt, Buffer.from('%PDF-1.7\nhard'));
+    await fs.link(hardlinkAtt, hardlinkTwin);
+    await fs.writeFile(mutatedAtt, Buffer.from('%PDF-1.7\noriginal-content'));
+    await fs.writeFile(swappedToSymlinkAtt, Buffer.from('%PDF-1.7\nbefore-swap'));
+    await fs.writeFile(rewoundLaterAtt, Buffer.from('%PDF-1.7\nbefore-rewind'));
+    await fs.writeFile(hardlinkLaterAtt, Buffer.from('%PDF-1.7\nbefore-hardlink'));
+
+    insertUserMessageWithFiles({
+      id: 'u-sec-1',
+      sessionId: 'sess-1',
+      files: [
+        { path: symlinkAtt, name: 'symlink-att.pdf' },
+        { path: hardlinkAtt, name: 'hardlink-att.pdf' },
+        { path: mutatedAtt, name: 'mutated-att.pdf' },
+        { path: swappedToSymlinkAtt, name: 'swapped-link-att.pdf' },
+        { path: hardlinkLaterAtt, name: 'hardlink-later-att.pdf' },
+      ],
+      createdAt: 1000,
+    });
+    insertUserMessageWithFiles({
+      id: 'u-sec-rewind',
+      sessionId: 'sess-1',
+      files: [{ path: rewoundLaterAtt, name: 'rewound-later-att.pdf' }],
+      createdAt: 1001,
+    });
+
+    const blobStore = makeBlobStore();
+
+    await expect(
+      prepareExplicitGroupAttachments({ sessionId: 'sess-1', attachments: [symlinkAtt] }, { blobStore }),
+    ).rejects.toMatchObject({ errorCode: 'ATTACHMENT_UNAVAILABLE' });
+
+    await expect(
+      prepareExplicitGroupAttachments({ sessionId: 'sess-1', attachments: [hardlinkAtt] }, { blobStore }),
+    ).rejects.toMatchObject({ errorCode: 'ATTACHMENT_UNAVAILABLE' });
+
+    const preparedMutated = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [mutatedAtt] },
+      { blobStore },
+    );
+    await fs.writeFile(mutatedAtt, Buffer.from('%PDF-1.7\ntampered-content-xyz'));
+    await expect(preparedMutated.attachments[0]!.readBytes!()).rejects.toMatchObject({
+      message: 'ATTACHMENT_UNAVAILABLE',
+    });
+
+    const preparedSwapped = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [swappedToSymlinkAtt] },
+      { blobStore },
+    );
+    await fs.unlink(swappedToSymlinkAtt);
+    await fs.symlink(targetSecret, swappedToSymlinkAtt);
+    await expect(preparedSwapped.attachments[0]!.readBytes!()).rejects.toMatchObject({
+      message: 'ATTACHMENT_UNAVAILABLE',
+    });
+
+    const preparedHardlinkLater = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [hardlinkLaterAtt] },
+      { blobStore },
+    );
+    await fs.link(hardlinkLaterAtt, hardlinkLaterTwin);
+    await expect(preparedHardlinkLater.attachments[0]!.readBytes!()).rejects.toMatchObject({
+      message: 'ATTACHMENT_UNAVAILABLE',
+    });
+
+    const preparedRewound = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [rewoundLaterAtt] },
+      { blobStore },
+    );
+    sqlite.prepare('UPDATE messages SET rewind_at = 2000 WHERE id = ?').run('u-sec-rewind');
+    await expect(preparedRewound.attachments[0]!.readBytes!()).rejects.toMatchObject({
+      message: 'ATTACHMENT_UNAVAILABLE',
+    });
+
+    const inFlightAtt = path.join(outsideDir, 'in-flight-mutated.pdf');
+    await fs.writeFile(inFlightAtt, Buffer.from('%PDF-1.7\nin-flight-body-initial'));
+    insertUserMessageWithFiles({
+      id: 'u-sec-inflight',
+      sessionId: 'sess-1',
+      files: [{ path: inFlightAtt, name: 'in-flight-mutated.pdf' }],
+      createdAt: 1002,
+    });
+    const preparedInFlight = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [inFlightAtt] },
+      { blobStore },
+    );
+    const realInFlight = await fs.realpath(inFlightAtt);
+    const originalOpen = fs.open.bind(fs);
+    let mutatedDuringRead = false;
+    const openSpy = vi.spyOn(fs, 'open').mockImplementation(async (targetPath, flags, mode) => {
+      const handle = await originalOpen(targetPath, flags, mode);
+      if (String(targetPath) !== realInFlight || mutatedDuringRead) return handle;
+      const originalRead = handle.read.bind(handle);
+      let releaseRead!: () => void;
+      const paused = new Promise<void>(resolve => { releaseRead = resolve; });
+      let hitRead = false;
+      handle.read = (async (...args: Parameters<typeof handle.read>) => {
+        const result = await originalRead(...args);
+        if (!hitRead) {
+          hitRead = true;
+          mutatedDuringRead = true;
+          await fs.appendFile(inFlightAtt, '\nmutated-mid-read');
+          releaseRead();
+          await paused;
+        }
+        return result;
+      }) as typeof handle.read;
+      return handle;
+    });
+    try {
+      await expect(preparedInFlight.attachments[0]!.readBytes!()).rejects.toMatchObject({
+        message: 'ATTACHMENT_UNAVAILABLE',
+      });
+      expect(mutatedDuringRead).toBe(true);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('matches literal percent-encoded filenames by both bare path and file URL while preserving workspace symlink MIME behavior', async () => {
+    const percentPdf = path.join(outsideDir, 'Q1%20Report.pdf');
+    const percentBytes = Buffer.from('%PDF-1.7\npercent-literal');
+    await fs.writeFile(percentPdf, percentBytes);
+    insertUserMessageWithFiles({
+      id: 'u-percent-1',
+      sessionId: 'sess-1',
+      files: [{ path: percentPdf, originalName: 'Q1%20Report.pdf', name: 'Q1%20Report.pdf' }],
+      createdAt: 1000,
+    });
+
+    const targetWorkspacePdf = path.join(workDir, 'file.pdf');
+    const extensionlessLink = path.join(workDir, 'report');
+    await fs.writeFile(targetWorkspacePdf, Buffer.from('%PDF-1.7\nworkspace-target'));
+    await fs.symlink(targetWorkspacePdf, extensionlessLink);
+
+    const blobStore = makeBlobStore();
+    const byBarePath = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [percentPdf] },
+      { blobStore },
+    );
+    expect(byBarePath.attachments).toHaveLength(1);
+    expect(byBarePath.attachments[0]).toMatchObject({
+      name: 'Q1%20Report.pdf',
+      mimeType: 'application/pdf',
+      size: percentBytes.length,
+    });
+    expect(await byBarePath.attachments[0]!.readBytes!()).toEqual(percentBytes);
+
+    const byFileUrl = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [pathToFileURL(percentPdf).href] },
+      { blobStore },
+    );
+    expect(byFileUrl.attachments).toHaveLength(1);
+    expect(byFileUrl.attachments[0]?.name).toBe('Q1%20Report.pdf');
+
+    const workspacePrepared = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: ['report'] },
+      { blobStore },
+    );
+    expect(workspacePrepared.attachments).toHaveLength(1);
+    expect(workspacePrepared.attachments[0]).toMatchObject({
+      name: 'report',
+      category: 'file',
+      mimeType: 'application/octet-stream',
+    });
+
+    insertSession('sess-percent-pages', workDir);
+    const literalPdf = path.join(outsideDir, 'Page%20Doc.pdf');
+    const decodedPdf = path.join(outsideDir, 'Page Doc.pdf');
+    const warmCachePdf = path.join(outsideDir, 'warm-cache.pdf');
+    const literalBytes = Buffer.from('%PDF-1.7\nliteral-A');
+    const decodedBytes = Buffer.from('%PDF-1.7\ndecoded-B');
+    const warmBytes = Buffer.from('%PDF-1.7\nwarm-C');
+    await fs.writeFile(literalPdf, literalBytes);
+    await fs.writeFile(decodedPdf, decodedBytes);
+    await fs.writeFile(warmCachePdf, warmBytes);
+
+    insertUserMessageWithFiles({
+      id: 'u-pp-literal',
+      sessionId: 'sess-percent-pages',
+      files: [{ path: literalPdf, originalName: 'Page%20Doc.pdf', name: 'Page%20Doc.pdf' }],
+      createdAt: 1000,
+    });
+    insertUserMessageWithFiles({
+      id: 'u-pp-decoded',
+      sessionId: 'sess-percent-pages',
+      files: [{ path: decodedPdf, originalName: 'Page Doc.pdf', name: 'Page Doc.pdf' }],
+      createdAt: 1001,
+    });
+    for (let i = 1; i <= 48; i += 1) {
+      insertUserMessageWithFiles({
+        id: `u-pp-filler-${i}`,
+        sessionId: 'sess-percent-pages',
+        files: [{ path: path.join(outsideDir, `filler-${i}.pdf`), name: `filler-${i}.pdf` }],
+        createdAt: 1001 + i,
+      });
+    }
+    insertUserMessageWithFiles({
+      id: 'u-pp-warm',
+      sessionId: 'sess-percent-pages',
+      files: [{ path: warmCachePdf, originalName: 'warm-cache.pdf', name: 'warm-cache.pdf' }],
+      createdAt: 1100,
+    });
+
+    const coldLiteral = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-percent-pages', attachments: [literalPdf] },
+      { blobStore },
+    );
+    expect(coldLiteral.attachments).toHaveLength(1);
+    expect(coldLiteral.attachments[0]?.name).toBe('Page%20Doc.pdf');
+    expect(await coldLiteral.attachments[0]!.readBytes!()).toEqual(literalBytes);
+
+    const warmThenLiteral = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-percent-pages', attachments: [warmCachePdf, literalPdf] },
+      { blobStore },
+    );
+    expect(warmThenLiteral.attachments.map(item => item.name)).toEqual(['warm-cache.pdf', 'Page%20Doc.pdf']);
+    expect(await warmThenLiteral.attachments[1]!.readBytes!()).toEqual(literalBytes);
+  });
+
+  it('finds earlier session attachments past 2000 plain-text messages with empty files arrays and 55 newer file messages', async () => {
+    const olderPdf = path.join(outsideDir, 'older-report.pdf');
+    const olderBytes = Buffer.from('%PDF-1.7\nolder');
+    await fs.writeFile(olderPdf, olderBytes);
+    insertUserMessageWithFiles({
+      id: 'u-old-0',
+      sessionId: 'sess-1',
+      files: [{ path: olderPdf, originalName: '历史合同.pdf', name: 'older-report.pdf' }],
+      createdAt: 1000,
+    });
+    const insertMsg = sqlite.prepare(
+      'INSERT INTO messages (id, session_id, client_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const seedMany = sqlite.transaction(() => {
+      for (let i = 1; i <= 55; i += 1) {
+        insertMsg.run(
+          `u-newer-${i}`,
+          'sess-1',
+          `client-u-newer-${i}`,
+          'user',
+          JSON.stringify({
+            text: 'newer attachment',
+            images: [],
+            files: [{ path: path.join(outsideDir, `other-${i}.pdf`), name: `other-${i}.pdf` }],
+          }),
+          null,
+          null,
+          1000 + i,
+          null,
+        );
+      }
+      const emptyFilesEnvelope = JSON.stringify({ text: 'plain chat turn', images: [], files: [] });
+      for (let i = 1; i <= 2005; i += 1) {
+        insertMsg.run(
+          `u-plain-${i}`,
+          'sess-1',
+          `client-u-plain-${i}`,
+          'user',
+          emptyFilesEnvelope,
+          null,
+          null,
+          2000 + i,
+          null,
+        );
+      }
+    });
+    seedMany();
+
+    const prepared = await prepareExplicitGroupAttachments(
+      { sessionId: 'sess-1', attachments: [olderPdf] },
+      { blobStore: makeBlobStore() },
+    );
+    expect(prepared.attachments).toHaveLength(1);
+    expect(prepared.attachments[0]?.name).toBe('历史合同.pdf');
+    expect(await prepared.attachments[0]!.readBytes!()).toEqual(olderBytes);
+  });
+
+  it('preserves trailing whitespace in recorded attachment paths without authorizing trimmed sibling files', async () => {
+    const unattachedSibling = path.join(outsideDir, 'report.pdf');
+    const trailingSpacePath = `${unattachedSibling} `;
+    const unattachedBytes = Buffer.from('%PDF-1.7\nunattached-secret');
+    const trailingSpaceBytes = Buffer.from('%PDF-1.7\nattached-trailing-space');
+    await fs.writeFile(unattachedSibling, unattachedBytes);
+    insertUserMessageWithFiles({
+      id: 'u-trailing-1',
+      sessionId: 'sess-1',
+      files: [
+        { path: '   ', name: 'blank.pdf' },
+        { path: trailingSpacePath, originalName: 'report.pdf', name: 'report.pdf' },
+      ],
+      createdAt: 1000,
+    });
+
+    const blobStore = makeBlobStore();
+    const openSpy = vi.spyOn(fs, 'open');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    try {
+      await expect(
+        prepareExplicitGroupAttachments(
+          { sessionId: 'sess-1', attachments: ['   '] },
+          { blobStore },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'INVALID_ATTACHMENT' });
+      await expect(
+        prepareExplicitGroupAttachments(
+          { sessionId: 'sess-1', attachments: [unattachedSibling] },
+          { blobStore },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      readFileSpy.mockRestore();
+    }
+
+    if (process.platform !== 'win32') {
+      await fs.writeFile(trailingSpacePath, trailingSpaceBytes);
+      const byBarePath = await prepareExplicitGroupAttachments(
+        { sessionId: 'sess-1', attachments: [trailingSpacePath] },
+        { blobStore },
+      );
+      expect(byBarePath.attachments).toHaveLength(1);
+      expect(await byBarePath.attachments[0]!.readBytes!()).toEqual(trailingSpaceBytes);
+
+      const byFileUrl = await prepareExplicitGroupAttachments(
+        { sessionId: 'sess-1', attachments: [pathToFileURL(trailingSpacePath).href] },
+        { blobStore },
+      );
+      expect(byFileUrl.attachments).toHaveLength(1);
+      expect(await byFileUrl.attachments[0]!.readBytes!()).toEqual(trailingSpaceBytes);
+
+      const onlyTrimmedAttached = path.join(outsideDir, 'clean.pdf');
+      await fs.writeFile(onlyTrimmedAttached, Buffer.from('%PDF-1.7\nclean'));
+      await fs.writeFile(`${onlyTrimmedAttached} `, Buffer.from('%PDF-1.7\nunattached-space'));
+      insertUserMessageWithFiles({
+        id: 'u-clean-1',
+        sessionId: 'sess-1',
+        files: [{ path: onlyTrimmedAttached, originalName: 'clean.pdf', name: 'clean.pdf' }],
+        createdAt: 1001,
+      });
+      await expect(
+        prepareExplicitGroupAttachments(
+          { sessionId: 'sess-1', attachments: [`${onlyTrimmedAttached} `] },
+          { blobStore },
+        ),
+      ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+    }
+  });
+
+  it('rejects recorded attachment paths containing dot segments so lexical resolution cannot authorize another file', async () => {
+    const downloadsDir = path.join(outsideDir, 'downloads');
+    const otherRoot = path.join(outsideDir, 'other-root');
+    const otherSubdir = path.join(otherRoot, 'subdir');
+    await fs.mkdir(downloadsDir, { recursive: true });
+    await fs.mkdir(otherSubdir, { recursive: true });
+
+    const unattachedInDownloads = path.join(downloadsDir, 'secret-report.pdf');
+    const targetInOtherRoot = path.join(otherRoot, 'secret-report.pdf');
+    await fs.writeFile(unattachedInDownloads, Buffer.from('%PDF-1.7\nunattached-downloads-secret'));
+    await fs.writeFile(targetInOtherRoot, Buffer.from('%PDF-1.7\nother-root-target'));
+
+    const linkPath = path.join(downloadsDir, 'link');
+    if (process.platform !== 'win32') {
+      await fs.symlink(otherSubdir, linkPath);
+    }
+    const dotSegmentRecordedPath = `${linkPath}${path.sep}..${path.sep}secret-report.pdf`;
+    const curSegmentRecordedPath = `${downloadsDir}${path.sep}.${path.sep}secret-report.pdf`;
+    const trailingSepRecordedPath = `${unattachedInDownloads}${path.sep}`;
+    insertUserMessageWithFiles({
+      id: 'u-dot-seg-1',
+      sessionId: 'sess-1',
+      files: [
+        { path: dotSegmentRecordedPath, originalName: 'secret-report.pdf', name: 'secret-report.pdf' },
+        { path: curSegmentRecordedPath, originalName: 'secret-report.pdf', name: 'secret-report.pdf' },
+        { path: trailingSepRecordedPath, originalName: 'secret-report.pdf', name: 'secret-report.pdf' },
+      ],
+      createdAt: 1000,
+    });
+
+    const blobStore = makeBlobStore();
+    const openSpy = vi.spyOn(fs, 'open');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    try {
+      for (const candidate of [unattachedInDownloads, dotSegmentRecordedPath, curSegmentRecordedPath]) {
+        await expect(
+          prepareExplicitGroupAttachments({ sessionId: 'sess-1', attachments: [candidate] }, { blobStore }),
+        ).rejects.toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+      }
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      readFileSpy.mockRestore();
+    }
   });
 
   it('collects scheduled turn-generated images, deliver_files outputs, and workspace links while deduplicating', async () => {

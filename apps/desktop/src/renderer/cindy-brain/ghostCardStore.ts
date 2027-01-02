@@ -372,7 +372,10 @@ async function recoverGhostCardPending(): Promise<boolean> {
   }
 }
 
-export async function refreshGhostCardPending(targetCallId?: string): Promise<boolean> {
+export async function refreshGhostCardPending(
+  targetCallId?: string,
+  onTargetView?: (view: GhostCardPendingView | undefined) => void,
+): Promise<boolean> {
   const ghosts = window.electronAPI?.ghosts;
   if (!ghosts?.getCardPendingSnapshot || (targetCallId !== undefined && !ghosts.onCardPending)) return false;
   const owner = getDataOwnerGeneration();
@@ -383,6 +386,7 @@ export async function refreshGhostCardPending(targetCallId?: string): Promise<bo
     if (!pendingSnapshotReads.has(superseded) || !isDataOwnerGenerationCurrent(owner) || !views) return false;
     if (targetCallId !== undefined) {
       const view = views[targetCallId];
+      onTargetView?.(view);
       if (!view?.label || !isGhostCardPendingLocking(view)) return false;
       if (!superseded.has(targetCallId) && storeCardPending(targetCallId, view, superseded)) bump();
       return true;

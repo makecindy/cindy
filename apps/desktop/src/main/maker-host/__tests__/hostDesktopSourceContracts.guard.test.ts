@@ -247,6 +247,14 @@ describe('remote text production wiring', () => {
   });
 });
 
+describe('remote reserve production wiring', () => {
+  it('lets Desktop and Host load the model catalog before giving up on a saved reserve', () => {
+    expect(call(read(desktopIndex), 'installRemoteAgentHost(')).toMatch(/refreshModelCatalog:\(\)=>refreshAutoModelGroupRoutes\(\)[,}]/);
+    expect(call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting('))
+      .toContain('requireInheritedReserve:id=>requireInheritedAutoReservePercent(id,()=>hostModelGroups.refresh())');
+  });
+});
+
 describe('Host main.ts wiring', () => {
   it('resumes interrupted invitations only after credentials and chat connections are attached', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -332,10 +340,16 @@ describe('Host main.ts wiring', () => {
     const stopBoundary = call(stop, 'finishHostShutdown(');
     assert.ok(stopBoundary.startsWith('finishHostShutdown(ownerBoundary,server,{'));
     assert.ok(stopBoundary.includes('handoff:()=>beginHostOwnerHandoff()'));
+    const prepare = call(stopBoundary, 'prepare:asyncerrors=>{');
+    assert.ok(stop.indexOf('const remoteDesktopClosed = hostRemoteDesktop?.close(remoteDesktopCloseLimitMsForStop(owner));') < stop.indexOf('finishHostShutdown('));
+    assert.ok(prepare.includes('constsettled=awaitPromise.allSettled([startup,remoteDesktopClosed,'), 'a clean exit waits for remote desktop to finish writing');
+    assert.ok(prepare.includes("errors.push(...settled.filter(result=>result.status==='rejected').map(result=>result.reason));"));
     const dispose = call(stopBoundary, 'dispose:async()=>{');
     const reap = dispose.indexOf('reapCodexToolTreesSync();');
-    const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerGroupCutover.close]){try{awaitclose();}');
+    const writers = dispose.indexOf('constexitWritesFinished=hostExitWrites.close(remoteDesktopCloseLimitMsForStop(owner));');
+    const closing = dispose.indexOf('for(constcloseof[disposeOwnerRuntime,providerGroupCutover.close,exitWritesFinished]){try{awaitclose();}');
     assert.ok(reap > 0 && closing > reap, 'the account runtime stops first, then the process-wide owners, all before the sign-out is committed');
+    assert.ok(writers > reap && writers < closing, 'a clean exit waits for everything that still writes to the profile');
     assert.equal(stopBoundary.split('disposeOwnerRuntime').length - 1, 1);
     const shutdownBoundary = call(shutdown, 'runOwnerBoundary(');
     assert.ok(shutdownBoundary.startsWith('runOwnerBoundary(boundary,{beforeDispose:async()=>{'));
@@ -347,7 +361,7 @@ describe('Host main.ts wiring', () => {
     const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
     assert.match(handoff, /beginAppSessionBoundary\(\);[\s\S]*await withNativeSkillHandoff\(/);
     const server = read(path.join(hostSrc, 'server.mjs'));
-    const httpLogout = server.slice(server.indexOf('  const logout = () => {'), server.indexOf('  const server = createServer('));
+    const httpLogout = server.slice(server.indexOf('  const logout = ('), server.indexOf('  const server = createServer('));
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') > 0);
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') < httpLogout.indexOf('deps.platformClient?.()?.close()'));
   });
@@ -450,6 +464,11 @@ describe('Host main.ts wiring', () => {
     const tailer = "setCcDebugTailingEnabled(process.env.XDT_CC_DEBUG_NET === '1');";
     assert.ok(bootstrap.includes(tailer));
     assert.ok(main.indexOf(tailer) > main.indexOf("initLogger({ userDataDir: profileDir, isPackaged: true, logDir: path.join(profileDir, 'logs') });"));
+  });
+
+  it('hands the received shares to the device link, which offers them in the model picker', () => {
+    const link = call(read(path.join(hostSrc, 'main.ts')), 'createHostDeviceLink(');
+    assert.match(link, /,modelCatalog:sharedModelSource\.modelCatalog,/);
   });
 
   it('gives the input queue the gateway key rejection entry', () => {
@@ -1963,7 +1982,9 @@ describe('Desktop provider writers', () => {
       'assembly/device-link-settings-observation-runtime.ts', 'assembly/provider-share-boundary.ts',
       'assembly/settings-observation-links.ts', 'device-link/settingsObservationLinksCore.ts',
     ],
-    onHostMainWindowConnected: ['assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts'],
+    onHostMainWindowConnected: [
+      'assembly/remote-desktop.ts', 'assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts',
+    ],
   };
 
   function hostShareBoundaryProblem(rawFiles: ReadonlyMap<string, string>): string | null {

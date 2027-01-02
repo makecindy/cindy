@@ -34,25 +34,27 @@ export function assembleAtContext(ctx: HostAssemblyContext, request?: HostIpcHan
   return {
     async scan(kind: unknown, input: unknown) {
       const ownerId = owner.dataOwnerId;
-      if (!request || !ownerId) return service.scan(kind, input, check);
-      const checkReply = () => {
-        request.signal.throwIfAborted();
-        request.assertCallerAuthorized?.();
-        if (ctx.localDbAdmission.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(owner, ctx.localDbAdmission.readOwnerStamp())) {
-          throwIpcError('OWNER_CHANGED', 'Active account changed');
-        }
-        checkDatabase();
-      };
+      if ((!request && !caller) || !ownerId) return service.scan(kind, input, check);
+      const checkReply = request
+        ? () => {
+            request.signal.throwIfAborted();
+            request.assertCallerAuthorized?.();
+            if (ctx.localDbAdmission.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(owner, ctx.localDbAdmission.readOwnerStamp())) {
+              throwIpcError('OWNER_CHANGED', 'Active account changed');
+            }
+            checkDatabase();
+          }
+        : check;
       const findWorktree = (dir: string, guard: () => void) => findAtResourceWorktree(ctx.profileDir, dir, ownerId,
         id => sessions.readSession(id, { allowInactive: true }), guard);
-      const localService = createHostAtContext({ ...sessions, async registeredRoots(dir, guard) {
+      const worktreeService = createHostAtContext({ ...sessions, async registeredRoots(dir, guard) {
         const projects = await listAtResourceProjectRoots(dir, guard);
         if (projects.length) return projects;
         const grant = await findWorktree(dir, guard);
-        return grant ? [{ ...grant.root, prepareReply: () => grant.prepareReply(checkReply) }] : [];
+        return grant ? [{ ...grant.root, managedWorktree: true, prepareReply: () => grant.prepareReply(checkReply) }] : [];
       } });
-      return localService.scan(kind, input, check,
-        request.checkBeforeReply && { check: checkReply, register: request.checkBeforeReply });
+      return worktreeService.scan(kind, input, check,
+        request?.checkBeforeReply && { check: checkReply, register: request.checkBeforeReply });
     },
     usage: (id: unknown, mayRestore: boolean) => service.usage(id, mayRestore, check),
   };

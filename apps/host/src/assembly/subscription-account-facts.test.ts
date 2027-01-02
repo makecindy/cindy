@@ -906,6 +906,7 @@ test('an account that is signing in reports signingIn without being read', async
   const id = f.ids.anthropic0!;
   f.state.signing.add(`anthropic:${id}`);
   assert.deepEqual(await f.source.facts('anthropic', id, ok), { authenticated: false, signingIn: true });
+  assert.deepEqual(f.source.known('anthropic', id), { authenticated: false, signingIn: true }, 'also before anything was ever read');
   assert.equal(f.state.statusCalls.length, 0);
   f.state.signing.clear();
   f.state.claude.set(path.join(os.homedir(), `.claude-${id}`), { loggedIn: true, email: 's@example.invalid' });

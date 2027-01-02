@@ -1,4 +1,5 @@
-import { startStallWork } from '@/debug/stallWork';
+import { startLocalStallWork, startStallWork } from '@/debug/stallWork';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
@@ -76,6 +77,29 @@ function makeSession(
 }
 
 describe('mobileHomeListCache', () => {
+  it('attributes synchronous home snapshot preparation without storage time', async () => {
+    let now = 0;
+    const local = startLocalStallWork(() => now);
+    const automaticNow = vi.fn(() => now);
+    const automatic = startStallWork(automaticNow);
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async () => { now += 7_000; });
+    const inboxSignals = new Map<string, never>();
+    const entries = inboxSignals[Symbol.iterator].bind(inboxSignals);
+    inboxSignals[Symbol.iterator] = () => {
+      now += 4_000;
+      return entries();
+    };
+    try {
+      await cacheHomeListSnapshot('timed-snapshot', [makeSession('s1', 'd1')], 'timed-snapshot', { inboxSignals });
+      expect(now).toBe(11_000);
+      expect(automaticNow).not.toHaveBeenCalled();
+      expect(local.takePhase(true)).toEqual({ phase: 'home_snapshot', phaseMs: 4_000 });
+    } finally {
+      local.stop();
+      automatic.stop();
+    }
+  });
+
   beforeEach(() => {
     store.clear();
   });

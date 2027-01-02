@@ -1,4 +1,5 @@
 import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth } from '@cindy/model-providers';
+import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
 import { setActiveCatalog, setCustomProviders } from '../active-catalog';
 
 import { createServer, type IncomingHttpHeaders } from 'node:http';
@@ -514,6 +515,75 @@ async function expectLocalPiRefusal(decision: unknown, tokenReader: ReturnType<t
   expect(tokenReader).not.toHaveBeenCalledWith('anthropic', 'pi', expect.anything());
   expect(tokenReader).not.toHaveBeenCalledWith('anthropic', 'pi');
 }
+
+describe('Claude Code task whose added subscription account was deleted while it runs', () => {
+  const headers = { 'x-claude-code-session-id': 'sdk-removed' };
+  const decide = (model: string) => Promise.resolve(createModelRoutingTransform()({ model }, ctxWith(headers)));
+  const added = (kind: 'xai' | 'openai') => {
+    const base = BUNDLED_CATALOG.providers.find(provider => provider.id === kind)!;
+    return { ...base, id: `${kind}-added`, source: 'user' as const, auth: { ...base.auth, native: kind === 'xai' ? 'xai' as const : 'codex' as const } };
+  };
+  const listed = (kind: 'xai' | 'openai') =>
+    setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, added(kind)] });
+  const answer = async (decision: Awaited<ReturnType<typeof decide>>) => {
+    const writeHead = vi.fn(), end = vi.fn();
+    await decision?.localHandler?.({ res: { writeHead, end, headersSent: false } } as never);
+    return { status: writeHead.mock.calls[0]?.[0], error: JSON.parse(end.mock.calls[0]?.[0] ?? '{}').error };
+  };
+
+  beforeEach(() => {
+    setClaudeProxyGatewayKeyReader(() => 'sk-gw');
+    setClaudeProxyOwnerBoundaryPendingChecker(() => false);
+    setClaudeProxyOwnerScopeKeyReader(() => 'owner');
+    setClaudeProxySessionIdResolver(() => 'running-task');
+  });
+  afterEach(() => {
+    setClaudeProxySessionIdResolver(() => null);
+    setClaudeProxyOwnerScopeKeyReader(() => '');
+    clearSessionProvider('running-task');
+    setActiveCatalog(BUNDLED_CATALOG);
+  });
+
+  it.each([
+    ['xai', 'xai/grok-4.6'],
+    ['openai', 'chatgpt/gpt-5.4'],
+  ] as const)('is refused once for an added %s account (%s) instead of using the main account', async (kind, model) => {
+    listed(kind);
+    setSessionProvider('running-task', added(kind).id);
+    setActiveCatalog(BUNDLED_CATALOG);
+
+    const { status, error } = await answer(await decide(model));
+
+    expect(status).toBe(403);
+    expect(error.code).toBe('subscription_account_unavailable');
+    expect(localizeSubscriptionAccountError(`API Error: 403 ${error.message}`, key => key)).toBe('chat.subscriptionAccountError.unavailable');
+  });
+
+  it('leaves a task on an API connection that is briefly missing from the list retryable', async () => {
+    setSessionProvider('running-task', 'my-api-connection');
+
+    expect((await answer(await decide('grok-4.6'))).status).toBe(503);
+  });
+
+  it('keeps serving a ChatGPT task that still holds its own account', async () => {
+    listed('openai');
+    setSessionProvider('running-task', 'openai-added');
+    const used: string[] = [];
+    const release = registerSessionSubscriptionAccount('running-task', {
+      id: 'second', configDir: '/tmp/second', assertCurrent: () => { used.push('second'); },
+      readState: async () => ({ authenticated: true }),
+      readCodexTokens: async () => ({ accessToken: 'second', chatgptAccountId: 'second' }),
+    });
+    setActiveCatalog(BUNDLED_CATALOG);
+    used.length = 0;
+    try {
+      expect((await decide('chatgpt/gpt-5.4'))?.localHandler).toEqual(expect.any(Function));
+      expect(used).toContain('second');
+    } finally {
+      release();
+    }
+  });
+});
 
 describe('pi routingTransform — xdt session header selects the Pi provider route', () => {
   afterEach(() => {

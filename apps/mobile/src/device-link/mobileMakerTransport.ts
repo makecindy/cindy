@@ -15,7 +15,8 @@ import {
 } from "./peerFileRegistry";
 import { videoPreviewForRoute, videoPreviewForStalledStart } from './peerVideoQuality';
 import { exportAbsoluteMediaFile } from './absoluteMediaExport';
-import { isTransientRemoteError, withTransientRemoteRetry } from "./remoteRetry";
+import { isPeerAppNotRunningError } from "@cindy/maker-shared/device-link-contract";
+import { APP_NOT_RUNNING_MAX_RETRIES, isTransientRemoteError, withTransientRemoteRetry } from "./remoteRetry";
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from '@cindy/maker-shared/ghost-command';
 import {
@@ -662,7 +663,7 @@ export interface MobileMakerTransport {
   };
   listAgentCommands(
     agentKind: MobileAgentKind,
-    opts?: { sessionId?: string },
+    opts?: { sessionId?: string; forceReload?: boolean },
   ): Promise<MobileAgentCommandListResult>;
   listDesktopCommands(): Promise<MobileDesktopCommandListResult>;
   learnStart(req: MobileLearnStartRequest): Promise<{ runId: string }>;
@@ -1247,7 +1248,10 @@ export function createMobileMakerTransport({
         if (!copy) throw error;
         if (!linkMayReturn()) return copy;
         try {
-          const prepared = await withTransientRemoteRetry(prepare, { maxAttempts: 3, shouldRetry: linkMayReturn });
+          const prepared = await withTransientRemoteRetry(prepare, {
+            maxAttempts: isPeerAppNotRunningError(error) ? APP_NOT_RUNNING_MAX_RETRIES : 3,
+            shouldRetry: linkMayReturn,
+          });
           discard(copy);
           return prepared;
         } catch (retryError) {

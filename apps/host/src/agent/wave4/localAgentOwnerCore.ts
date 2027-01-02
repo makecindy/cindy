@@ -19,6 +19,17 @@ export interface InstalledLocalAgent {
   close(): Promise<void>;
 }
 
+export class LocalAgentCloseFailure extends Error {
+  constructor(cause: unknown) {
+    super('LOCAL_AGENT_CLOSE_FAILED', { cause });
+  }
+}
+
+export async function closeLocalAgent(agent: Pick<InstalledLocalAgent, 'close'>): Promise<void> {
+  try { await agent.close(); }
+  catch (error) { throw error instanceof LocalAgentCloseFailure ? error : new LocalAgentCloseFailure(error); }
+}
+
 export interface LocalAgentOwnerPorts {
   generation(): readonly unknown[] | null;
   install(signal: AbortSignal): Promise<InstalledLocalAgent>;
@@ -60,6 +71,7 @@ export function createLocalAgentOwner(ports: LocalAgentOwnerPorts) {
   let polling = false;
   let fenced = false;
   let closed = false;
+  let unclosed: LocalAgentCloseFailure | undefined;
   const delay = ports.delay ?? backoff;
 
   function retry(poll = false) {
@@ -73,8 +85,11 @@ export function createLocalAgentOwner(ports: LocalAgentOwnerPorts) {
   function stop(target: Run) {
     if (run === target) run = undefined;
     target.abort.abort();
-    const closing = target.installing.then(agent => agent?.close(), () => {});
-    teardown = Promise.all([teardown, closing]).then(() => {}, () => ports.warn('LOCAL_AGENT_DRAIN_FAILED'));
+    const closing = target.installing.then(agent => agent && closeLocalAgent(agent), () => {});
+    teardown = Promise.all([teardown, closing]).then(() => {}, error => {
+      unclosed ??= error;
+      ports.warn('LOCAL_AGENT_DRAIN_FAILED');
+    });
   }
 
   function start(key: readonly unknown[]) {
@@ -85,7 +100,7 @@ export function createLocalAgentOwner(ports: LocalAgentOwnerPorts) {
       if (run !== target || abort.signal.aborted || !same(ports.generation(), key)) return null;
       const agent = await ports.install(abort.signal);
       if (run !== target || abort.signal.aborted || !same(ports.generation(), key)) {
-        await agent.close();
+        await closeLocalAgent(agent);
         return null;
       }
       for (const [registration, proof] of endorsed) {
@@ -93,7 +108,8 @@ export function createLocalAgentOwner(ports: LocalAgentOwnerPorts) {
       }
       attempt = 0;
       return agent;
-    }).catch(() => {
+    }).catch(error => {
+      if (error instanceof LocalAgentCloseFailure) unclosed ??= error;
       if (run === target) {
         run = undefined;
         ports.warn('LOCAL_AGENT_START_FAILED');
@@ -144,19 +160,25 @@ export function createLocalAgentOwner(ports: LocalAgentOwnerPorts) {
     (async (args, ctx) => (await current()).bindings[channel](args, ctx)) satisfies HostIpcBinding,
   ])) as Record<LocalAgentChannel, HostIpcBinding>;
 
+  function close() {
+    closed = true;
+    clearTimeout(timer);
+    timer = undefined;
+    listeners.delete(onWindow);
+    unsubscribe?.();
+    if (run) stop(run);
+    return teardown;
+  }
+
   return {
     bindings,
     sync,
     running: () => !!run,
     drained: () => teardown,
-    close() {
-      closed = true;
-      clearTimeout(timer);
-      timer = undefined;
-      listeners.delete(onWindow);
-      unsubscribe?.();
-      if (run) stop(run);
-      return teardown;
+    close,
+    async closeForExit() {
+      await close();
+      if (unclosed) throw unclosed;
     },
   };
 }

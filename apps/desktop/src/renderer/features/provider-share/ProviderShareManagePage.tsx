@@ -17,6 +17,7 @@ import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDev
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { usePluginEngines, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import { useProviders } from '@/hooks/useProviders';
+import { startUnlockedInterval } from '@/hooks/screenLock';
 import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import { isSubscriptionProvider } from '../../../shared/subscriptionAccounts';
 import { toast } from '@/lib/toast';
@@ -206,13 +207,11 @@ export function ProviderShareManagePage({
 
   useEffect(() => {
     if (!deviceId) return;
-    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 5_000);
-    return () => window.clearInterval(timer);
+    return startUnlockedInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 5_000);
   }, [deviceId, load]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => { if (document.visibilityState !== 'hidden') void loadHistory(); }, 60_000);
-    return () => window.clearInterval(timer);
+    return startUnlockedInterval(() => { if (document.visibilityState !== 'hidden') void loadHistory(); }, 60_000);
   }, [loadHistory]);
 
   const { members, requests, reshares, unusedLinks, linksSupported } = useMemo(() => {
@@ -477,13 +476,15 @@ export function ProviderShareManagePage({
           role="status"
           className="mt-4 shrink-0 rounded-lg bg-[var(--surface-chip)] px-3 py-2.5 text-12 leading-[1.5] text-[var(--text-secondary)]"
         >
-          {gate === 'remote-off'
-            ? t('providerShare.manage.gateRemoteControl')
-            : gate === 'invocation-off'
-              ? t('providerShare.manage.gateInvocation')
-              : loadFailed
-                ? t(deviceId && loadErrorKey ? loadErrorKey : 'providerShare.manage.loadFailed')
-                : t('providerShare.manage.notReady')}
+          {state?.unsupported
+            ? t('hostClient.shareOut')
+            : gate === 'remote-off'
+              ? t('providerShare.manage.gateRemoteControl')
+              : gate === 'invocation-off'
+                ? t('providerShare.manage.gateInvocation')
+                : loadFailed
+                  ? t(deviceId && loadErrorKey ? loadErrorKey : 'providerShare.manage.loadFailed')
+                  : t('providerShare.manage.notReady')}
         </p>
       )}
 

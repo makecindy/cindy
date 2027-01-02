@@ -48,7 +48,7 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
   };
   assertReceipt();
   const { boot, startNs } = await clock();
-  if (receipt.boot === boot) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+  if (receipt.boot === boot) throw new AdmissionError('WRITER_RESTART_REQUIRED', 'linux-same-boot');
   if ([paths.source, registry, paths.target, paths.receipt].some(directory =>
     captureDirIdentity(directory).kind !== 'directory')) return refuse();
   const pin = openSync(registry, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -68,7 +68,7 @@ export async function openLinuxCutover(paths: LinuxPaths, clock = currentBoot, r
   };
   try {
     const initial = fstatSync(pin, { bigint: true });
-    if (initial.mtimeNs >= startNs) throw new AdmissionError('WRITER_RESTART_REQUIRED');
+    if (initial.mtimeNs >= startNs) throw new AdmissionError('WRITER_RESTART_REQUIRED', 'linux-registry-modified');
     const record = join(paths.receipt, 'registry');
     const stamp = String(initial.mtimeNs);
     const key = recordedDirectory(registry);

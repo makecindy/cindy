@@ -1,14 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
+import { Check, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { TASK_MIGRATION_MAX_FILES, type TaskMigrationView } from '@cindy/device-link';
-import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { Session } from '@/lib/ccAgent.types';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { Collapse } from '@/components/ui/collapse';
 import { Select } from '@/components/ui/select';
-import { FormField } from '@/components/ui/form-field';
+import {
+  SettingsCard,
+  SettingsDrawerScope,
+  SettingsField,
+  SettingsRow,
+  SettingsSection,
+} from '@/components/ui/settings-rows';
+import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
 import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import {
@@ -20,6 +28,7 @@ import {
   isDeviceLinkPermissionDeniedError,
 } from '@/features/device-link/deviceLinkDirectoryGuard';
 import {
+  canHoldTasks,
   formatTaskMoveBytes,
   readTaskMoveAutoContinue,
   requestTaskMove,
@@ -27,7 +36,9 @@ import {
   taskMoveErrorCode,
   writeTaskMoveAutoContinue,
 } from './taskMoveClient';
+import { pluginEngineKeyFromProviderId, pluginEngineProviderId } from '../../../../shared/pluginEngines';
 import { moveTaskNow } from './taskMoveDispatch';
+import { readWakeableComputers, wakeComputer, wakeFailureText } from './taskMoveWake';
 
 const actionButton = {
   size: 'lg',
@@ -40,9 +51,11 @@ const MOVE_INFO_REFRESH_MS = 2000;
 
 type Unavailable =
   | 'offline'
+  | 'asleep'
   | 'remoteControl'
   | 'upgrade'
   | 'model'
+  | 'sourceUpgrade'
   | 'unreachable'
   | 'checking'
   | 'MIGRATION_PEER_REJECTED'
@@ -71,6 +84,29 @@ interface Candidate {
   unavailable: Unavailable | null;
   projects: string[];
   gitMove: boolean;
+  hasEngine: boolean;
+  anyModel: boolean;
+}
+
+const noCaps = { projects: [], gitMove: false, hasEngine: false, anyModel: false };
+
+function offersEngine(session: Session, caps: TaskMigrationView): boolean {
+  if (session.agentKind && !caps.agents?.includes(session.agentKind)) return false;
+  const engine = pluginEngineKeyFromProviderId(session.providerId);
+  return !engine || !!caps.acpProviders?.includes(pluginEngineProviderId(engine));
+}
+
+function modelBlock(
+  candidate: Candidate,
+  source: TaskMigrationView['moveInfo'] | null,
+  sourceIsHost: boolean,
+  remoteAgent: boolean,
+): Unavailable | null {
+  if (candidate.hasEngine && !remoteAgent) return null;
+  if (!candidate.anyModel) return candidate.device.app === 'cindy-host' ? 'model' : 'upgrade';
+  if (!source) return 'checking';
+  if (source.anyModel) return null;
+  return sourceIsHost ? 'model' : 'sourceUpgrade';
 }
 
 const checkedEstimate = (value: TaskMigrationView['estimate']) => {
@@ -88,6 +124,45 @@ const checkedEstimate = (value: TaskMigrationView['estimate']) => {
 export const moveDefaultLabelKey = (session: Pick<Session, 'workspaceKind'>) =>
   session.workspaceKind === 'dialogue' ? 'taskMigration.dialogue' : 'taskMigration.newProject';
 
+const listOrder = ({ unavailable }: Candidate) =>
+  unavailable === 'remoteControl' ? 2 : unavailable === 'asleep' ? 1 : 0;
+
+function candidateFor(device: DeviceLinkDeviceView): Candidate {
+  return {
+    device,
+    unavailable: !device.online
+      ? 'offline'
+      : !device.remoteControlEnabled || !device.controlEnabled
+        ? 'remoteControl'
+        : 'checking',
+    ...noCaps,
+  };
+}
+
+async function inspectCandidate(session: Session, device: DeviceLinkDeviceView): Promise<Candidate> {
+  const listed = candidateFor(device);
+  if (listed.unavailable !== 'checking') return listed;
+  try {
+    const caps = await window.electronAPI.deviceLink.taskMigration(
+      device.isSelf ? null : device.deviceId,
+      { action: 'caps' },
+    );
+    return {
+      device,
+      unavailable:
+        caps.taskMove !== true || (session.orcaRole === 'lead' && caps.teamMigration !== true)
+          ? 'upgrade'
+          : null,
+      projects: caps.projects ?? [],
+      gitMove: caps.gitMove === true,
+      hasEngine: offersEngine(session, caps),
+      anyModel: caps.anyModel === true,
+    };
+  } catch (error) {
+    return { ...listed, unavailable: unavailableReason(error) };
+  }
+}
+
 export function TaskMoveDialog({
   session,
   initialDeviceId,
@@ -100,8 +175,12 @@ export function TaskMoveDialog({
   const { t } = useTranslation();
   const owner = useRef(getDataOwnerGeneration()).current;
   const live = useRef(true);
+  const panel = useRef<HTMLDivElement>(null);
   const current = () => live.current && isDataOwnerGenerationCurrent(owner);
-  const [candidates, setCandidates] = useState<Candidate[] | null>(null);
+  const [found, setFound] = useState<Candidate[] | null>(null);
+  const [modelHost, setModelHost] = useState('');
+  const [sourceIsHost, setSourceIsHost] = useState(false);
+  const [offlineOpen, setOfflineOpen] = useState<boolean | null>(null);
   const [target, setTarget] = useState(initialDeviceId ?? '');
   const [project, setProject] = useState('');
   const [info, setInfo] = useState<TaskMigrationView['moveInfo'] | null>(null);
@@ -113,17 +192,20 @@ export function TaskMoveDialog({
   const [wholeEstimate, setWholeEstimate] = useState<TaskMigrationView['estimate']>();
   const [wholeEstimateError, setWholeEstimateError] = useState('');
   const wholeRequested = useRef(false);
+  const [wakeable, setWakeable] = useState<ReadonlySet<string>>(new Set());
+  const waking = useRef<AbortController | null>(null);
+  const [wakingName, setWakingName] = useState('');
+  const [wakeError, setWakeError] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     live.current = true;
     let disposed = false;
     const alive = () => !disposed && current();
-    const team = session.orcaRole === 'lead';
     void (async () => {
       try {
         if (await isDeviceLinkDirectoryStopped()) {
-          if (alive()) setCandidates([]);
+          if (alive()) setFound([]);
           return;
         }
         if (!alive()) return;
@@ -139,49 +221,23 @@ export function TaskMoveDialog({
         if (!alive()) return;
         if (source.taskMove !== true) throw new Error('MIGRATION_SOURCE_UNSUPPORTED');
         const devices = list.devices.filter(
-          (d) => d.deviceId !== source.deviceId && !isMobilePlatform(d.platform),
+          (d) => d.deviceId !== source.deviceId && canHoldTasks(d),
         );
-        const base = devices.map(
-          (device): Candidate => ({
-            device,
-            unavailable: !device.online
-              ? 'offline'
-              : !device.remoteControlEnabled || !device.controlEnabled
-                ? 'remoteControl'
-                : 'checking',
-            projects: [],
-            gitMove: false,
-          }),
+        const host = session.agentDeviceId ?? source.deviceId;
+        setModelHost(list.devices.find((d) => d.deviceId === host)?.name ?? '');
+        setSourceIsHost(
+          list.devices.some((d) => d.deviceId === source.deviceId && d.app === 'cindy-host'),
         );
-        setCandidates(base);
+        const base = devices.map(candidateFor);
+        setFound(base);
+        void readWakeableComputers(devices).then((ids) => {
+          if (alive()) setWakeable(ids);
+        });
         base.forEach((candidate, index) => {
           if (candidate.unavailable !== 'checking') return;
-          const { device } = candidate;
-          void window.electronAPI.deviceLink
-            .taskMigration(device.isSelf ? null : device.deviceId, { action: 'caps' })
-            .then(
-              (caps): Candidate => ({
-                device,
-                unavailable:
-                  caps.taskMove !== true || (team && caps.teamMigration !== true)
-                    ? 'upgrade'
-                    : session.agentKind && !caps.agents?.includes(session.agentKind)
-                      ? 'model'
-                      : null,
-                projects: caps.projects ?? [],
-                gitMove: caps.gitMove === true,
-              }),
-              (e: unknown): Candidate => ({
-                device,
-                unavailable: unavailableReason(e),
-                projects: [],
-                gitMove: false,
-              }),
-            )
-            .then((next) => {
-              if (!alive()) return;
-              setCandidates((prev) => prev && prev.map((c, i) => (i === index ? next : c)));
-            });
+          void inspectCandidate(session, candidate.device).then((next) => {
+            if (alive()) setFound((prev) => prev && prev.map((c, i) => (i === index ? next : c)));
+          });
         });
       } catch (e) {
         if (alive()) setSourceError(taskMoveErrorCode(e));
@@ -205,6 +261,7 @@ export function TaskMoveDialog({
     return () => {
       disposed = true;
       live.current = false;
+      waking.current?.abort();
     };
   }, [session.id, session.deviceLinkDeviceId]);
   useEffect(() => {
@@ -249,18 +306,32 @@ export function TaskMoveDialog({
       unsubscribe?.();
     };
   }, [session.id, session.deviceLinkDeviceId]);
+  const candidates = useMemo(
+    () =>
+      found?.map((candidate): Candidate => {
+        if (candidate.unavailable === 'offline' && wakeable.has(candidate.device.deviceId))
+          return { ...candidate, unavailable: 'asleep' };
+        return candidate.unavailable === null
+          ? { ...candidate, unavailable: modelBlock(candidate, info, sourceIsHost, !!session.agentDeviceId) }
+          : candidate;
+      }) ?? null,
+    [found, wakeable, info, sourceIsHost, session.agentDeviceId],
+  );
   useEffect(() => {
     if (!candidates) return;
     const chosen = candidates.find((c) => c.device.deviceId === target);
-    if (chosen && (chosen.unavailable === null || chosen.unavailable === 'checking')) return;
+    if (chosen && [null, 'checking', 'asleep'].includes(chosen.unavailable)) return;
     if (chosen && target === initialDeviceId) return;
     setTarget(candidates.find((c) => c.unavailable === null)?.device.deviceId ?? '');
   }, [candidates, target]);
   useEffect(() => {
     setProject('');
     setError('');
+    setWakeError('');
   }, [target]);
   const selected = candidates?.find((c) => c.device.deviceId === target && c.unavailable === null);
+  const asleep = candidates?.find((c) => c.device.deviceId === target && c.unavailable === 'asleep');
+  const chosenDevice = (selected ?? asleep)?.device;
   const changesOnly = !!estimate?.changesOnly && selected?.gitMove !== false;
   const needsWholeEstimate = !!estimate?.changesOnly && selected?.gitMove === false;
   useEffect(() => {
@@ -276,20 +347,47 @@ export function TaskMoveDialog({
       });
   }, [needsWholeEstimate]);
   const blocked = sourceError || info?.blocked || '';
+  const wake = async (device: DeviceLinkDeviceView): Promise<boolean> => {
+    const attempt = new AbortController();
+    waking.current = attempt;
+    setWakingName(device.name);
+    try {
+      const outcome = await wakeComputer(device.deviceId, attempt.signal);
+      if (outcome === 'cancelled' || !current()) return false;
+      if (outcome !== 'online') {
+        setWakeError(wakeFailureText(t, outcome, device.name));
+        return false;
+      }
+      const { devices } = await window.electronAPI.deviceLink.listDevices();
+      const listed = devices.find((entry) => entry.deviceId === device.deviceId);
+      const next = await inspectCandidate(session, { ...(listed ?? device), online: true });
+      if (!current()) return false;
+      setFound((prev) => prev && prev.map((c) => (c.device.deviceId === device.deviceId ? next : c)));
+      return (
+        next.unavailable === null &&
+        modelBlock(next, info, sourceIsHost, !!session.agentDeviceId) === null
+      );
+    } finally {
+      waking.current = null;
+      if (current()) setWakingName('');
+    }
+  };
   const start = async () => {
-    if (!selected || busy || !current()) return;
+    if (!chosenDevice || busy || !current()) return;
     setBusy(true);
     setError('');
+    setWakeError('');
     writeTaskMoveAutoContinue(autoContinue);
     try {
+      if (!selected && !(await wake(chosenDevice))) return;
       await moveTaskNow(session.id, session.deviceLinkDeviceId, async () => {
         if (!current()) return;
         await requestTaskMove(session, {
           action: 'start',
           sessionId: session.id,
-          targetDeviceId: selected.device.deviceId,
+          targetDeviceId: chosenDevice.deviceId,
           targetProject: project || null,
-          move: { autoContinue, ...(info?.running ? { whenRunning } : {}) },
+          move: { autoContinue, ...(info?.running ? { whenRunning: info.queued ? 'wait' : whenRunning } : {}) },
         });
       });
       if (current()) onDismiss();
@@ -303,30 +401,91 @@ export function TaskMoveDialog({
     t(`taskMigration.errors.${code}`, { defaultValue: t('taskMigration.failed', { code }) });
   const shownEstimate = needsWholeEstimate ? wholeEstimate : estimate;
   const shownEstimateError = needsWholeEstimate ? wholeEstimateError : estimateError;
+  const tooManyFiles = shownEstimateError === 'MIGRATION_TOO_MANY_FILES';
   const estimateText =
-    shownEstimateError === 'MIGRATION_TOO_MANY_FILES'
+    shownEstimateError === 'MIGRATION_TIMEOUT'
+      ? t('taskMigration.estimateTimeout')
+      : shownEstimateError
+        ? ''
+        : shownEstimate
+          ? t(changesOnly ? 'taskMigration.changesSummary' : 'taskMigration.fileSummary', {
+              count: shownEstimate.fileCount,
+              size: formatTaskMoveBytes(shownEstimate.bytes),
+            })
+          : t('taskMigration.estimating');
+  const problem = wakeError || error
+    ? wakeError || errorText(error)
+    : tooManyFiles && !blocked
       ? t('taskMigration.estimateTooManyFiles', { limit: TASK_MIGRATION_MAX_FILES })
-      : shownEstimateError === 'MIGRATION_TIMEOUT'
-        ? t('taskMigration.estimateTimeout')
-        : shownEstimateError
-          ? null
-          : shownEstimate
-            ? t(changesOnly ? 'taskMigration.changesSummary' : 'taskMigration.fileSummary', {
-                count: shownEstimate.fileCount,
-                size: formatTaskMoveBytes(shownEstimate.bytes),
-              })
-            : t('taskMigration.estimating');
+      : '';
   const sameRepository = changesOnly && session.workspaceKind !== 'dialogue';
-  const name = selected
-    ? selected.device.name
-    : t('taskMigration.selectedComputer');
+  const borrowsModel =
+    !!selected && !!modelHost && !selected.hasEngine && selected.device.deviceId !== session.agentDeviceId;
+  const reachable = [...(candidates ?? [])]
+    .filter((c) => c.unavailable !== 'offline')
+    .sort((a, b) => listOrder(a) - listOrder(b));
+  const offline = candidates?.filter((c) => c.unavailable === 'offline') ?? [];
+  const showOffline =
+    !reachable.length ||
+    (offlineOpen ?? offline.some((c) => c.device.deviceId === initialDeviceId));
   const movingBindings = info?.bindings.filter((binding) => binding.moves) ?? [];
   const stayingBindings = info?.bindings.filter((binding) => !binding.moves) ?? [];
+  const deviceRow = ({ device, unavailable }: Candidate) => {
+    const selectable = unavailable === null || unavailable === 'asleep';
+    const checked = device.deviceId === target && selectable;
+    const muted = !selectable && unavailable !== 'checking';
+    const refusal = muted && unavailable.startsWith('MIGRATION_');
+    return (
+      <SettingsRow
+        key={device.deviceId}
+        role="radio"
+        aria-checked={checked}
+        disabled={!selectable || busy}
+        onClick={() => setTarget(device.deviceId)}
+        className={cn('min-h-10 py-2', muted && 'opacity-100', checked && 'bg-[var(--surface-hover)]')}
+        lead={
+          <span
+            aria-hidden
+            data-task-move-device-icon="true"
+            className={cn(
+              'inline-flex h-4 w-4 items-center justify-center',
+              muted ? 'text-[var(--text-tertiary)]' : 'text-[var(--text-secondary)]',
+            )}
+          >
+            <DeviceIcon
+              deviceId={device.deviceId}
+              platform={device.platform}
+              isMobile={false}
+              modelLabel={device.deviceInfo?.modelLabel}
+              osVersion={device.deviceInfo?.osVersion}
+              name={device.isSelf ? device.selfName || device.name : device.name}
+              app={device.app}
+              size={16}
+            />
+          </span>
+        }
+        title={muted ? <span className="text-[var(--text-secondary)]">{device.name}</span> : device.name}
+        tag={device.isSelf ? t('settings.devices.thisDevice') : undefined}
+        hint={refusal ? errorText(unavailable) : unavailable === 'asleep' ? t('taskMove.wakes') : undefined}
+        trailing={
+          unavailable === 'checking' ? (
+            <Spinner size={14} role="status" aria-label={t('taskMove.loading')} className="text-[var(--text-tertiary)]" />
+          ) : checked ? (
+            <Check size={16} aria-hidden className="shrink-0 text-[var(--text-primary)]" />
+          ) : muted && !refusal ? (
+            <span className="max-w-[55%] text-right text-12 leading-[1.33] text-[var(--text-tertiary)]">
+              {t(`taskMove.dialog.unavailable.${unavailable}`)}
+            </span>
+          ) : undefined
+        }
+      />
+    );
+  };
   return (
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open && !busy) onDismiss();
+        if (!open && (!busy || wakingName)) onDismiss();
       }}
     >
       <Dialog.Portal>
@@ -335,7 +494,13 @@ export function TaskMoveDialog({
           onClick={(e) => e.stopPropagation()}
         />
         <Dialog.Content
-          className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[calc(100vh-64px)] w-[calc(100%-32px)] max-w-[480px] -translate-x-1/2 -translate-y-1/2 flex-col p-4 [-webkit-app-region:no-drag]"
+          ref={panel}
+          tabIndex={-1}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            panel.current?.focus();
+          }}
+          className="modal-panel fixed left-1/2 top-1/2 z-modal flex max-h-[calc(100vh-64px)] w-[calc(100%-32px)] max-w-[480px] -translate-x-1/2 -translate-y-1/2 flex-col p-4 outline-none [-webkit-app-region:no-drag]"
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
@@ -347,7 +512,7 @@ export function TaskMoveDialog({
           <Dialog.Description className="mt-2 text-sm text-[var(--confirm-desc)]">
             {t('taskMove.dialog.description')}
           </Dialog.Description>
-          <div className="-mx-1 mt-4 min-h-0 flex-1 overflow-y-auto px-1">
+          <div className="-mx-4 mt-4 min-h-0 flex-1 overflow-y-auto pl-4 pr-1 [scrollbar-gutter:stable]">
             {blocked ? (
               <p role="alert" className="text-sm text-[var(--error-fg)]">
                 {blocked === 'MIGRATION_SOURCE_UNSUPPORTED'
@@ -355,233 +520,177 @@ export function TaskMoveDialog({
                   : errorText(blocked)}
               </p>
             ) : (
-              <>
-                <p className="mb-2 text-13 font-medium text-[var(--confirm-title)]">
-                  {t('taskMove.dialog.device')}
-                </p>
-                {candidates === null ? (
-                  <p role="status" className="text-sm text-[var(--confirm-desc)]">
-                    {t('taskMove.loading')}
-                  </p>
-                ) : candidates.length === 0 ? (
-                  <p className="text-sm text-[var(--confirm-desc)]">{t('taskMigration.noDevices')}</p>
-                ) : (
-                  <div
-                    role="radiogroup"
-                    aria-label={t('taskMove.dialog.device')}
-                    className="flex flex-col gap-1"
+              <SettingsDrawerScope>
+                <div className="flex flex-col gap-5">
+                  <SettingsSection
+                    title={t('taskMove.dialog.device')}
+                    caption={
+                      borrowsModel
+                        ? t('taskMove.dialog.borrowsModel', { name: selected.device.name, source: modelHost })
+                        : undefined
+                    }
                   >
-                    {candidates.map(({ device, unavailable }) => {
-                      const checked = device.deviceId === target && unavailable === null;
-                      const disabled = unavailable !== null || busy;
-                      return (
-                        <button
-                          key={device.deviceId}
-                          type="button"
-                          role="radio"
-                          aria-checked={checked}
-                          disabled={disabled}
-                          onClick={() => setTarget(device.deviceId)}
-                          className={cn(
-                            'flex min-h-10 w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition-colors duration-[var(--motion-fast)]',
-                            checked
-                              ? 'border-[var(--switch-track-on)]'
-                              : 'border-[var(--border-default)] enabled:hover:bg-[var(--surface-hover)]',
-                            'disabled:cursor-not-allowed',
-                          )}
-                        >
-                          <span
-                            aria-hidden
-                            className={cn(
-                              'relative h-[18px] w-[18px] shrink-0 rounded-full border-[1.5px]',
-                              checked
-                                ? 'border-[var(--switch-track-on)] after:absolute after:inset-[3px] after:rounded-full after:bg-[var(--switch-track-on)]'
-                                : 'border-[var(--text-tertiary)]',
-                              disabled && 'opacity-50',
-                            )}
+                    {candidates?.length === 0 ? (
+                      <p className="text-13 text-[var(--text-secondary)]">{t('taskMigration.noDevices')}</p>
+                    ) : (
+                      <SettingsCard role="radiogroup" aria-label={t('taskMove.dialog.device')}>
+                        {candidates === null && (
+                          <SettingsRow
+                            role="status"
+                            title={t('taskMove.loading')}
+                            trailing={<Spinner size={14} className="text-[var(--text-tertiary)]" />}
                           />
-                          <span
-                            aria-hidden
-                            data-task-move-device-icon="true"
-                            className={cn(
-                              'inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--text-secondary)]',
-                              disabled && 'opacity-50',
-                            )}
-                          >
-                            <DeviceIcon
-                              deviceId={device.deviceId}
-                              platform={device.platform}
-                              isMobile={false}
-                              modelLabel={device.deviceInfo?.modelLabel}
-                              osVersion={device.deviceInfo?.osVersion}
-                              name={device.isSelf ? device.selfName || device.name : device.name}
-                              app={device.app}
-                              size={14}
-                            />
-                          </span>
-                          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
-                            <span
-                              className={cn(
-                                'min-w-0 max-w-full truncate text-sm text-[var(--confirm-title)]',
-                                disabled && 'opacity-60',
-                              )}
-                              title={device.name}
-                            >
-                              {device.name}
-                              {device.isSelf && (
-                                <span className="ml-1.5 text-xs text-[var(--confirm-desc)]">
-                                  {t('settings.devices.thisDevice')}
-                                </span>
-                              )}
-                            </span>
-                            {unavailable && (
-                              <span className="ml-auto text-xs text-[var(--confirm-desc)]">
-                                {unavailable === 'checking'
-                                  ? t('taskMove.loading')
-                                  : unavailable.startsWith('MIGRATION_')
-                                    ? errorText(unavailable)
-                                    : t(`taskMove.dialog.unavailable.${unavailable}`)}
+                        )}
+                        {reachable.map(deviceRow)}
+                        {!!offline.length && !!reachable.length && (
+                          <SettingsRow
+                            aria-expanded={showOffline}
+                            className="min-h-10 py-2"
+                            onClick={() => setOfflineOpen(!showOffline)}
+                            title={
+                              <span className="font-normal text-[var(--text-secondary)]">
+                                {t('taskMove.dialog.offlineCount', { count: offline.length })}
                               </span>
-                            )}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                {selected && (
-                  <div className="mt-3">
-                    <FormField
-                      label={t('taskMigration.project')}
+                            }
+                            trailing={
+                              <ChevronDown
+                                size={14}
+                                aria-hidden
+                                className={cn(
+                                  'shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)]',
+                                  showOffline && 'rotate-180',
+                                )}
+                              />
+                            }
+                          />
+                        )}
+                        {!!offline.length && (
+                          <Collapse open={showOffline} className="border-t border-[var(--border-default)]">
+                            {offline.map(deviceRow)}
+                          </Collapse>
+                        )}
+                      </SettingsCard>
+                    )}
+                  </SettingsSection>
+                  <SettingsCard>
+                    <SettingsField
+                      title={t('taskMigration.project')}
                       hint={t(
                         sameRepository && !project
                           ? 'taskMigration.sameRepositoryHint'
                           : 'taskMigration.newFolder',
                       )}
                     >
-                      {(control) => (
-                        <Select
-                          {...control}
-                          label={t('taskMigration.project')}
-                          value={project || '__default__'}
-                          disabled={busy}
-                          options={[
-                            {
-                              value: '__default__',
-                              label: t(
-                                sameRepository
-                                  ? 'taskMigration.sameRepository'
-                                  : moveDefaultLabelKey(session),
-                              ),
-                            },
-                            ...selected.projects.map((p) => ({ value: p, label: p })),
-                          ]}
-                          onValueChange={(value) => setProject(value === '__default__' ? '' : value)}
-                        />
-                      )}
-                    </FormField>
-                  </div>
-                )}
-                <label className="mt-4 flex cursor-pointer items-start gap-2">
-                  <Checkbox
-                    className="mt-0.5"
-                    checked={autoContinue}
-                    disabled={busy}
-                    onChange={(e) => setAutoContinue(e.currentTarget.checked)}
-                  />
-                  <span className="flex flex-col gap-0.5">
-                    <span className="text-sm text-[var(--confirm-title)]">
-                      {t('taskMove.dialog.autoContinue')}
-                    </span>
-                    <span className="text-xs text-[var(--confirm-desc)]">
-                      {t(
+                      <Select
+                        label={t('taskMigration.project')}
+                        value={project || '__default__'}
+                        disabled={!selected || busy}
+                        options={[
+                          {
+                            value: '__default__',
+                            label: t(
+                              sameRepository
+                                ? 'taskMigration.sameRepository'
+                                : moveDefaultLabelKey(session),
+                            ),
+                          },
+                          ...(selected?.projects ?? []).map((p) => ({ value: p, label: p })),
+                        ]}
+                        onValueChange={(value) => setProject(value === '__default__' ? '' : value)}
+                      />
+                    </SettingsField>
+                    <SettingsRow
+                      title={t('taskMove.dialog.autoContinue')}
+                      hint={t(
                         autoContinue
                           ? 'taskMove.dialog.autoContinueOn'
                           : 'taskMove.dialog.autoContinueOff',
                       )}
-                    </span>
-                  </span>
-                </label>
-                {info?.running && (
-                  <div
-                    role="radiogroup"
-                    aria-label={t('taskMove.dialog.running')}
-                    className="mt-4 flex flex-col gap-2"
-                  >
-                    <p className="text-13 font-medium text-[var(--confirm-title)]">
-                      {t('taskMove.dialog.running')}
-                    </p>
-                    {(['wait', 'stop'] as const).map((value) => (
-                      <button
-                        key={value}
-                        type="button"
-                        role="radio"
-                        aria-checked={whenRunning === value}
-                        disabled={busy}
-                        onClick={() => setWhenRunning(value)}
-                        className="flex items-start gap-2 text-left"
-                      >
-                        <span
-                          aria-hidden
-                          className={cn(
-                            'relative mt-px h-[18px] w-[18px] shrink-0 rounded-full border-[1.5px]',
-                            whenRunning === value
-                              ? 'border-[var(--switch-track-on)] after:absolute after:inset-[3px] after:rounded-full after:bg-[var(--switch-track-on)]'
-                              : 'border-[var(--text-tertiary)]',
-                          )}
+                      trailing={
+                        <Switch
+                          aria-label={t('taskMove.dialog.autoContinue')}
+                          checked={autoContinue}
+                          disabled={busy}
+                          onCheckedChange={setAutoContinue}
                         />
-                        <span className="text-sm text-[var(--confirm-title)]">
-                          {t(`taskMove.dialog.whenRunning.${value}`)}
-                        </span>
-                      </button>
-                    ))}
+                      }
+                    />
+                  </SettingsCard>
+                  {info?.running && info.queued && (
+                    <p className="text-13 leading-[1.5] text-[var(--text-secondary)]">
+                      {t('taskMove.dialog.queued')}
+                    </p>
+                  )}
+                  {info?.running && !info.queued && (
+                    <SettingsSection title={t('taskMove.dialog.running')}>
+                      <SettingsCard role="radiogroup" aria-label={t('taskMove.dialog.running')}>
+                        {(['wait', 'stop'] as const).map((value) => (
+                          <SettingsRow
+                            key={value}
+                            role="radio"
+                            aria-checked={whenRunning === value}
+                            disabled={busy}
+                            onClick={() => setWhenRunning(value)}
+                            className={cn('min-h-10 py-2', whenRunning === value && 'bg-[var(--surface-hover)]')}
+                            title={t(`taskMove.dialog.whenRunning.${value}`)}
+                            trailing={
+                              whenRunning === value ? (
+                                <Check size={16} aria-hidden className="shrink-0 text-[var(--text-primary)]" />
+                              ) : undefined
+                            }
+                          />
+                        ))}
+                      </SettingsCard>
+                    </SettingsSection>
+                  )}
+                  {(
+                    [
+                      ['bindingsMove', movingBindings],
+                      ['bindings', stayingBindings],
+                    ] as const
+                  ).map(
+                    ([heading, bindings]) =>
+                      !!bindings.length && (
+                        <div key={heading} className="text-13 leading-[1.5]">
+                          <p className="text-[var(--text-primary)]">{t(`taskMove.dialog.${heading}`)}</p>
+                          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-[var(--text-secondary)]">
+                            {bindings.map((binding, index) => (
+                              <li key={`${binding.kind}:${binding.name ?? ''}:${index}`}>
+                                {taskMoveBindingLabel(t, binding)}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ),
+                  )}
+                  <div className="space-y-1 text-12 leading-[1.5] text-[var(--text-secondary)]">
+                    {!tooManyFiles && estimateText && <p>{estimateText}</p>}
+                    <p>{t('taskMove.dialog.leavesBehind')}</p>
                   </div>
-                )}
-                {(
-                  [
-                    ['bindingsMove', movingBindings],
-                    ['bindings', stayingBindings],
-                  ] as const
-                ).map(
-                  ([heading, bindings]) =>
-                    !!bindings.length && (
-                      <div key={heading} className="mt-4 text-sm">
-                        <p className="text-[var(--confirm-title)]">
-                          {t(`taskMove.dialog.${heading}`)}
-                        </p>
-                        <ul className="mt-1 list-disc space-y-0.5 pl-5 text-[var(--confirm-desc)]">
-                          {bindings.map((binding, index) => (
-                            <li key={`${binding.kind}:${binding.name ?? ''}:${index}`}>
-                              {taskMoveBindingLabel(t, binding)}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ),
-                )}
-                <p className="mt-4 text-xs text-[var(--confirm-desc)]">
-                  {t('taskMove.dialog.leavesBehind')}
-                  {estimateText ? ` ${estimateText}` : ''}
-                </p>
-              </>
+                </div>
+              </SettingsDrawerScope>
             )}
           </div>
-          {error && (
-            <p role="alert" className="mt-3 max-h-[25vh] shrink-0 overflow-y-auto text-sm text-[var(--error-fg)]">
-              {errorText(error)}
+          {problem && (
+            <p role="alert" className="mt-4 max-h-[25vh] shrink-0 overflow-y-auto text-13 leading-[1.5] text-[var(--error-fg)]">
+              {problem}
             </p>
           )}
-          <div className="mt-6 flex flex-wrap justify-end gap-2.5">
-            <Button {...actionButton} variant="secondary" disabled={busy} onClick={onDismiss}>
+          <div className="mt-5 flex flex-wrap justify-end gap-2.5">
+            <Button {...actionButton} variant="secondary" disabled={busy && !wakingName} onClick={onDismiss}>
               {t('taskMigration.cancel')}
             </Button>
             {!blocked && (
               <Button
                 {...actionButton}
-                disabled={!selected || !info || busy}
+                disabled={!chosenDevice || !info || tooManyFiles || busy}
                 onClick={() => void start()}
               >
-                {t('taskMove.dialog.start', { name })}
+                {wakingName
+                  ? t('taskMove.dialog.waking', { name: wakingName })
+                  : chosenDevice
+                    ? t('taskMove.dialog.start', { name: chosenDevice.name })
+                    : t('taskMove.dialog.choose')}
               </Button>
             )}
           </div>

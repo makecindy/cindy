@@ -3517,6 +3517,19 @@ it('logs privacy-safe host ICE selection diagnostics and projects host route/sta
     serverKind: 'turn',
     transportKind: 'udp',
   });
+  diagnostic(event(), 'lease', {
+    event: 'slow-heartbeat',
+    attemptId: 'attempt-1234567890',
+    elapsedMs: 6000,
+    skipped: 2,
+    detail: 'secret-password',
+  });
+  expect(h.logInfo).toHaveBeenCalledWith('remote-desktop host slow heartbeat', {
+    path: 'channel',
+    attempt: 'attempt-',
+    elapsedMs: 6000,
+    skipped: 2,
+  });
   expect(JSON.stringify(h.logInfo.mock.calls)).not.toMatch(
     /198\.51\.100\.9|relay-b\.secret\.test|relay-a\.secret\.test|secret-password/,
   );

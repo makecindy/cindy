@@ -597,7 +597,12 @@ export interface XdtHelperMcpDeps {
   sessionUrl?: (sessionId: string) => string;
   isLocalTaskDevice?: (device: string) => boolean;
   taskModelSnapshot?: (context: import('./types.js').LiziMcpSessionContext, device: string, provider: string) =>
-    ReturnType<ListAvailableModelsDeps['listAvailableModels']>;
+    Promise<ControlResult<
+      Extract<Awaited<ReturnType<ListAvailableModelsDeps['listAvailableModels']>>, { ok: true }> & {
+        callerPluginProviderId?: string | null;
+      },
+      string
+    >>;
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
   sendToRemoteSession?: SendToRemoteSessionCallback;
   sendToSharedTask?: SendToSessionDeps['sendToSharedTask'];
@@ -654,6 +659,7 @@ export interface XdtHelperMcpDeps {
 export interface XdtHelperMcpSessionCtx {
   sessionInstanceId?: string;
   agentKind: 'claude-code' | 'codex' | 'pi';
+  providerId?: string;
   workingDir: string;
   remoteHostId?: string;
   getSessionContext?: () => import('./types.js').LiziMcpSessionContext | undefined;
@@ -731,11 +737,16 @@ function createXdtHelperCore(
     const visible = async () => {
       const allowed = await discoverySurface();
       const current = resolveLiziMcpSessionContext(sessionCtx);
-      return current.sessionId === sessionId && current.sessionInstanceId === context.sessionInstanceId && !current.hostCaller && !current.remoteHostId &&
+      return current.sessionId === sessionId && current.sessionInstanceId === context.sessionInstanceId && current.providerId === context.providerId && !current.hostCaller && !current.remoteHostId &&
         ['send_to_session', 'list_available_models'].every(name => {
           const tool = registry.get(name);
           return tool && !tool.hidden && toolAllowed(allowed, tool);
         });
+    };
+    const activePluginProviderId = (value: unknown) => {
+      if (typeof value !== 'string') return undefined;
+      const trimmed = value.trim();
+      return trimmed.startsWith('acp-plugin:') ? trimmed : undefined;
     };
     const timeout = new AbortController();
     try {
@@ -745,7 +756,11 @@ function createXdtHelperCore(
           () => read(context, device, provider)),
         delay(device === 'local' && provider === 'local' ? 800 : 3000, undefined, { signal: timeout.signal }),
       ]);
-      if (result && !('content' in result) && result.ok && await visible()) return taskModelOptions(result, device, provider);
+      if (result && !('content' in result) && result.ok && await visible()) {
+        const preferredPluginProviderId =
+          activePluginProviderId(context.providerId) ?? activePluginProviderId(result.callerPluginProviderId);
+        return taskModelOptions(result, device, provider, preferredPluginProviderId);
+      }
     } catch {
       return {};
     } finally {

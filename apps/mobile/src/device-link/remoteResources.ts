@@ -31,7 +31,8 @@ import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ
 
 import { normalizeRemoteActions, normalizeRemoteBlocks } from './remoteResourceContent';
 import type { RemoteInvoke } from './mobileMakerTransport';
-import { isTransientRemoteError } from './remoteRetry';
+import { isPeerAppNotRunningError } from '@cindy/maker-shared/device-link-contract';
+import { APP_NOT_RUNNING_MAX_RETRIES, isTransientRemoteError } from './remoteRetry';
 
 export const MOBILE_REMOTE_RESOURCE_PRIMITIVES = [
   'status',
@@ -344,7 +345,8 @@ async function loadHomeManifest(
     try {
       return await loadRemoteResourceManifest(invoke, target, locale);
     } catch (error) {
-      if (!signal || signal.aborted || attempt >= delays.length || !isTransientRemoteError(error)) throw error;
+      const maxRetries = isPeerAppNotRunningError(error) ? APP_NOT_RUNNING_MAX_RETRIES : delays.length;
+      if (!signal || signal.aborted || attempt >= maxRetries || !isTransientRemoteError(error)) throw error;
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(timer);

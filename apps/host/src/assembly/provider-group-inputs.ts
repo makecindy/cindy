@@ -24,7 +24,7 @@ export type ProviderGroupInputServices = Pick<SharedWiringServices,
 
 export interface ProviderGroupOwnerHostServices {
   hostUsageService(): ProviderGroupOwnerServices['usage'];
-  codexRuntime(): ProviderGroupOwnerServices['codexRuntime'];
+  fastPolicies(): ProviderGroupOwnerServices['fastPolicies'];
   goal?(): ProviderGroupGoalSource | null;
   companionShadow?(): ((botId: string) => boolean) | null;
 }
@@ -58,7 +58,7 @@ export function hostProviderGroupInputs(
     owner: () => ({
       usage: hosts.hostUsageService(),
       providerConfig: services.providerConfig,
-      codexRuntime: hosts.codexRuntime(),
+      fastPolicies: hosts.fastPolicies(),
       confirmations: services.ownerConfirmations ?? null,
       agentGraph: services.agentGraph,
     }),

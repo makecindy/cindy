@@ -560,6 +560,57 @@ describe('feishu group inbound gate', () => {
       }
     });
   });
+
+  it('looks up earlier member access before refusing, and refuses only that message when it fails', async () => {
+    const open = new Set<string>();
+    const prepareGuests = vi.fn()
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockImplementation(async () => { open.add('oc_old'); });
+    await runInScope(createFeishuScope({ host: null, guests: (chatId) => open.has(chatId), prepareGuests }), async () => {
+      try {
+        await connect();
+        const events = collectEvents();
+        const send = (messageId: string, chatId: string, sender = STRANGER) =>
+          mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender, messageId, chatId }));
+        await send('om_owner', 'oc_old', OWNER);
+        expect(prepareGuests).not.toHaveBeenCalled();
+        await send('om_failed', 'oc_old');
+        await send('om_retry', 'oc_old');
+        await send('om_known', 'oc_old');
+        await send('om_new', 'oc_new');
+        expect(events.map((event) => event.messageId)).toEqual(['om_owner', 'om_retry', 'om_known']);
+        expect(prepareGuests).toHaveBeenCalledTimes(3);
+        expect(mocks.replyText).toHaveBeenCalledTimes(1);
+      } finally {
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+        feishuEvents.removeAllListeners('message');
+      }
+    });
+  });
+
+  it('leaves a member message for redelivery when the connection ends during the lookup', async () => {
+    const lookup = Promise.withResolvers<void>();
+    let open = false;
+    await runInScope(createFeishuScope({ host: null, guests: () => open, prepareGuests: () => lookup.promise }), async () => {
+      try {
+        await connect();
+        const events = collectEvents();
+        const pending = mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER }));
+        await wsClient.stop({ announceOffline: false, reason: 'test-stop' });
+        open = true;
+        lookup.resolve();
+        await pending;
+        expect(events).toHaveLength(0);
+        expect(mocks.replyText).not.toHaveBeenCalled();
+        await connect();
+        await mocks.eventHandlers['im.message.receive_v1']!(groupMessage({ sender: STRANGER }));
+        expect(events.map((event) => event.messageId)).toEqual(['om_msg1']);
+      } finally {
+        await wsClient.stop({ announceOffline: false, reason: 'test-cleanup' });
+        feishuEvents.removeAllListeners('message');
+      }
+    });
+  });
 });
 
 describe('private topic notification ancestry', () => {

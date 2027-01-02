@@ -26,6 +26,8 @@ import {
   DESKTOP_ROUTE_CANDIDATE_TYPES,
   DESKTOP_ROUTE_NETWORK_TYPES,
   DESKTOP_ROUTE_PROTOCOLS,
+  DiagnosticRepeatLimiter,
+  SLOW_HOST_HEARTBEAT_MS,
   type DesktopHostCandidateCounts,
   type DesktopHostConnectionState,
   type DesktopHostDiagnostic,
@@ -192,6 +194,7 @@ async function preferHardwareVideoCodecs(
 }
 
 export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
+  const slowHeartbeats = new DiagnosticRepeatLimiter();
   const portal = new PortalCaptureStream(() => {
     stop();
     void api.stop().catch(() => {});
@@ -1579,6 +1582,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                   return;
                 }
                 requests++;
+                const receivedAt = performance.now();
                 void api
                   .request(lease, request.request)
                   .then(
@@ -1595,6 +1599,19 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
                   )
                   .then((reply) => {
                     send(reply);
+                    const repliedAt = performance.now();
+                    const elapsedMs = Math.round(repliedAt - receivedAt);
+                    const record =
+                      request.request.op === 'heartbeat' && elapsedMs >= SLOW_HOST_HEARTBEAT_MS
+                        ? slowHeartbeats.admit('heartbeat', repliedAt)
+                        : null;
+                    if (record)
+                      reportDiagnostic({
+                        event: 'slow-heartbeat',
+                        ...(command.attemptId ? { attemptId: command.attemptId } : {}),
+                        elapsedMs,
+                        ...record,
+                      });
                     if (
                       request.request.op === 'switchDisplay' &&
                       reply.ok &&

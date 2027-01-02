@@ -283,6 +283,13 @@ test('the remote desktop service starting with the computer does not ask for a r
 
   await mine.restart();
   write(join(mine.profile, 'remote-desktop-service', 'state', 'edge-revocation.json'), '{}');
+
+  await mine.open('saved');
+
+  await mine.restart();
+  write(join(mine.profile, 'device-link-settings.json'),
+    JSON.stringify({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: ['phone'] }));
+
   await assert.rejects(mine.open('saved'), RESTART);
 });
 

@@ -41,6 +41,7 @@ const repoTemplate = new TestDirectoryTemplate('xdt-git-review-stage-', async (d
   await runGit(['config', 'user.name', 'XDT Test'], { cwd: dir });
   await runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
   await runGit(['config', 'core.autocrlf', 'false'], { cwd: dir });
+  await runGit(['config', 'core.hooksPath', '.git/hooks'], { cwd: dir });
   await fs.writeFile(path.join(dir, 'file.txt'), 'one\ntwo\nthree\n');
   await runGit(['add', 'file.txt'], { cwd: dir });
   await runGit(['commit', '--no-gpg-sign', '-m', 'seed'], { cwd: dir });

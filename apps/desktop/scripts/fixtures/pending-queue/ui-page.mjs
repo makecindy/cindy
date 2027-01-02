@@ -19,6 +19,9 @@ export default {
     'attachments-missing': { about: 'Several attached files are gone: every name is listed', viewport: { width: 720, height: 220 } },
     'attachment-missing-narrow': { about: 'A long file name wraps inside a narrow window', viewport: { width: 360, height: 300 } },
     'attachments-missing-narrow': { about: 'Several long file names wrap inside a narrow window', viewport: { width: 360, height: 400 } },
+    'unconfirmed-attachment-missing': { about: 'Delivery is unknown and the file is gone: says it may have arrived and names the file', viewport: { width: 720, height: 240 } },
+    'unconfirmed-attachments-missing': { about: 'Delivery is unknown and several files are gone', viewport: { width: 720, height: 240 } },
+    'unconfirmed-attachment-missing-narrow': { about: 'Both sentences and a long file name wrap inside a narrow window', viewport: { width: 360, height: 360 } },
   },
   async check(page, ui) {
     const row = (id) => page.locator(`[data-pending-queue-message="${id}"]`);
@@ -32,7 +35,10 @@ export default {
     }
     if (ui.case.includes('-missing')) {
       const message = row('missing');
-      await message.getByText(await ui.t('newChat.remoteOutbox.notSent'), { exact: true }).waitFor();
+      const unconfirmed = ui.case.startsWith('unconfirmed-');
+      await message.getByText(await ui.t(`newChat.remoteOutbox.${unconfirmed ? 'deliveryUnconfirmed' : 'notSent'}`), { exact: true }).waitFor();
+      if (ui.role === 'before') return;
+      assert.equal(await message.getByText(await ui.t('newChat.remoteOutbox.attachmentMissingMayHaveArrived'), { exact: true }).count(), unconfirmed ? 1 : 0);
       const overflow = await message.locator('[data-remote-delivery]').evaluate((status) => {
         const frame = status.closest('[data-pending-queue-message]').getBoundingClientRect();
         const range = document.createRange();

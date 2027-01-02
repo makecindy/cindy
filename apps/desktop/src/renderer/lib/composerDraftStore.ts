@@ -7,9 +7,9 @@ import type { BotGroupQuoteView, BotGroupSelectionQuote } from '../../shared/bot
 import {
   appendQuoteToComposerDocument,
   prependLegacyQuotesToComposerDocument,
-  COMPOSER_QUOTE_NODE_TYPE,
 } from '@/lib/composerQuoteDocument';
 import type { JSONContent } from '@tiptap/core';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { createLogger } from '@/lib/logger';
 import { createDraftImageBudget } from './composerDraftImageBudget';
@@ -26,6 +26,7 @@ import {
   insertComposerDocumentForRestore,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
+  tiptapDocHasContent,
 } from './composerListDocument';
 import {
   createComposerDraftSyncBridge,
@@ -36,6 +37,8 @@ import {
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearNewTaskWorkerTeamDraftMemory } from '@/features/cc-agent/workerTeamDraftMemory';
 import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
+import { UNSENT_WORK_SAVE_TIMEOUT_MS } from '../../shared/unsentWork';
+import { registerUnsentWork } from './unsentWork';
 import { isValidComposerDraftBlobUrl, type ComposerDraftClearReason } from '@cindy/device-link';
 
 const log = createLogger('ComposerDraftStore');
@@ -74,6 +77,12 @@ export interface RemoteOptimisticDraftFragment {
   attachments: readonly AttachedFile[];
   browserComments: readonly BrowserCommentDraftItem[];
   voiceDictation?: boolean;
+  suggestionRecovery?: ComposerSuggestionRecovery;
+}
+
+interface ComposerSuggestionRecovery {
+  ownerScope: string;
+  prefix: readonly string[];
 }
 
 export interface RemoteOptimisticDraftSnapshot {
@@ -284,6 +293,13 @@ const imageBudget = createDraftImageBudget({
 });
 
 function storeDraft(key: string, draft: ComposerDraft): void {
+  const snapshot = draft.text && composerSuggestionSnapshots.get(draft.text);
+  const suggestion = snapshot && snapshot.key === key ? snapshot.prefix : composerSuggestionPrefixes.get(key);
+  if (suggestion && draft.text && suggestionMatchesDraft(suggestion, draft.text)) {
+    rememberComposerSuggestionPrefix(key, suggestion, draft.text);
+  } else if (suggestion) {
+    composerSuggestionPrefixes.delete(key);
+  }
   const order = localAttachmentOrders.get(key);
   if (!draft.attachments.length) localAttachmentOrders.delete(key);
   else if (order) {
@@ -310,6 +326,7 @@ function storeDraft(key: string, draft: ComposerDraft): void {
 }
 
 function deleteStoredDraft(key: string): void {
+  composerSuggestionPrefixes.delete(key);
   draftImageGenerations.delete(key);
   localAttachmentOrders.delete(key);
   drafts.delete(key);
@@ -362,6 +379,7 @@ const SIGNED_OUT_OWNER_PREFIX = `owner:${encodeURIComponent('signed-out')}:`;
 const hydratedOwnerPrefixes = new Set<string>();
 let activeHydrationPromise: Promise<void> | null = null;
 let activeHydrationPrefix: string | null = null;
+const DRAFT_SAVE_POLL_MS = 50;
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const persistedTextSnapshots = new Map<string, string>();
 let flushOnPageHideRegistered = false;
@@ -405,6 +423,7 @@ export function mergeIncomingAttachments(
       ...(keepLocalInlineImage ? { base64: prev.base64 } : {}),
       ...(keepClipboardPath ? { path: prev.path } : {}),
       ...(preserveCacheShared ? { cacheUrlShared: true } : {}),
+      ...(targetDeviceId && prev.baseAnnotated && sameUnderlying ? { baseAnnotated: true } : {}),
     };
     if (
       prev.annotated &&
@@ -489,7 +508,10 @@ export function mergeIncomingAttachments(
   const hostIndex = new Map(anchors.map((item, index) => [item.id, index]));
   const retained = existing.filter(item => {
     if (hostFiles.has(item.id) || spills?.get(item.id)?.url) return true;
-    if (targetDeviceId) return item.remoteTargetDeviceId !== targetDeviceId;
+    if (targetDeviceId) {
+      return item.remoteTargetDeviceId !== targetDeviceId ||
+        unconfirmedLocalAttachmentIds?.has(item.id) === true;
+    }
     if (unconfirmedLocalAttachmentIds?.has(item.id)) return true;
     if (order?.adds.get(item.id)?.pendingInline && !item.url && item.base64 && item.category === 'image') return true;
     return !item.url?.startsWith('cindy-media://blobs/') && (!item.path || item.path.startsWith('clipboard://'));
@@ -919,6 +941,74 @@ export function flushComposerDraftPersistence(): void {
   }
 }
 
+const isUnpersistableDraft = (sessionId: string, key: string, draft: ComposerDraft) =>
+  !isPersistableDraftKey(sessionId, key) || Boolean(draft.quotes?.length || draft.botGroupQuote
+    || draft.botGroupSelectionQuotes?.length || draft.botGroupTopicTitle?.trim() || draft.botGroupPlugin);
+
+function getDraftSessionIdsToSave(): string[] {
+  const prefix = ownerPrefix();
+  const ids = new Set<string>(isHostComposerDraftBridgeAvailable() ? syncBridge.getPendingSessionIds() : []);
+  for (const key of [...drafts.keys(), ...persistTimers.keys()]) {
+    if (key.startsWith(prefix)) ids.add(key.slice(prefix.length));
+  }
+  return [...ids];
+}
+
+function isDraftKept(sessionId: string): boolean {
+  const key = draftKey(sessionId);
+  const draft = drafts.get(key);
+  if (draft && isUnpersistableDraft(sessionId, key, draft)) return !draftHasContent(draft);
+  if (isHostComposerDraftBridgeAvailable()) {
+    return !isPersistableDraftKey(sessionId, key) || syncBridge.isDraftSaved(sessionId);
+  }
+  if (!draft) return !persistedTextSnapshots.has(key);
+  return !draft.attachments.length && !draft.browserComments?.length
+    && (tiptapDocHasContent(draft.text) ? persistedTextSnapshots.get(key) === JSON.stringify(draft.text) : !persistedTextSnapshots.has(key));
+}
+
+export async function saveComposerDrafts(timeoutMs = UNSENT_WORK_SAVE_TIMEOUT_MS): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  flushComposerDraftPersistence();
+  let unsaved = getDraftSessionIdsToSave().filter((id) => !isDraftKept(id));
+  for (const id of unsaved) {
+    const key = draftKey(id);
+    const draft = drafts.get(key);
+    if (!draft) {
+      if (isHostComposerDraftBridgeAvailable() && syncBridge.hasPendingLocalRemovals(id)) {
+        syncDraftAttachments(id);
+      }
+      continue;
+    }
+    if (isUnpersistableDraft(id, key, draft) && draftHasContent(draft)) return false;
+    persistDraftText(id, key);
+    syncDraftAttachments(id);
+    if (isHostComposerDraftBridgeAvailable()) void syncBridge.syncBrowserCommentsDiff(id, draft.browserComments ?? []);
+  }
+  unsaved = getDraftSessionIdsToSave().filter((id) => !isDraftKept(id));
+  while (unsaved.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, DRAFT_SAVE_POLL_MS));
+    unsaved = getDraftSessionIdsToSave().filter((id) => !isDraftKept(id));
+  }
+  return unsaved.length === 0;
+}
+
+function checkComposerDraftsUnsent(): boolean | Promise<boolean> {
+  flushComposerDraftPersistence();
+  const unsaved = getDraftSessionIdsToSave().filter((id) => !isDraftKept(id));
+  if (unsaved.length === 0) return false;
+  if (unsaved.some((id) => {
+    const key = draftKey(id);
+    const draft = drafts.get(key);
+    return Boolean(draft && isUnpersistableDraft(id, key, draft) && draftHasContent(draft));
+  })) {
+    return true;
+  }
+  return saveComposerDrafts().then((saved) => !saved);
+}
+
+registerUnsentWork('draft', checkComposerDraftsUnsent);
+registerUnsentWork('attachment', () => pendingDraftAttachments.size > 0);
+
 type DraftListener = () => void;
 export type DraftChangeSource = 'local' | 'host-sync' | 'storage-sync' | 'clear';
 type DraftChangeListener = (source: DraftChangeSource) => void;
@@ -938,21 +1028,7 @@ export function subscribeAllDraftPresence(listener: DraftListener): () => void {
   return () => { allPresenceListeners.delete(listener); };
 }
 
-export function tiptapDocHasContent(node: JSONContent | null | undefined): boolean {
-  if (!node) return false;
-  if (
-    node.type === 'mentionChip' ||
-    node.type === 'pastedTextChip' ||
-    node.type === COMPOSER_QUOTE_NODE_TYPE
-  )
-    return true;
-  if (node.type === 'bulletList' || node.type === 'orderedList') return true;
-  if (typeof node.text === 'string' && node.text.trim().length > 0) return true;
-  if (Array.isArray(node.content)) {
-    return node.content.some(tiptapDocHasContent);
-  }
-  return false;
-}
+export { tiptapDocHasContent };
 
 export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
@@ -1345,6 +1421,10 @@ export function moveDraftToSession(
   const blocks = [...targetBlocks, ...movedBlocks];
   const intent = targetBlocks.length === 0 ? source?.builtInSkillIntent : target?.builtInSkillIntent;
   const pendingGhostId = target?.pendingGhostId ?? source?.pendingGhostId;
+  const movedSuggestion = composerSuggestionPrefixes.get(fromKey);
+  if (targetBlocks.length === 0 && movedSuggestion) {
+    composerSuggestionPrefixes.set(toKey, movedSuggestion);
+  }
   saveDraftAtKey(
     toSessionId,
     toKey,
@@ -1392,6 +1472,63 @@ export function moveDraftToSession(
 }
 
 const voiceDictatedDraftKeys = new Set<string>();
+const composerSuggestionPrefixes = new Map<string, readonly string[]>();
+const composerSuggestionSnapshots = new WeakMap<JSONContent, { key: string; prefix: readonly string[] }>();
+
+function rememberComposerSuggestionPrefix(key: string, prefix: readonly string[], text: JSONContent): void {
+  composerSuggestionPrefixes.set(key, prefix);
+  composerSuggestionSnapshots.set(text, { key, prefix });
+}
+
+function suggestionMatchesDraft(prefix: readonly string[], text: JSONContent): boolean {
+  const blocks = normalizedDraftBlocks(text);
+  return prefix.every((block, index) =>
+    blocks[index] && block === composerSuggestionBlockKey(blocks[index])
+  );
+}
+
+function composerSuggestionBlockKey(block: JSONContent): string {
+  if (block.type === 'orderedList') {
+    return JSON.stringify({ ...block, attrs: { start: 1, marker: '.', separator: ' ', ...block.attrs } });
+  }
+  if (block.type === 'bulletList') {
+    return JSON.stringify({ type: block.type, attrs: { marker: '-', separator: ' ', ...block.attrs }, content: block.content });
+  }
+  return JSON.stringify(block);
+}
+
+export function getComposerSuggestionPrefixLength(sessionId: string): number {
+  return composerSuggestionPrefixes.get(draftKey(sessionId))?.length ?? 0;
+}
+
+export function captureComposerSuggestionRecovery(sessionId: string): ComposerSuggestionRecovery | undefined {
+  const prefix = composerSuggestionPrefixes.get(draftKey(sessionId));
+  return prefix ? { ownerScope: ownerPrefix(), prefix } : undefined;
+}
+
+export function setComposerSuggestionPrefix(sessionId: string, blocks: readonly JSONContent[]): void {
+  const key = draftKey(sessionId);
+  const text = drafts.get(key)?.text;
+  if (text && blocks.length > 0) rememberComposerSuggestionPrefix(key, blocks.map(composerSuggestionBlockKey), text);
+}
+
+export function invalidateEditedComposerSuggestion(
+  sessionId: string,
+  before: ProseMirrorNode,
+  after: ProseMirrorNode,
+): void {
+  const key = draftKey(sessionId);
+  const suggestion = composerSuggestionPrefixes.get(key);
+  if (suggestion && !suggestion.every((_, index) => {
+    const previous = before.maybeChild(index);
+    const current = after.maybeChild(index);
+    return previous && current && previous.eq(current);
+  })) {
+    composerSuggestionPrefixes.delete(key);
+    const text = drafts.get(key)?.text;
+    if (text) composerSuggestionSnapshots.delete(text);
+  }
+}
 
 export function markComposerVoiceDictation(sessionId: string | undefined): void {
   if (sessionId) voiceDictatedDraftKeys.add(draftKey(sessionId));
@@ -1568,6 +1705,14 @@ export function restoreRemoteOptimisticDraft(
       recovery.textPrefix.length,
     );
     restoredText = insertion.document;
+    if (recovery.textPrefix.length === 0 && insertion.insertedBlocks.length > 0) {
+      composerSuggestionPrefixes.delete(key);
+      const suggestion = fragment.suggestionRecovery;
+      if (suggestion?.ownerScope === ownerPrefix() &&
+          suggestionMatchesDraft(suggestion.prefix, fragment.text!)) {
+        rememberComposerSuggestionPrefix(key, suggestion.prefix, restoredText);
+      }
+    }
     recovery.textPrefix.push(...insertion.insertedBlocks);
   }
 

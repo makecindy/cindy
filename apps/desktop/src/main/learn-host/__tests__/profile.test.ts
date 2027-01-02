@@ -1,14 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const TEST_ROOT = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'xdt-learn-profile-test-'));
+});
 
 vi.mock('electron', () => ({
-  app: { getPath: vi.fn(() => '/tmp/xdt-learn-profile-test/userData') },
+  app: { getPath: vi.fn(() => `${TEST_ROOT}/userData`) },
 }));
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'test-owner',
   ownerScopedUserDataPath: (...parts: string[]) =>
-    `/tmp/xdt-learn-profile-test/userData/owners/test-owner/${parts.join('/')}`,
+    `${TEST_ROOT}/userData/owners/test-owner/${parts.join('/')}`,
 }));
 vi.mock('../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -26,7 +32,6 @@ import {
 } from '../profile';
 import { readMemorySettings } from '../../maker-host/memory-settings-store';
 
-const TEST_ROOT = '/tmp/xdt-learn-profile-test';
 
 const shard = (over: Partial<ProfileShard> = {}): ProfileShard => ({
   type: 'user',
@@ -35,6 +40,8 @@ const shard = (over: Partial<ProfileShard> = {}): ProfileShard => ({
   sourceLabel: '',
   ...over,
 });
+
+afterAll(() => fs.promises.rm(TEST_ROOT, { recursive: true, force: true }));
 
 beforeEach(async () => {
   await fs.promises.rm(TEST_ROOT, { recursive: true, force: true });
