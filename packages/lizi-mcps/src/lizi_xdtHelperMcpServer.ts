@@ -187,7 +187,7 @@ const listToolsDescription = (registry: Pick<XdtHelperToolRegistry, 'get' | 'lis
   '其它先不传 category 查看用途与本机/跨电脑范围，再按类目发现工具，用 call_tool 执行。';
 
 const D_CALL_TOOL =
-  '调用 list_tools 或 get_capabilities 为当前任务返回的具体工具；args 为 JSON 对象。查设置可先 list_tools({query:需求})；不执行任意命令。';
+  '调用 list_tools 或 get_capabilities 为当前任务返回的具体工具；args 为 JSON 对象。查设置可先 list_tools({query:需求})。';
 
 const taskDiscovery = (supportsRemote: boolean) =>
   `新建普通任务可用 list_tools({name:"send_to_session"})（${supportsRemote ? '可带 device 和 provider_device_id' : '仅本机新建，可带 provider_device_id'}）查看 create_options，每个 select 可与 message 合入 args。`;
@@ -445,7 +445,7 @@ const DEFAULT_LOCAL_CATEGORIES: ReadonlySet<string> = new Set(
   CATEGORY_ENUM.filter((category) => category !== 'bots'),
 );
 const DEFAULT_REMOTE_CATEGORIES: ReadonlySet<string> = new Set(
-  CATEGORY_ENUM.filter((category) => category !== 'bots' && category !== 'app_update' && category !== 'settings' && category !== 'usage'),
+  CATEGORY_ENUM.filter((category) => category !== 'bots' && category !== 'terminal' && category !== 'app_update' && category !== 'settings' && category !== 'usage'),
 );
 const DEFAULT_LOCAL_NO_SESSION_ALLOW: HelperSurfaceAllow = { categories: DEFAULT_LOCAL_CATEGORIES };
 const NONE_ALLOW: HelperSurfaceAllow = { categories: EMPTY_CATEGORIES };
@@ -769,7 +769,7 @@ function createXdtHelperCore(
     return {};
   };
 
-  if (deps.terminal) registerTerminalTools(registry, deps.terminal, () => resolveLiziMcpSessionContext(sessionCtx));
+  if (deps.terminal && !sessionCtx.remoteHostId) registerTerminalTools(registry, deps.terminal, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.files) registerFileTools(registry, deps.files, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.storage) registerStorageTools(registry, deps.storage, () => resolveLiziMcpSessionContext(sessionCtx));
   if (deps.hostServices) registerHostServiceTools(registry, deps.hostServices, () => resolveLiziMcpSessionContext(sessionCtx));
@@ -1389,6 +1389,11 @@ export function createXdtHelperMcpServer(
     );
   };
 
+  const terminal = deps.terminal?.supportsJobs && registry.get('terminal_start');
+  const jobDiscoveryText = '本机后台命令、后台执行、后台运行和后台作业见 terminal 类目。';
+  const jobDiscovery = (allowed: HelperSurfaceAllow) => terminal && toolAllowed(allowed, terminal)
+    ? jobDiscoveryText : '';
+
   const callListing = (allowed: HelperSurfaceAllow): Tool => ({
     name: 'call_tool',
     description: sendToSession && toolAllowed(allowed, sendToSession) ? taskDiscovery(!!deps.sendToRemoteSession) + D_CALL_TOOL : D_CALL_TOOL,
@@ -1424,8 +1429,8 @@ export function createXdtHelperMcpServer(
     server.server.setRequestHandler(ListToolsRequestSchema, async () => runWithXdtHelperSessionContext(sessionCtx, async () => {
       const allowed = await allowedSurface();
       const entries = sendToSession && toolAllowed(allowed, sendToSession)
-        ? [{ ...entryTools[0]!, description: listToolsWithSendDiscovery }, callListing(allowed)]
-        : [...entryTools];
+        ? [{ ...entryTools[0]!, description: jobDiscovery(allowed) + listToolsWithSendDiscovery }, callListing(allowed)]
+        : [{ ...entryTools[0]!, description: jobDiscovery(allowed) + entryTools[0]!.description }, entryTools[1]!];
       const questionTools = await asyncQuestionListing();
       const context = resolveLiziMcpSessionContext(sessionCtx);
       if (context.agentKind === 'codex' && !isOrcaWorkerVendorOptions(context.vendorOptions)
@@ -1448,12 +1453,15 @@ export function createXdtHelperMcpServer(
       { name: 'list_tools', description: listToolsText, inputSchema: PI_LIST_TOOLS_JSON_SCHEMA, execution: { taskSupport: 'forbidden' } },
       { name: 'call_tool', description: '新建普通任务时，list_tools 按工具名或 handoff 类目返回当前可用的 create_options。' + D_CALL_TOOL, inputSchema: PI_CALL_TOOL_JSON_SCHEMA, execution: { taskSupport: 'forbidden' } },
     ];
-    server.server.setRequestHandler(ListToolsRequestSchema, async () => runWithXdtHelperSessionContext(sessionCtx, async () => ({ tools: [
-      ...piEntries,
-      ...(await ownerInteractionListing()),
-      ...(await asyncQuestionListing()),
-      ...(await machineListing()),
-    ] })));
+    server.server.setRequestHandler(ListToolsRequestSchema, async () => runWithXdtHelperSessionContext(sessionCtx, async () => {
+      return { tools: [
+        { ...piEntries[0]!, description: (terminal ? jobDiscovery(await allowedSurface()) : '') + listToolsText },
+        ...piEntries.slice(1),
+        ...(await ownerInteractionListing()),
+        ...(await asyncQuestionListing()),
+        ...(await machineListing()),
+      ] };
+    }));
   }
   return Object.assign(server, { hostTools: buildXdtHelperHostTools(registry, scopedCall, () => server.close()) });
 }

@@ -38,6 +38,8 @@ export interface QueuedRoutinePermissions {
 
 export interface SchedulerQueuedPromptRequest {
   sessionId: string;
+  clientId?: string;
+  mergedDeliveryClientIds?: string[];
   explicitModelRoute?: boolean;
   inheritTargetPlanMode?: boolean;
   text: string;
@@ -50,6 +52,8 @@ export interface SchedulerQueuedPromptRequest {
   onPersistedFailure?: (message: string, recovering: boolean) => void;
   onAccepted: (queuedPermissions?: QueuedRoutinePermissions & { recovered?: boolean }) => void | Promise<void>;
   onAcceptedRollback?: () => void | Promise<void>;
+  onAcceptedCommit?: () => void | Promise<void>;
+  assertDispatchCurrent?: () => void;
   onDiscarded?: () => void;
 }
 
@@ -84,10 +88,13 @@ interface SchedulerQueueBridgeDeps<Meta> {
   discardAcceptedCallback?(clientId: string): void;
   enqueue(req: {
     targetSessionId: string; message: string; persistedContent: string; clientId: string;
+    mergedDeliveryClientIds?: string[];
     inheritTargetPlanMode?: boolean; meta: NonNullable<Meta>; dbRow: SessionRowSnapshot;
     onQueuedPermissions?: SchedulerQueuedPromptRequest['onQueuedPermissions'];
     onAccepted: SchedulerQueuedPromptRequest['onAccepted'];
     onAcceptedRollback?: SchedulerQueuedPromptRequest['onAcceptedRollback'];
+    onAcceptedCommit?: SchedulerQueuedPromptRequest['onAcceptedCommit'];
+    assertDispatchCurrent?: SchedulerQueuedPromptRequest['assertDispatchCurrent'];
     origin: SchedulerQueuedPromptRequest['origin'];
     manualUiSend?: boolean;
   }): Promise<void>;
@@ -209,6 +216,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
       if (inputCoordinator.isQueuePaused(req.sessionId)) {
         return { retry: true as const };
       }
+      req.assertDispatchCurrent?.();
       if (
         inputCoordinator.hasQueuedItemWhere(
           req.sessionId,
@@ -219,7 +227,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
       ) {
         return { duplicate: true as const };
       }
-      const clientId = deps.createId();
+      const clientId = req.clientId ?? deps.createId();
       const queuedBehindBusy = deps.isSessionBusy(req.sessionId);
       const onAccepted = trackPrompt(clientId, req);
       try {
@@ -227,6 +235,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
           targetSessionId: req.sessionId,
           message: req.text,
           persistedContent: req.persistedContent,
+          mergedDeliveryClientIds: req.mergedDeliveryClientIds,
           inheritTargetPlanMode: req.inheritTargetPlanMode,
           clientId,
           meta,
@@ -234,6 +243,8 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
           onQueuedPermissions: req.onQueuedPermissions,
           onAccepted,
           onAcceptedRollback: req.onAcceptedRollback,
+          onAcceptedCommit: req.onAcceptedCommit,
+          assertDispatchCurrent: req.assertDispatchCurrent,
           origin: req.origin,
           manualUiSend: true,
         });
