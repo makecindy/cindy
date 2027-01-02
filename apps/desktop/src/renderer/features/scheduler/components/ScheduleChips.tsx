@@ -291,7 +291,9 @@ type EditableScheduleMenuMode =
   | 'weekly'
   | 'monthly'
   | 'custom';
-type ScheduleMenuMode = EditableScheduleMenuMode | 'exactInterval';
+type ScheduleMenuMode = EditableScheduleMenuMode | 'intervalDays' | 'exactInterval';
+
+const DAY_MS = 24 * 60 * 60_000;
 
 const SCHEDULE_MENU_MODES: ReadonlyArray<EditableScheduleMenuMode> = [
   'intervalMinutes',
@@ -303,9 +305,10 @@ const SCHEDULE_MENU_MODES: ReadonlyArray<EditableScheduleMenuMode> = [
   'custom',
 ];
 
-const INTERVAL_MENU_MODES: ReadonlyArray<EditableScheduleMenuMode> = [
+const INTERVAL_MENU_MODES: ReadonlyArray<ScheduleMenuMode> = [
   'intervalMinutes',
   'interval',
+  'intervalDays',
 ];
 
 const WEEKDAY_SHORT: Record<number, string> = {
@@ -346,15 +349,17 @@ export function ScheduleChip({
     });
   }, [displayCronExpr]);
 
+  const intervalDays = intervalMs && intervalMs > 0 && intervalMs % DAY_MS === 0
+    ? intervalMs / DAY_MS
+    : 0;
   const activeMode: ScheduleMenuMode = timingPresentation.kind === 'intervalExact'
-    ? 'exactInterval'
+    ? (intervalDays ? 'intervalDays' : 'exactInterval')
     : toMenuMode(config);
   const availableModes: ReadonlyArray<ScheduleMenuMode> = timingMode === 'interval'
-    ? (timingPresentation.kind === 'intervalExact'
+    ? (activeMode === 'exactInterval'
       ? ['exactInterval', ...INTERVAL_MENU_MODES]
       : INTERVAL_MENU_MODES)
     : SCHEDULE_MENU_MODES;
-  const intervalIsPreset = timingPresentation.kind !== 'intervalExact';
   const scheduleUnset = intervalMs === undefined && cronExpr.trim() === '';
   const scheduleSummary = intervalMs === undefined
     ? summarizeConfig(normalizeScheduleConfig(config), t)
@@ -386,13 +391,21 @@ export function ScheduleChip({
     onChangeSchedule(next);
   };
 
-  const setMode = (mode: EditableScheduleMenuMode) => {
+  const setIntervalDays = (days: number) => {
+    if (days !== intervalDays) onChangeSchedule({ cronExpr, intervalMs: days * DAY_MS });
+  };
+
+  const setMode = (mode: EditableScheduleMenuMode | 'intervalDays') => {
+    if (mode === 'intervalDays') {
+      if (activeMode !== mode) setIntervalDays(1);
+      return;
+    }
     if (mode === 'custom') {
       setConfig({ ...config, mode, customCron: cronExpr });
       return;
     }
     if (mode === 'intervalMinutes' && mode === activeMode) return;
-    const presetConfig = activeMode === 'exactInterval' ? DEFAULT_CONFIG : config;
+    const presetConfig = timingPresentation.kind === 'intervalExact' ? DEFAULT_CONFIG : config;
     const patch: Partial<CodexScheduleConfig> = { mode };
     if (mode === 'interval') patch.intervalHours = presetConfig.mode === 'interval' ? presetConfig.intervalHours : 1;
     if (mode === 'intervalMinutes') {
@@ -434,7 +447,7 @@ export function ScheduleChip({
             />
             <p className="px-1 pt-1.5 text-11 leading-4 text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]">
               {t(
-                timingMode === 'interval' && !intervalIsPreset
+                activeMode === 'exactInterval'
                   ? 'scheduler.chips.timingMode.intervalUnsupportedHint'
                   : `scheduler.chips.timingMode.${timingMode}Hint`,
               )}
@@ -470,6 +483,8 @@ export function ScheduleChip({
             </div>
             {activeMode === 'exactInterval' ? (
               <ExactIntervalPanel summary={scheduleSummary} />
+            ) : activeMode === 'intervalDays' ? (
+              <IntervalDaysPanel days={intervalDays} summary={chipLabel} onChange={setIntervalDays} />
             ) : (
               <ScheduleConfigPanel
                 mode={activeMode}
@@ -499,6 +514,49 @@ function ExactIntervalPanel({ summary }: { summary: string }) {
   );
 }
 
+const SCHEDULE_PANEL_CLASS = 'min-w-0 flex-1 rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]';
+
+function IntervalDaysPanel({
+  days,
+  summary,
+  onChange,
+}: {
+  days: number;
+  summary: string;
+  onChange: (days: number) => void;
+}) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <div className={cn(SCHEDULE_PANEL_CLASS, 'flex flex-col gap-2')}>
+      <FormField
+        label={t('scheduler.chips.scheduleField.intervalDays')}
+        error={draft ? t('scheduler.chips.scheduleField.invalidIntervalDays') : undefined}
+      >
+        {(control) => (
+          <Input
+            {...control}
+            inputMode="numeric"
+            value={draft ?? String(days)}
+            onBlur={() => setDraft(null)}
+            onChange={(text) => {
+              const next = Number(text);
+              const nextDate = new Date(Date.now() + next * DAY_MS);
+              if (!/^\d+$/.test(text) || next < 1 || Number.isNaN(nextDate.getTime())) {
+                setDraft(text);
+                return;
+              }
+              setDraft(null);
+              onChange(next);
+            }}
+          />
+        )}
+      </FormField>
+      <PreviewPill text={summary} />
+    </div>
+  );
+}
+
 function ScheduleConfigPanel({
   mode,
   config,
@@ -517,7 +575,7 @@ function ScheduleConfigPanel({
   };
 
   return (
-    <div className="min-w-0 flex-1 rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-2 shadow-[shadow:var(--shadow-menu)] dark:border-[var(--cmd-palette-border)] dark:bg-[var(--cmd-palette-bg)]">
+    <div className={SCHEDULE_PANEL_CLASS}>
       <div className="flex flex-col gap-2">
         {mode === 'custom' && (
           <FormField label={t('scheduler.chips.scheduleMenu.custom')}>
