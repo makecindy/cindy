@@ -1583,7 +1583,7 @@ function releaseInboxWaitingSignals(
   const clearedMirrored = !hasQuestion
     && (released || mirroredWorkerPendingQuestions.has(sessionId))
     && clearMirroredWorkerPendingQuestion(sessionId);
-  if (!hasQuestion && (released || clearedMirrored)) {
+  if (!hasQuestion) {
     mirroredWorkerPendingQuestions.delete(sessionId);
   }
   if (released || clearedMirrored) bumpHomeStatusVersion();
@@ -1778,6 +1778,7 @@ function clearSourcedSessionState(sessionId: string, sources: Map<string, string
     prunePluginPublishDrafts(sessionId);
     deletePendingInteractionState(sessionId);
     pendingInteractionsAuthoritative.delete(sessionId);
+    mirroredWorkerPendingQuestions.delete(sessionId);
     clearInteractionDismissals(sessionId);
   } else {
     suppressedSessionActivity.delete(sessionId);
@@ -2888,6 +2889,12 @@ function recomputeSessions(): void {
     sessionCatalogNotifyPending = true;
     mergedSessionById.clear();
     for (const session of mergedSessions) mergedSessionById.set(session.id, session);
+  }
+  for (const sessionId of [...mirroredWorkerPendingQuestions]) {
+    const session = mergedSessionById.get(sessionId);
+    if (!session || session.orcaRole !== 'worker' || session.orcaHasPendingQuestion !== true) {
+      mirroredWorkerPendingQuestions.delete(sessionId);
+    }
   }
   reconcileVisibleSessions();
   if (previousSubscribedUsage) {
@@ -4588,6 +4595,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
 
 function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   lastCompletionTokens.delete(sessionId);
+  mirroredWorkerPendingQuestions.delete(sessionId);
   clearInteractionDismissals(sessionId);
   pendingInteractionReads.delete(sessionId);
   prunePluginPublishDrafts(sessionId);
@@ -5555,7 +5563,7 @@ export const remoteSessionStore = {
       if ('effort' in patch) {
         noteModelEffortSnapshot(patched, currentSession, sessionPendingWrites.pendingFields(sessionId));
       }
-      if (patched.orcaHasPendingQuestion !== currentSession.orcaHasPendingQuestion) {
+      if (patched.orcaHasPendingQuestion !== currentSession.orcaHasPendingQuestion || patched.orcaRole !== 'worker') {
         mirroredWorkerPendingQuestions.delete(sessionId);
       }
       if (patched.orcaHasPendingQuestion === true && currentSession.orcaHasPendingQuestion !== true

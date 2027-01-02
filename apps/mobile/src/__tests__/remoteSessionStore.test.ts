@@ -9727,6 +9727,57 @@ describe('offline waiting hold release on interaction settlement', () => {
     expect(remoteSessionStore.getOfflineInboxSignals().get('worker-early-release')?.asking).toBeUndefined();
   });
 
+  it('drops stale mirrored worker question provenance across list refresh, session removal, and post-false settlement so later flag-only questions survive empty snapshots', () => {
+    const question = { request: { kind: 'ask_user_question', requestId: 'req-stale-prov' } };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-prov', { orcaRole: 'lead' }),
+      session('worker-refresh', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: true }),
+      session('worker-removed', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: true }),
+      session('worker-settled-false', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: true }),
+    ]);
+    remoteSessionStore.setPendingInteractions('worker-refresh', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-removed', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-settled-false', [question], { deviceId: 'dev-1' });
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+
+    // 1) List refresh clears orcaHasPendingQuestion on worker-refresh and removes worker-removed.
+    // 2) worker-settled-false settles with empty pending interactions after its flag is already false.
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-prov', { orcaRole: 'lead' }),
+      session('worker-refresh', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: false }),
+      session('worker-settled-false', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: false }),
+    ]);
+    remoteSessionStore.setPendingInteractions('worker-settled-false', [], { deviceId: 'dev-1' });
+
+    // Later, all three raise a brand-new flag-only question with no pending interaction entry.
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [
+      session('lead-prov', { orcaRole: 'lead' }),
+      session('worker-refresh', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: true }),
+      session('worker-removed', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: true }),
+      session('worker-settled-false', { orcaRole: 'worker', orcaLeadSessionId: 'lead-prov', orcaHasPendingQuestion: true }),
+    ]);
+
+    remoteSessionStore.markDevicesOffline(['dev-1']);
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-refresh')).toEqual({ asking: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-removed')).toEqual({ asking: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-settled-false')).toEqual({ asking: true });
+
+    // Reconnect with authoritative empty pending lists must preserve all three flag-only questions.
+    remoteSessionStore.setPendingInteractions('worker-refresh', [], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-removed', [], { deviceId: 'dev-1' });
+    remoteSessionStore.setPendingInteractions('worker-settled-false', [], { deviceId: 'dev-1' });
+
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-refresh')).toEqual({ asking: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-removed')).toEqual({ asking: true });
+    expect(remoteSessionStore.getOfflineInboxSignals().get('worker-settled-false')).toEqual({ asking: true });
+    expect(projectOrcaQuestionRows(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore,
+      undefined,
+      true,
+    ).pendingCounts.get('lead-prov')).toBe(3);
+  });
+
   it('releases interaction-only worker offline asking when an authoritative snapshot only keeps a permission request, while regular tasks stay waiting', () => {
     const question = { request: { kind: 'ask_user_question', requestId: 'req-q1' } };
     const permission = { request: { kind: 'permission', requestId: 'req-p1' } };
