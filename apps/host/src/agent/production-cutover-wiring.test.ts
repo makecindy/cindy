@@ -455,7 +455,7 @@ test('a slow SQLite program still writes the Desktop close receipt, but only wit
   await retire('slow', 'sleep 4; exec /usr/bin/sqlite3 "$@"');
   assert.deepEqual(readdirSync(join(root, 'slow')), ['handover-reboot.sqlite']);
 
-  for (const [name, closing, checking] of [['late', 8_000, 0], ['spent', 9_000, 4_000], ['overdue', 9_000, 5_000]] as const) {
+  for (const [name, closing, checking] of [['late', 8_000.5, 0], ['spent', 9_000, 4_000], ['overdue', 9_000, 5_000]] as const) {
     await assert.rejects(retire(name, 'exec sleep 20', closing, checking), { killed: true });
     assert.deepEqual(readdirSync(join(root, name)), []);
   }
