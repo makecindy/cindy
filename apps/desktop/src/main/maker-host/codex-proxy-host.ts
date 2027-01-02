@@ -462,12 +462,29 @@ function codexRequestTurn(threadId: string, headers: RequestTransformCtx['header
     ? metadata.turn_id : null;
 }
 
-function modelRequestScope(sessionId: string, headers: RequestTransformCtx['headers'], frame?: unknown) {
+function linkableResponseId(request: unknown) {
+  return isPlainObject(request) && typeof request.previous_response_id === 'string'
+    && request.truncation !== 'auto' && !(Array.isArray(request.input) && request.input.some(item =>
+      isPlainObject(item) && (item.type === 'compaction' || item.type === 'context_compaction')))
+    ? request.previous_response_id : undefined;
+}
+
+function modelRequestScope(sessionId: string, headers: RequestTransformCtx['headers'], request: unknown,
+  providerId: string | null | undefined, webSocket = false) {
   const threadId = selectedThreadIdFromHeaders(headers);
   if (threadToSession.get(threadId) !== sessionId) return;
   if (sessionToThread.get(sessionId) === threadId && headerValue(headers, 'x-openai-subagent')) return;
-  const turnId = codexRequestTurn(threadId, headers, frame);
-  return turnId ? { threadId, turnId } : undefined;
+  const turnId = codexRequestTurn(threadId, headers, webSocket ? request : undefined);
+  if (!turnId) return;
+  const scope = { threadId, turnId, providerId, previousResponseId: linkableResponseId(request) };
+  return {
+    scope,
+    validateRequest(forwarded: unknown) {
+      if (scope.previousResponseId && linkableResponseId(forwarded) !== scope.previousResponseId) {
+        scope.previousResponseId = undefined;
+      }
+    },
+  };
 }
 
 function beginResponsesAttempt(threadId: string, headers: RequestTransformCtx['headers']): (() => void) | undefined {
@@ -4872,8 +4889,10 @@ async function createCodexProxyHandle(
         const adjusted = target ? policy(decision, {
           ...target,
           onRequestIdentity: identity => {
-            const scope = modelRequestScope(sessionId, ctx.headers);
-            if (scope) bindHttpModelRequest(ctx.headers, sessionId, identity, scope);
+            const usage = modelRequestScope(sessionId, ctx.headers, body, target.providerId);
+            if (!usage) return;
+            bindHttpModelRequest(ctx.headers, sessionId, identity, usage.scope);
+            return usage.validateRequest;
           },
         }, ctx) : decision;
         return adjusted instanceof Promise ? adjusted.then(finishForward) : finishForward(adjusted);
@@ -4909,10 +4928,11 @@ async function createCodexProxyHandle(
             {
               ...identity,
               onRequestIdentity: requestIdentity => {
-                const scope = modelRequestScope(sessionId, ctx.headers, parsed);
-                if (!scope) return;
-                const record = captureModelResponse(sessionId, requestIdentity, scope);
+                const usage = modelRequestScope(sessionId, ctx.headers, parsed, identity.providerId, true);
+                if (!usage) return;
+                const record = captureModelResponse(sessionId, requestIdentity, usage.scope);
                 if (record) onUsage(record);
+                return usage.validateRequest;
               },
             },
             signal,

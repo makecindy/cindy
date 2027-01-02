@@ -36,6 +36,7 @@ const turn = { agent: label, model: label.optional() };
 const requestIdentity = { requestId: label.optional(), requestStartedAt: count.optional() };
 const usageSegment = z.strictObject({
   ...requestIdentity,
+  previousRequestId: label.optional(),
   agentRole: z.enum(['main', 'subagent']).optional(),
   subagentId: label.optional(), usageId: label.optional(), includedInTurnTotal: z.boolean().optional(),
   inputTokens: count.optional(), outputTokens: count.optional(),

@@ -11,7 +11,7 @@ import {
   MODEL_REQUEST_SOURCE, MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE,
   type ModelRequestIdentity, type SubagentUsageOrigin, type ToolLifecycleVerdict,
 } from '@cindy/maker-core/tool-lifecycle';
-import { ModelRequestUsageTurn } from '../maker-host/model-request-usage.js';
+import { ModelRequestUsageTurn, ModelResponseHistory } from '../maker-host/model-request-usage.js';
 
 import {
   GHOST_ASSISTANT_HOOK_TIMEOUT_MS,
@@ -1565,6 +1565,7 @@ export class GhostTurnTranslator {
   private pendingUsage: GhostEventTurnEndData['usage'];
   private startedAgent: string | null = null;
   private modelRequests?: ModelRequestUsageTurn;
+  private readonly modelResponses = new ModelResponseHistory();
   private readonly seenChildUsage = new Set<string>();
   private readonly pendingChildUsage: GhostEventSubagentUsageData[] = [];
 
@@ -1615,7 +1616,7 @@ export class GhostTurnTranslator {
           this.startedAt = now();
           this.startedAgent = base.agent;
           if (this.opts.trackModelRequests !== false && (base.agent === 'claude-code' || base.agent === 'codex')) {
-            this.modelRequests = new ModelRequestUsageTurn(sessionId);
+            this.modelRequests = new ModelRequestUsageTurn(sessionId, this.modelResponses);
           }
           this.continuationUsage = undefined;
           sink.turnStart(base);

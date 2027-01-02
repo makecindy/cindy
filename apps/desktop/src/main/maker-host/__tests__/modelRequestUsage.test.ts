@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createModelRequestIdentity, MODEL_REQUEST_SOURCE } from '@cindy/maker-core/tool-lifecycle';
 import type { GhostTurnUsageSegment } from '../../../shared/ghost.js';
-import { bindHttpModelRequest, captureModelResponse, ModelRequestUsageTurn, observeClaudeModelResponse, takeHttpModelRequest, WebSocketModelUsage } from '../model-request-usage.js';
+import { bindHttpModelRequest, captureModelResponse, ModelRequestUsageTurn, ModelResponseHistory, observeClaudeModelResponse, takeHttpModelRequest, WebSocketModelUsage } from '../model-request-usage.js';
 
 const scope = { threadId: 'main', turnId: 'turn' };
 const source = { [MODEL_REQUEST_SOURCE]: { agent: 'codex' as const, ...scope } };
@@ -48,6 +48,60 @@ describe('request attribution at turn end', () => {
       if (reason === 'same segment') turn.project(source, { ...counts });
       turn.close();
       expect(row).toEqual(expected);
+    },
+  );
+
+  it('links only the confirmed parent across turns and transports without sharing upstream IDs', () => {
+    const history = new ModelResponseHistory();
+    const turn = new ModelRequestUsageTurn('codex', history);
+    const parent = createModelRequestIdentity();
+    const headers = {};
+    bindHttpModelRequest(headers, 'codex', parent, scope);
+    takeHttpModelRequest(headers)!(receipt('provider-parent'));
+    const first = { ...counts };
+    turn.project(source, first);
+    turn.close();
+    const next = new ModelRequestUsageTurn('codex', history);
+    const child = createModelRequestIdentity();
+    const socket = new WebSocketModelUsage();
+    socket.begin(next.observe(child, { ...scope, previousResponseId: 'provider-parent' }));
+    socket.receive({ type: 'response.created', response: { id: 'provider-child' } });
+    socket.receive(receipt('provider-child', 18));
+    const branch = createModelRequestIdentity();
+    next.observe(branch, { ...scope, previousResponseId: 'provider-child' })(receipt('provider-branch', 19));
+    const rows = [{ ...counts, inputTokens: 11 }, { ...counts, inputTokens: 10 }];
+    for (const row of rows) next.project(source, row);
+    next.close();
+    expect(first).toEqual({ ...counts, ...parent });
+    expect(rows).toEqual([
+      { ...counts, inputTokens: 11, ...branch, previousRequestId: child.requestId },
+      { ...counts, inputTokens: 10, ...child, previousRequestId: parent.requestId },
+    ]);
+  });
+
+  it.each(['thread', 'provider', 'duplicate', 'unclaimed', 'incomplete', 'compacted', 'future', 'unknown', 'different response parent'])(
+    'omits parent links for %s responses without dropping ordinary usage',
+    reason => {
+      const turn = new ModelRequestUsageTurn('codex');
+      const parent = createModelRequestIdentity();
+      const child = createModelRequestIdentity();
+      const capture = () => turn.observe(child, { ...scope, previousResponseId: reason === 'unknown' ? 'unknown' : 'parent' });
+      const early = reason === 'future' ? capture() : undefined;
+      const parentScope = { ...scope, ...(reason === 'thread' ? { threadId: 'other' } : {}),
+        ...(reason === 'provider' ? { providerId: 'other' } : {}) };
+      const response = receipt('parent');
+      if (reason === 'incomplete') response.type = 'response.incomplete';
+      if (reason === 'compacted') Object.assign(response.response, { output: [{ type: 'compaction' }] });
+      turn.observe(parent, parentScope)(response);
+      if (reason === 'duplicate') turn.observe(createModelRequestIdentity(), scope)(receipt('parent', 20));
+      const completion = receipt('child', 18);
+      if (reason === 'different response parent') Object.assign(completion.response, { previous_response_id: 'other' });
+      (early ?? capture())(completion);
+      if (reason !== 'unclaimed') turn.project({ [MODEL_REQUEST_SOURCE]: { agent: 'codex', ...parentScope } }, { ...counts });
+      const row = { ...counts, inputTokens: 10 };
+      turn.project(source, row);
+      turn.close();
+      expect(row).toEqual({ ...counts, inputTokens: 10, ...child });
     },
   );
 

@@ -427,7 +427,7 @@ interface RuntimeModelRequestCompanionScope {
 export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCompanionScope {
   requestEligible?(): boolean;
   isReadbackAvailable?(pluginInstance: string, tool: string): Promise<boolean>;
-  onRequestIdentity?: ModelRequestPayloadRunInput['onRequestIdentity'];
+  onRequestIdentity?: (identity: ModelRequestIdentity) => void | ((request: Record<string, unknown>) => void);
   sessionId?: string | null;
   agentKind: 'cc' | 'codex';
   providerId?: string | null;
@@ -491,9 +491,10 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     if (!identity.sessionId || identity.requestEligible?.() === false || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const bodyObj = parsed as Record<string, unknown>;
     const model = typeof bodyObj.model === 'string' ? bodyObj.model : '';
+    let validateRequest: ((request: Record<string, unknown>) => void) | undefined;
     const outcome = await runner.runPayload({
       sessionId: identity.sessionId,
-      onRequestIdentity: identity.onRequestIdentity,
+      onRequestIdentity: value => { validateRequest = identity.onRequestIdentity?.(value) || undefined; },
       route: {
         agentKind: identity.agentKind,
         providerId: identity.providerId ?? '',
@@ -507,11 +508,12 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
       onCompanionRewrite,
     });
     if (identity.requestEligible?.() === false) return null;
-    if (outcome.kind === 'transformed') return outcome.request;
     if (outcome.kind === 'skip' || outcome.kind === 'block') {
       throw new ProxyPluginAbortError(outcome.kind, outcome.reason);
     }
-    return null;
+    const transformed = outcome.kind === 'transformed' ? outcome.request : null;
+    validateRequest?.(transformed ?? bodyObj);
+    return transformed;
   }
 
   function withRuntimeModelRequestPolicy(

@@ -106,6 +106,7 @@ async function reconcileSessionStates(sessionIds) {
 - `did-turn-end.data.turnStartedAt` 记录宿主看到回合开始的时间。若回合跨过统计起点，不能把整轮用量都算入新时段。
 - 本机 Pi 主请求，以及经本机代理且能唯一核对的 Codex、Claude Code 请求可带 `requestId` 和 `requestStartedAt`。用同一会话内的 `requestId` 关联 [payload 阶段](plugin-control-points.md)的记录，按请求开始时间判断所属时段。
 - Claude Code 用代理消息 ID 核对 SDK 或代理补全的分段。Codex 在同一线程、同一回合内核对 Responses 终态的输入、缓存读取和输出 Token。相同用量对应多条请求或分段时不提供请求标识。WebSocket 还要求创建事件与终态的响应 ID 一致。
+- 本机代理可在 Codex HTTP 和 WebSocket 的用量明细中提供 `previousRequestId`。它指向当前增量请求通过 `previous_response_id` 继承的上游请求，值为同一会话、线程和服务商下的本地 `requestId`。宿主只在能核对两次请求时提供该字段，不在用量明细中返回服务商响应 ID。遇到上下文压缩、自动截断、关联不明确或历史记录已淘汰时，字段可能缺省。不要按回执顺序推断继承关系。
 - `did-turn-end.data.usage.requests[]` 是回合明细。可确认来源时，`agentRole` 为 `main` 或 `subagent`。Pi 同步子代理的分段计入回合总量。Claude Code 用上报总量核对各分段，可能有代理补回的子代理用量。
 - `includedInTurnTotal: true` 表示回合总量已含这条用量。只有 `includedInTurnTotal: false` 且分段完整时才额外计入。字段缺省时归属未确认，保留总量，勿直接累加。
 - `turn` 主题的 `did-subagent-usage` 单独报告 Codex 子线程和 Pi 后台子代理的独立结算。读取 `data.sessionId`、`data.agent` 和 `data.requests[]`。这些分段带 `includedInTurnTotal: false`，可能在父回合结束后到达。按会话计入一次，不要归给收到事件时正在运行的回合。
@@ -164,7 +165,7 @@ cindy.onHostMessage(function (msg) {
     //   { inputTokens?, outputTokens?, cacheReadTokens?, cacheCreationTokens?,
     //     cacheCreate1hTokens?, reasoningTokens?, model?, modelConfirmed?,
     //     agentRole?, subagentId?, usageId?, includedInTurnTotal?,
-    //     requestId?, requestStartedAt?, complete?, requestBoundaryUnknown? }。映射:Pi/CC 扁平行字段直接取
+    //     requestId?, requestStartedAt?, previousRequestId?, complete?, requestBoundaryUnknown? }。映射:Pi/CC 扁平行字段直接取
     //   (cacheCreateTokens 改名为 cacheCreationTokens,与父级聚合同键);ACP 行
     //   计数从 row.usage 拉平、模型名从 row.usageModel 拉平到 model。引擎内部
     //   字段(id/priceVariant/costUsd/requestModel 等)全部丢弃——引擎字段演进
