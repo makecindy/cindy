@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 
 const h = vi.hoisted(() => ({
@@ -187,6 +187,7 @@ vi.mock('../subscriptionRefcount', () => ({
 
 import { DEVICE_LINK_INVOKE } from '../../../shared/deviceLinkIpc';
 import { registerDeviceLinkIpc } from '../ipc';
+import { setRemoteCompletionDismisser } from '../remoteReadConfirmation.js';
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 import { readWithSourceFileAccessRecovery, sourceFileAccessTransferOptions, onSourceFileAccessDiscard } from '../sourceFileAccessRecovery';
 import { rewriteOutboundMedia } from '../outboundMedia';
@@ -210,7 +211,8 @@ const destroyedAccess = (): never => { throw new Error('Object has been destroye
 const FRAME = {
   get detached(): boolean { return h.senderDestroyed ? destroyedAccess() : false; },
 };
-const sender = Object.assign(senderEvents, { id: 42, isDestroyed: () => h.senderDestroyed, mainFrame: FRAME });
+const senderFocused = vi.fn(() => true);
+const sender = Object.assign(senderEvents, { id: 42, isDestroyed: () => h.senderDestroyed, isFocused: senderFocused, mainFrame: FRAME });
 Object.defineProperty(sender, 'mainFrame', {
   get: () => (h.senderDestroyed ? destroyedAccess() : FRAME),
 });
@@ -251,6 +253,44 @@ beforeEach(() => {
   h.senderDestroyed = false;
   h.canUseDeviceLink = true;
   registerDeviceLinkIpc();
+});
+
+describe('remote read receipt IPC', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const dismiss = vi.fn();
+  const args = ['session', 'passive', 'batch-1', { reportCleared: true }];
+  const read = () => call(DEVICE_LINK_INVOKE.INVOKE, { deviceId: 'dev-1', channel: 'notification:clear-session-attention', args });
+  const sentArgs = () => vi.mocked(remoteInvoke).mock.calls.map((sent) => sent[2]);
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    senderFocused.mockReset().mockReturnValue(true);
+    dismiss.mockReset();
+    setRemoteCompletionDismisser(dismiss);
+  });
+  afterEach(() => { Object.defineProperty(process, 'platform', platform); });
+
+  it('withdraws only when the foreground window gets the executor confirmation back', async () => {
+    vi.mocked(remoteInvoke).mockResolvedValue({ ok: true, result: { cleared: true } });
+    await expect(read()).resolves.toEqual({ cleared: true });
+    expect(sentArgs()).toEqual([args]);
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith('session', 'dev-1', 'batch-1', { ownerScopeKey: 'cloud:owner-x:1', ownerStamp: undefined });
+
+    for (const result of [{ cleared: false }, undefined, null]) {
+      vi.mocked(remoteInvoke).mockResolvedValueOnce({ ok: true, result });
+      await read();
+    }
+    vi.mocked(remoteInvoke).mockImplementationOnce(async () => {
+      senderFocused.mockReturnValue(false);
+      return { ok: true, result: { cleared: true } };
+    });
+    await expect(read()).resolves.toEqual({ cleared: true, pendingForegroundDismiss: true });
+    await expect(read()).resolves.toEqual({ cleared: false, deferred: true });
+    h.trusted = false;
+    await expect(read()).rejects.toThrow('PERMISSION_DENIED');
+    expect(remoteInvoke).toHaveBeenCalledTimes(5);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('attachment access confirmation IPC', () => {

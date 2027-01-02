@@ -192,6 +192,104 @@ describe('clearSystemSessionAttention 的远程路由', () => {
     );
   });
 
+  it.each([
+    ['viewed in the foreground', 'win32', true, true, true],
+    ['window unfocused', 'win32', false, true, false],
+    ['session no longer viewed', 'win32', true, false, false],
+    ['another platform', 'darwin', true, true, false],
+  ])('asks the executor to confirm a Windows read only when %s', (_label, platform, focused, viewed, asks) => {
+    (window as unknown as { electronAPI: { platform: string } }).electronAPI.platform = platform;
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(focused);
+    seedRemote();
+    applyRemoteSessionActivity('dev1', { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: '', completionToken: 'batch-1' });
+    const release = viewed ? registerActiveViewedSession('rs1', 'dev1') : () => {};
+    try {
+      setRemoteReceiptDisplayReady('rs1', true);
+      clearSystemSessionAttention('rs1', 'passive');
+      const sync = noteRemoteSessionSyncStarted('rs1');
+      expect(deviceLinkInvokeMock).not.toHaveBeenCalled();
+      noteRemoteSessionSyncCompleted('rs1', sync);
+      expect(deviceLinkInvokeMock).toHaveBeenCalledExactlyOnceWith('dev1', 'notification:clear-session-attention',
+        asks ? ['rs1', 'passive', 'batch-1', { reportCleared: true }] : ['rs1', 'passive', 'batch-1']);
+    } finally {
+      release();
+      focus.mockRestore();
+      removeRemoteSessionActivityForDevice('dev1');
+    }
+  });
+
+  it('does not ask again with a batch after the first read happened unfocused', async () => {
+    (window as unknown as { electronAPI: { platform: string } }).electronAPI.platform = 'win32';
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    seedRemote();
+    applyRemoteSessionActivity('dev1', { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: '', completionToken: 'batch-1' });
+    const release = registerActiveViewedSession('rs1', 'dev1');
+    const read = async () => {
+      clearSystemSessionAttention('rs1', 'passive');
+      noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
+      await Promise.resolve();
+    };
+    try {
+      setRemoteReceiptDisplayReady('rs1', true);
+      await read();
+      focus.mockReturnValue(true);
+      await read();
+      expect(deviceLinkInvokeMock.mock.calls.map((call) => call[2])).toEqual([
+        ['rs1', 'passive', 'batch-1'],
+        ['rs1', 'passive'],
+      ]);
+    } finally {
+      release();
+      focus.mockRestore();
+      removeRemoteSessionActivityForDevice('dev1');
+    }
+  });
+
+  it('retains a single deferred or local confirm retry on refocus and drops it on new completion or legacy reply', async () => {
+    (window as unknown as { electronAPI: { platform: string } }).electronAPI.platform = 'win32';
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    seedRemote();
+    applyRemoteSessionActivity('dev1', { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: '', completionToken: 'batch-1' });
+    const release = registerActiveViewedSession('rs1', 'dev1');
+    const read = async () => {
+      clearSystemSessionAttention('rs1', 'passive');
+      noteRemoteSessionSyncCompleted('rs1', noteRemoteSessionSyncStarted('rs1'));
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    };
+    try {
+      deviceLinkInvokeMock.mockResolvedValueOnce({ cleared: false, deferred: true });
+      setRemoteReceiptDisplayReady('rs1', true);
+      await read();
+      deviceLinkInvokeMock.mockResolvedValueOnce({ cleared: true, pendingForegroundDismiss: true });
+      await read();
+      deviceLinkInvokeMock.mockResolvedValueOnce({ cleared: true });
+      await read();
+      expect(deviceLinkInvokeMock.mock.calls.map((c) => c[2])).toEqual([
+        ['rs1', 'passive', 'batch-1', { reportCleared: true }],
+        ['rs1', 'passive', 'batch-1', { reportCleared: true }],
+        ['rs1', 'passive', 'batch-1', { confirmDeferred: true }],
+      ]);
+
+      deviceLinkInvokeMock.mockClear();
+      applyRemoteSessionActivity('dev1', { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: '', completionToken: 'batch-2' });
+      deviceLinkInvokeMock.mockResolvedValueOnce({ cleared: true, pendingForegroundDismiss: true });
+      await read();
+      applyRemoteSessionActivity('dev1', { sessionId: 'rs1', phase: 'completed', attention: true, compactDetail: '', completionToken: 'batch-3' });
+      deviceLinkInvokeMock.mockResolvedValueOnce(undefined);
+      await read();
+      await read();
+      expect(deviceLinkInvokeMock.mock.calls.map((c) => c[2])).toEqual([
+        ['rs1', 'passive', 'batch-2', { reportCleared: true }],
+        ['rs1', 'passive', 'batch-3', { reportCleared: true }],
+        ['rs1', 'passive'],
+      ]);
+    } finally {
+      release();
+      focus.mockRestore();
+      removeRemoteSessionActivityForDevice('dev1');
+    }
+  });
+
   it('consumes shared completion locally after display and fresh sync, without clearing the host', () => {
     const peer = sharedTaskHostPeer('shared-task', 'host-device');
     const id = 'shared-session';

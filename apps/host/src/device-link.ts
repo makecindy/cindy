@@ -2837,19 +2837,21 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     );
     getDeviceLinkInvokeContext()?.historyView?.setExpanded(keys);
   });
-  registry.register('notification:clear-session-attention', async ([sessionId, intent, expectedCompletionToken]) => {
+  registry.register('notification:clear-session-attention', async ([sessionId, intent, expectedCompletionToken, options]) => {
     assertCurrent();
     if (typeof sessionId !== 'string' || !sessionId) return;
     const token =
       typeof expectedCompletionToken === 'string' && expectedCompletionToken.length > 0 && expectedCompletionToken.length <= 128
         ? expectedCompletionToken
         : undefined;
+    let cleared = false;
     await activityTracker.acknowledgeRead(
       sessionId,
       intent === 'explicit' ? 'explicit' : 'passive',
       token,
-      { fromRemote: true },
+      { fromRemote: true, onCompletionCleared: () => { cleared = true; } },
     );
+    if (token && (options as { reportCleared?: unknown } | null | undefined)?.reportCleared === true) return { cleared };
   });
   registry.register('notification:mark-session-unread', async ([sessionId]) => {
     assertCurrent();

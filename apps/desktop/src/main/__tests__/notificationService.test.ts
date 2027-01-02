@@ -113,7 +113,7 @@ let ownerScopeCurrent = true;
 let ownerScopeKey = 'account-a:1';
 vi.mock('../device-link/broadcast-tap', () => ({
   captureDataOwnerBroadcastScope: () => ({ ownerScopeKey }),
-  isDataOwnerBroadcastScopeCurrent: () => ownerScopeCurrent,
+  isDataOwnerBroadcastScopeCurrent: (scope?: { ownerScopeKey?: string }) => ownerScopeCurrent && (!scope || scope.ownerScopeKey === ownerScopeKey),
 }));
 const drainPersistQueue = vi.fn((): Promise<void> => Promise.resolve());
 vi.mock('../messagePersistBroadcaster.desktop', () => ({
@@ -2140,6 +2140,142 @@ describe('session reply notifications', () => {
     expect(ids[0]).toBeTruthy();
     expect(ids[1]).toBeTruthy();
     expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  it('withdraws a remote Windows completion only for the confirmed device, owner and batch', async () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    const { forwardRemoteReadReceipt } = await import('../device-link/remoteReadConfirmation.js');
+    const deliverRemote = (completionToken?: string, deviceId = 'dev-a') => service.showDeviceSessionDesktopEvent(
+      () => null,
+      { sessionId: 'reply-session', deviceId, title: 'Task', deviceName: 'Mac', kind: 'done', completionToken },
+    );
+    const read = (completionToken: string, deviceId = 'dev-a', cleared = true) => forwardRemoteReadReceipt({
+      deviceId,
+      args: ['reply-session', 'passive', completionToken, { reportCleared: true }],
+      assertTrusted: () => {},
+      isForeground: () => true,
+      forward: async () => ({ cleared }),
+    });
+    const { createAgentIslandState, syncAgentIslandDeviceSessions } = await import('../agent-island/state.js');
+    const island = createAgentIslandState();
+    const remote = { sessionId: 'reply-session', deviceId: 'dev-a', title: 'Task', deviceName: 'Mac', workingDir: null,
+      workspaceKind: null, agentKind: null, detail: '' };
+    syncAgentIslandDeviceSessions(island, [{ ...remote, phase: 'running' }], 1);
+    const { events } = syncAgentIslandDeviceSessions(island, [{ ...remote, phase: 'completed', completionToken: 'batch-1' }], 2);
+    for (const event of events) service.showDeviceSessionDesktopEvent(() => null, event);
+    deliverRemote('batch-2');
+    deliverRemote('batch-1', 'dev-b');
+    deliverRemote(undefined);
+    const closed = () => notificationInstances.map(n => n.close.mock.calls.length);
+    await read('batch-1', 'dev-a', false);
+    await read('batch-9');
+    ownerScopeKey = 'another-account:1';
+    await read('batch-1');
+    ownerScopeKey = 'reply-account:1';
+    service.dismissReadCompletions('reply-session');
+    expect(closed()).toEqual([0, 0, 0, 0]);
+    await read('batch-1');
+    expect(closed()).toEqual([1, 0, 0, 0]);
+  });
+
+  it('does not dismiss a newer owner or generation notification when scope changes in flight', async () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    const { forwardRemoteReadReceipt } = await import('../device-link/remoteReadConfirmation.js');
+    const deliver = (sessionId: string, completionToken: string) => service.showDeviceSessionDesktopEvent(
+      () => null,
+      { sessionId, deviceId: 'dev-a', title: 'Task', deviceName: 'Mac', kind: 'done', completionToken },
+    );
+    ownerScopeKey = 'owner-a:1';
+    deliver('race-cross', 'batch-1');
+    await forwardRemoteReadReceipt({
+      deviceId: 'dev-a',
+      args: ['race-cross', 'passive', 'batch-1', { reportCleared: true }],
+      assertTrusted: () => {},
+      isForeground: () => true,
+      forward: async () => {
+        ownerScopeKey = 'owner-b:2';
+        deliver('race-cross', 'batch-1');
+        return { cleared: true };
+      },
+    });
+    expect(notificationInstances.map(n => n.close.mock.calls.length)).toEqual([0, 0]);
+
+    ownerScopeKey = 'owner-a:1';
+    deliver('race-gen', 'batch-1');
+    await forwardRemoteReadReceipt({
+      deviceId: 'dev-a',
+      args: ['race-gen', 'passive', 'batch-1', { reportCleared: true }],
+      assertTrusted: () => {},
+      isForeground: () => true,
+      forward: async () => {
+        ownerScopeKey = 'owner-a:2';
+        deliver('race-gen', 'batch-1');
+        return { cleared: true };
+      },
+    });
+    expect(notificationInstances.map(n => n.close.mock.calls.length)).toEqual([0, 0, 0, 0]);
+
+    ownerScopeKey = '';
+    deliver('race-missing', 'batch-1');
+    await forwardRemoteReadReceipt({
+      deviceId: 'dev-a',
+      args: ['race-missing', 'passive', 'batch-1', { reportCleared: true }],
+      assertTrusted: () => {},
+      isForeground: () => true,
+      forward: async () => ({ cleared: true }),
+    });
+    expect(notificationInstances.map(n => n.close.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);
+    ownerScopeKey = 'reply-account:1';
+  });
+
+  it('dismisses a mid-flight confirmed remote completion locally at most once and never unconfirmed entries', async () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    const { forwardRemoteReadReceipt } = await import('../device-link/remoteReadConfirmation.js');
+    ownerScopeKey = 'owner-a:1';
+    service.showDeviceSessionDesktopEvent(() => null, {
+      sessionId: 'confirmed-session', deviceId: 'dev-a', title: 'Task', deviceName: 'Mac', kind: 'done', completionToken: 'batch-1',
+    });
+    service.showDeviceSessionDesktopEvent(() => null, {
+      sessionId: 'confirmed-session', deviceId: 'dev-a', title: 'Task 2', deviceName: 'Mac', kind: 'done', completionToken: 'batch-2',
+    });
+    const closed = () => notificationInstances.map(n => n.close.mock.calls.length);
+    await expect(forwardRemoteReadReceipt({
+      deviceId: 'dev-a',
+      args: ['confirmed-session', 'passive', 'batch-1', { confirmDeferred: true }],
+      assertTrusted: () => {},
+      isForeground: () => true,
+      forward: async () => { throw new Error('must not forward confirmDeferred'); },
+    })).resolves.toEqual({ cleared: false });
+    expect(closed()).toEqual([0, 0]);
+
+    let focused = true;
+    await expect(forwardRemoteReadReceipt({
+      deviceId: 'dev-a',
+      args: ['confirmed-session', 'passive', 'batch-1', { reportCleared: true }],
+      assertTrusted: () => {},
+      isForeground: () => focused,
+      forward: async () => { focused = false; return { cleared: true }; },
+    })).resolves.toEqual({ cleared: true, pendingForegroundDismiss: true });
+    expect(closed()).toEqual([0, 0]);
+
+    await expect(forwardRemoteReadReceipt({
+      deviceId: 'dev-a',
+      args: ['confirmed-session', 'passive', 'batch-1', { confirmDeferred: true }],
+      assertTrusted: () => {},
+      isForeground: () => true,
+      forward: async () => { throw new Error('must not forward confirmDeferred'); },
+    })).resolves.toEqual({ cleared: true });
+    expect(closed()).toEqual([1, 0]);
+
+    await expect(forwardRemoteReadReceipt({
+      deviceId: 'dev-a',
+      args: ['confirmed-session', 'passive', 'batch-1', { confirmDeferred: true }],
+      assertTrusted: () => {},
+      isForeground: () => true,
+      forward: async () => { throw new Error('must not forward confirmDeferred'); },
+    })).resolves.toEqual({ cleared: false });
+    expect(closed()).toEqual([1, 0]);
+    ownerScopeKey = 'reply-account:1';
   });
 
   it('cancels only Windows deliveries started before the read', async () => {

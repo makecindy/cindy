@@ -5287,15 +5287,60 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   });
   assert.equal(host.getSessionActivityMap().get('task-1')?.attention, true);
 
+  const askedStale = await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'passive', 'stale-token-from-before-mark', { reportCleared: true }],
+  });
+  assert.deepEqual(askedStale.result, { cleared: false });
+  assert.equal(host.getSessionActivityMap().get('task-1')?.attention, true);
+
   const c1BeforeReadSync = c1Pushes.length;
-  await c2.invoke('host', {
+  const askedCurrent = await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit', manualToken, { reportCleared: true }],
+  });
+  assert.deepEqual(askedCurrent.result, { cleared: true });
+  const askedAgain = await c2.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-1', 'explicit', manualToken, { reportCleared: true }],
+  });
+  assert.deepEqual(askedAgain.result, { cleared: false });
+  const notAsked = await c2.invoke('host', {
     channel: 'notification:clear-session-attention',
     args: ['task-1', 'explicit', manualToken],
   });
+  assert.equal(notAsked.ok, true);
+  assert.equal(notAsked.result ?? null, null);
   await waitFor(() => c1Pushes.slice(c1BeforeReadSync).some(
     p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.sessionId === 'task-1' && p.payload?.attention === false,
   ));
   assert.equal(host.listManualUnreadSessionIds().includes('task-1'), false);
+
+  const completeReceiptTask = async () => {
+    const mark = c1Pushes.length;
+    const find = () => c1Pushes.slice(mark).find(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.sessionId === 'task-receipt'
+      && p.payload?.phase === 'completed' && p.payload?.attention === true && p.payload?.completionToken);
+    hub.publish({ sessionId: 'task-receipt', event: { type: 'status', data: { isRunning: true } } });
+    hub.publish({ sessionId: 'task-receipt', event: { type: 'done', data: {} } });
+    await waitFor(find);
+    return find().payload.completionToken;
+  };
+  const readReceipt = token => c1.invoke('host', {
+    channel: 'notification:clear-session-attention',
+    args: ['task-receipt', 'passive', token, { reportCleared: true }],
+  });
+  const firstBatch = await completeReceiptTask();
+  const secondBatch = await completeReceiptTask();
+  assert.notEqual(firstBatch, secondBatch);
+  assert.deepEqual((await readReceipt(firstBatch)).result, { cleared: false });
+  assert.equal(host.getSessionActivityMap().get('task-receipt')?.attention, true);
+  assert.deepEqual((await readReceipt(secondBatch)).result, { cleared: true });
+  const thirdBatch = await completeReceiptTask();
+  const handMarked = await c1.invoke('host', { channel: 'notification:mark-session-unread', args: ['task-receipt'] });
+  assert.notEqual(handMarked.result?.completionToken, secondBatch);
+  assert.deepEqual((await readReceipt(secondBatch)).result, { cleared: false });
+  assert.equal(host.getSessionActivityMap().get('task-receipt')?.attention, true);
+  assert.equal(typeof thirdBatch, 'string');
 
   const view = await c1.invoke('host', { channel: 'local-db:messages:view', args: ['task-1', { lazyDetails: true, workLines: true }] });
   assert.equal(view.ok, true, JSON.stringify(view));

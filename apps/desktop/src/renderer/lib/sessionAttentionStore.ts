@@ -89,6 +89,9 @@ export function registerActiveViewedSession(
     if (tokens.size === 0) activeViewedTokens.delete(rowKey);
     if (!isSessionCurrentlyViewed(sessionId, deviceId)) {
       manualUnreadHeldRows.delete(rowKey);
+      if (pendingWindowsRemoteConfirm.get(sessionId)?.deviceId === (deviceId || undefined)) {
+        pendingWindowsRemoteConfirm.delete(sessionId);
+      }
     }
   };
 }
@@ -298,6 +301,12 @@ const inflightReceiptSessions = new Map<string, {
   era: number;
   ownsSuppression: boolean;
 }>();
+const pendingWindowsRemoteConfirm = new Map<string, {
+  deviceId: string;
+  completionToken: string;
+  era: number;
+  mode: 'deferred-send' | 'pending-local-dismiss';
+}>();
 const receiptFlushSeqByDevice = new Map<string, number>();
 
 const RECEIPT_SUPERSEDED = 'RECEIPT_SUPERSEDED';
@@ -323,7 +332,7 @@ function rebasePendingReceiptsOnNewAttention(
   changedDeviceId?: string,
   changedSessionId?: string,
 ): void {
-  const watched = new Set([...pendingRemoteReceipts.keys(), ...inflightReceiptSessions.keys()]);
+  const watched = new Set([...pendingRemoteReceipts.keys(), ...inflightReceiptSessions.keys(), ...pendingWindowsRemoteConfirm.keys()]);
   for (const sessionId of watched) {
     if (changedSessionId && sessionId !== changedSessionId) continue;
     const deviceId = getSessionDeviceId(sessionId) ?? changedDeviceId;
@@ -332,6 +341,7 @@ function rebasePendingReceiptsOnNewAttention(
     const prevSig = pendingActivitySigSeen.get(sessionId) ?? sig;
     if (attention && sig !== prevSig) {
       attentionEraBySession.set(sessionId, attentionEraOf(sessionId) + 1);
+      pendingWindowsRemoteConfirm.delete(sessionId);
       const pending = pendingRemoteReceipts.get(sessionId);
       if (pending?.transportRetry) {
         pendingRemoteReceipts.delete(sessionId);
@@ -509,9 +519,45 @@ function sendRemoteReceipt(
   const rowKey = sessionAttentionRowKey(sessionId, deviceId);
   const flushSeqBefore = receiptFlushSeqByDevice.get(deviceId) ?? 0;
   const active = inflightReceiptSessions.get(sessionId);
-  if (active?.ownsSuppression && active.deviceId === deviceId && active.era === attentionEraOf(sessionId)
+  if (!pendingWindowsRemoteConfirm.has(sessionId) && active?.ownsSuppression && active.deviceId === deviceId && active.era === attentionEraOf(sessionId)
     && !getRemoteSessionActivity(sessionId, deviceId)) return;
   const wireIntent: AttentionClearIntent = receiptClass === 'passive' ? 'passive' : 'explicit';
+  const deferredConfirm = pendingWindowsRemoteConfirm.get(sessionId);
+  if (
+    deferredConfirm &&
+    (deferredConfirm.deviceId !== deviceId || deferredConfirm.era !== attentionEraOf(sessionId))
+  ) {
+    pendingWindowsRemoteConfirm.delete(sessionId);
+  } else if (
+    deferredConfirm &&
+    wireIntent === 'passive' &&
+    window.electronAPI?.platform === 'win32' &&
+    document.hasFocus() &&
+    remoteReceiptReadySessionIds.has(sessionId) &&
+    isSessionCurrentlyViewed(sessionId, deviceId)
+  ) {
+    pendingWindowsRemoteConfirm.delete(sessionId);
+    const replayFlag = deferredConfirm.mode === 'pending-local-dismiss'
+      ? { confirmDeferred: true }
+      : { reportCleared: true };
+    const replayOwner = getDataOwnerGeneration();
+    void invoke(
+      deviceId,
+      'notification:clear-session-attention',
+      [sessionId, 'passive', deferredConfirm.completionToken, replayFlag],
+    ).then((res) => {
+      if (!isDataOwnerGenerationCurrent(replayOwner)) return;
+      if (deferredConfirm.era !== attentionEraOf(sessionId)) return;
+      if (getSessionDeviceId(sessionId) !== deviceId) return;
+      const r = res && typeof res === 'object' ? (res as { deferred?: unknown; pendingForegroundDismiss?: unknown }) : null;
+      if (r?.deferred === true) {
+        pendingWindowsRemoteConfirm.set(sessionId, deferredConfirm);
+      } else if (r?.pendingForegroundDismiss === true) {
+        pendingWindowsRemoteConfirm.set(sessionId, { ...deferredConfirm, mode: 'pending-local-dismiss' });
+      }
+    }).catch(() => undefined);
+    return;
+  }
   const currentActivity = getRemoteSessionActivity(sessionId, deviceId);
   const rawToken =
     currentActivity?.phase === 'completed'
@@ -542,10 +588,15 @@ function sendRemoteReceipt(
         throw new Error(RECEIPT_SUPERSEDED);
       }
       if (target === 'unindexed') throw RECEIPT_TARGET_UNINDEXED;
+      const confirmRead = !!token && wireIntent === 'passive' && window.electronAPI?.platform === 'win32'
+        && document.hasFocus() && remoteReceiptReadySessionIds.has(sessionId)
+        && isSessionCurrentlyViewed(sessionId, deviceId);
       return invoke(
         deviceId,
         'notification:clear-session-attention',
-        token ? [sessionId, wireIntent, token] : [sessionId, wireIntent],
+        confirmRead
+          ? [sessionId, wireIntent, token, { reportCleared: true }]
+          : token ? [sessionId, wireIntent, token] : [sessionId, wireIntent],
       );
     };
     if (priorMark) {
@@ -569,8 +620,24 @@ function sendRemoteReceipt(
     }
     return attemptInvoke(effectiveCompletionToken);
   }).then(
-    () => {
+    (res) => {
       if (!releaseInflight() || remoteReceiptTargetState(sessionId, attempt) === 'stale') return;
+      const r = res && typeof res === 'object' ? (res as { deferred?: unknown; pendingForegroundDismiss?: unknown }) : null;
+      if (effectiveCompletionToken && wireIntent === 'passive' && r?.deferred === true) {
+        pendingWindowsRemoteConfirm.set(sessionId, {
+          deviceId,
+          completionToken: effectiveCompletionToken,
+          era: attempt.era,
+          mode: 'deferred-send',
+        });
+      } else if (effectiveCompletionToken && wireIntent === 'passive' && r?.pendingForegroundDismiss === true) {
+        pendingWindowsRemoteConfirm.set(sessionId, {
+          deviceId,
+          completionToken: effectiveCompletionToken,
+          era: attempt.era,
+          mode: 'pending-local-dismiss',
+        });
+      }
       settleActivity?.(true);
     },
     (err) => {
@@ -785,6 +852,7 @@ subscribeDataOwnerGeneration(() => {
   remoteReceiptSyncGens.clear();
   attentionEraBySession.clear();
   inflightReceiptSessions.clear();
+  pendingWindowsRemoteConfirm.clear();
   pendingActivitySigSeen.clear();
   receiptFlushSeqByDevice.clear();
 });
@@ -850,6 +918,7 @@ export function markSessionUnread(
     const hold = Boolean(options?.holdWhileViewed || isSessionCurrentlyViewed(sessionId, deviceId));
     if (hold) manualUnreadHeldRows.add(rowKey);
     attentionEraBySession.set(sessionId, attentionEraOf(sessionId) + 1);
+    pendingWindowsRemoteConfirm.delete(sessionId);
     if (getSessionDeviceId(sessionId) === deviceId) {
       pendingRemoteReceipts.delete(sessionId);
     }

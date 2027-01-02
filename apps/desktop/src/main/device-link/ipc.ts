@@ -1,4 +1,5 @@
 import { REMOTE_DESKTOP_CHANNEL, parseRemoteDesktopRequest } from '@cindy/device-link';
+import { forwardRemoteReadReceipt } from './remoteReadConfirmation.js';
 import type { ViewerRelay } from '../remote-desktop-viewer/hostRelayCore.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { cachedProjectAliases, type CachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
@@ -2752,6 +2753,15 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
         (items) => confirmReviewArtifacts(e, items),
         () => handleInvoke(invokeDepsForWindow(e.sender), p.deviceId, p.channel, p.args),
       );
+    }
+    if (p.channel === 'notification:clear-session-attention') {
+      return forwardRemoteReadReceipt({
+        deviceId: p.deviceId,
+        args: p.args,
+        assertTrusted: () => assertTrustedAppRendererEvent(e),
+        isForeground: () => !e.sender.isDestroyed() && e.sender.isFocused(),
+        forward: (args) => handleInvoke(invokeDepsForWindow(e.sender), p.deviceId, p.channel, args, p.scheduling),
+      });
     }
     const interactiveAttachmentSend = ['maker:send', 'maker:steer', 'maker:input:enqueue', 'maker:input:steer', 'maker:input:update-content'].includes(String(p.channel))
       && !(p.scheduling && typeof p.scheduling === 'object' && 'background' in p.scheduling && p.scheduling.background === true);

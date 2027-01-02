@@ -15,11 +15,12 @@ import type { ChatMessageNotification } from './maker-ipc/chatMessageNotificatio
 import { readSessionNotificationPreview, type SessionNotificationPreview } from './localDb/sessionNotificationPreview';
 import { drainSessionActiveTurnWrites, getSessionNotificationTurnSignal } from './localDb/sessionActiveTurn';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
-import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from './device-link/broadcast-tap';
+import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, type DataOwnerBroadcastScope } from './device-link/broadcast-tap';
 import { drainPersistQueue } from './messagePersistBroadcaster.desktop';
 import { getInputHandoffNoticeOwnership } from './im/shared/inputHandoffChannelNotice';
 import { createLogger } from './logger';
 import { isLocalPrivacyScreenActive } from './remote-desktop/privacyScreenPresence';
+import { hasValidRemoteReadOwnerScope, setRemoteCompletionConfirmedMarker, setRemoteCompletionDismisser, setRemoteConfirmedCompletionDismisser } from './device-link/remoteReadConfirmation.js';
 import { getDesktopNotificationsEnabled, setDesktopNotificationsEnabled } from './desktopNotificationPreference';
 import { dismissLocalDesktopNotification, showLocalDesktopNotification } from './localDesktopNotification';
 import {
@@ -117,21 +118,80 @@ interface InteractionNotification {
 }
 const interactionNotifications = new Map<string, Set<InteractionNotification>>();
 
-function sessionDesktopNotificationKey(sessionId: string, deviceId?: string): string {
-  const owner = captureDataOwnerBroadcastScope();
+function sessionDesktopNotificationKey(
+  sessionId: string,
+  deviceId?: string,
+  owner: DataOwnerBroadcastScope = captureDataOwnerBroadcastScope(),
+): string {
   return JSON.stringify([owner.ownerScopeKey ?? owner.ownerStamp ?? null, deviceId ?? null, sessionId]);
 }
 
 const pendingWindowsCompletions = new Set<{ key: string }>();
-const windowsCompletions = new Map<string, { key: string; dismiss: () => void }>();
+const windowsCompletions = new Map<string, { key: string; dismiss: () => void; confirmedByExecutor?: true }>();
 
 function windowsCompletionKey(sessionId: string, kind: SessionEventKind, markAttention: boolean, deviceId?: string) {
   return process.platform === 'win32' && kind === 'done' && sessionId && markAttention && !deviceId
     ? sessionDesktopNotificationKey(sessionId) : undefined;
 }
 
+function windowsRemoteCompletionKey(
+  sessionId: string,
+  deviceId: string,
+  completionToken: string,
+  owner?: DataOwnerBroadcastScope,
+) {
+  return JSON.stringify([sessionDesktopNotificationKey(sessionId, deviceId, owner), completionToken]);
+}
+
+export function dismissReadRemoteCompletion(
+  sessionId: string,
+  deviceId: string,
+  completionToken: string,
+  owner?: DataOwnerBroadcastScope,
+): void {
+  const boundOwner = owner ?? captureDataOwnerBroadcastScope();
+  if (!hasValidRemoteReadOwnerScope(boundOwner) || !isDataOwnerBroadcastScopeCurrent(boundOwner)) return;
+  dismissCompletionsByKey(windowsRemoteCompletionKey(sessionId, deviceId, completionToken, boundOwner));
+}
+
+export function markRemoteCompletionConfirmed(
+  sessionId: string,
+  deviceId: string,
+  completionToken: string,
+  owner?: DataOwnerBroadcastScope,
+): void {
+  const boundOwner = owner ?? captureDataOwnerBroadcastScope();
+  if (!hasValidRemoteReadOwnerScope(boundOwner) || !isDataOwnerBroadcastScopeCurrent(boundOwner)) return;
+  const key = windowsRemoteCompletionKey(sessionId, deviceId, completionToken, boundOwner);
+  for (const entry of windowsCompletions.values()) {
+    if (entry.key === key) entry.confirmedByExecutor = true;
+  }
+}
+
+export function dismissConfirmedRemoteCompletion(
+  sessionId: string,
+  deviceId: string,
+  completionToken: string,
+  owner?: DataOwnerBroadcastScope,
+): boolean {
+  const boundOwner = owner ?? captureDataOwnerBroadcastScope();
+  if (!hasValidRemoteReadOwnerScope(boundOwner) || !isDataOwnerBroadcastScopeCurrent(boundOwner)) return false;
+  const key = windowsRemoteCompletionKey(sessionId, deviceId, completionToken, boundOwner);
+  let dismissed = false;
+  for (const [id, entry] of windowsCompletions) {
+    if (entry.key !== key || entry.confirmedByExecutor !== true) continue;
+    windowsCompletions.delete(id);
+    entry.dismiss();
+    dismissed = true;
+  }
+  return dismissed;
+}
+
 export function dismissReadCompletions(sessionId: string): void {
-  const key = sessionDesktopNotificationKey(sessionId);
+  dismissCompletionsByKey(sessionDesktopNotificationKey(sessionId));
+}
+
+function dismissCompletionsByKey(key: string): void {
   for (const pending of pendingWindowsCompletions) {
     if (pending.key === key) pendingWindowsCompletions.delete(pending);
   }
@@ -431,6 +491,7 @@ export function showDesktopSessionEvent(
     teammate?: boolean;
     avatarJpeg?: string;
     markAttention?: boolean;
+    completionToken?: string;
   },
 ): boolean {
   const { sessionId, title, kind } = payload;
@@ -443,7 +504,9 @@ export function showDesktopSessionEvent(
   const replyKey = process.platform === 'darwin' && kind === 'done' && sessionId
     ? sessionDesktopNotificationKey(sessionId, payload.deviceId)
     : undefined;
-  const completionKey = windowsCompletionKey(sessionId, kind, isLocalSession, payload.deviceId);
+  const completionKey = process.platform === 'win32' && kind === 'done' && payload.deviceId && payload.completionToken
+    ? windowsRemoteCompletionKey(sessionId, payload.deviceId, payload.completionToken)
+    : windowsCompletionKey(sessionId, kind, isLocalSession, payload.deviceId);
   const interaction = kind === 'needs-reply' ? trackInteractionNotification(sessionId, payload.deviceId) : undefined;
   try {
     return showDesktopToast(safeTitle, kind, () => {
@@ -481,7 +544,7 @@ export function showDesktopSessionEvent(
 
 export function showDeviceSessionDesktopEvent(
   getWindow: () => BrowserWindow | null,
-  event: { sessionId: string; deviceId: string; title: string | null; deviceName: string | null; kind: SessionEventKind },
+  event: { sessionId: string; deviceId: string; title: string | null; deviceName: string | null; kind: SessionEventKind; completionToken?: string },
 ): void {
   if (!getDesktopNotificationsEnabled()) return;
   showDesktopSessionEvent(getWindow, {
@@ -490,6 +553,7 @@ export function showDeviceSessionDesktopEvent(
     title: [event.title ?? getSessionNotificationUntitled(), event.deviceName].filter(Boolean).join(' · '),
     kind: event.kind,
     markAttention: false,
+    completionToken: event.completionToken,
   });
 }
 
@@ -503,6 +567,9 @@ export interface NotificationServiceDeps {
 
 export function initNotificationService(deps: NotificationServiceDeps): void {
   const { getWindow, feishuIm } = deps;
+  setRemoteCompletionDismisser(dismissReadRemoteCompletion);
+  setRemoteCompletionConfirmedMarker(markRemoteCompletionConfirmed);
+  setRemoteConfirmedCompletionDismisser(dismissConfirmedRemoteCompletion);
   shouldSilenceTaskNotification = deps.shouldSilenceTaskNotification ?? (() => false);
 
   ipcMain.handle('notification:set-desktop-enabled', (_event, enabled: unknown) => {

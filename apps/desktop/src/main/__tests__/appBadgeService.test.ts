@@ -733,6 +733,27 @@ describe('appBadgeService', () => {
   });
 });
 
+it('confirms a remote read only for the completion batch it actually cleared, and only when asked', async () => {
+  const confirm = vi.fn<() => { cleared: boolean; completionToken?: string }>(() => ({ cleared: true, completionToken: 'batch-2' }));
+  await freshService('darwin', { onSessionAttentionCleared: confirm });
+  const channel = 'notification:clear-session-attention';
+  const { runDeviceLinkInvokeContext } = await import('../device-link/invoke-context.js');
+  const remote = (token: string | undefined, ...rest: unknown[]) => runDeviceLinkInvokeContext(
+    { channel, controllerDeviceId: 'controller' },
+    async () => registeredHandlers.get(channel)!({}, 's1', 'passive', token, ...rest),
+  );
+  const asked = { reportCleared: true };
+  await expect(remote('batch-2', asked)).resolves.toEqual({ cleared: true });
+  await expect(remote('batch-2')).resolves.toBeUndefined();
+  await expect(remote(undefined, asked)).resolves.toBeUndefined();
+  confirm.mockReturnValueOnce({ cleared: false });
+  await expect(remote('batch-1', asked)).resolves.toEqual({ cleared: false });
+  confirm.mockReturnValueOnce({ cleared: true });
+  await expect(remote('batch-2', asked)).resolves.toEqual({ cleared: false });
+  confirm.mockReturnValueOnce({ cleared: true, completionToken: 'batch-3' });
+  await expect(remote('batch-2', asked)).resolves.toEqual({ cleared: false });
+});
+
 it('retires Windows completions only after a trusted local read succeeds', async () => {
   const dismiss = vi.fn();
   const confirm = vi.fn(() => ({ cleared: true }));

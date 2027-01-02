@@ -1396,6 +1396,7 @@ export interface AgentIslandDeviceSessionEvent {
   title: string | null;
   deviceName: string | null;
   kind: AgentIslandDeviceSessionEventKind;
+  completionToken?: string;
 }
 
 export interface AgentIslandDeviceSessionSyncResult {
@@ -1465,6 +1466,7 @@ export function syncAgentIslandDeviceSessions(
         title: input.title,
         deviceName: input.deviceName,
         kind: transition.event,
+        ...(transition.event === 'done' && input.completionToken ? { completionToken: input.completionToken } : {}),
       });
     }
   }

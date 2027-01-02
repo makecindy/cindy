@@ -87,6 +87,17 @@ describe('Agent Island device sessions', () => {
     expect(syncAgentIslandDeviceSessions(state, [remote('completed')], 6_000).events.map(event => event.kind)).toEqual(['done']);
   });
 
+  it('carries the completion batch on the done event, including one resolved from pending', () => {
+    const state = createAgentIslandState();
+    syncAgentIslandDeviceSessions(state, [remote('running')], 1_000);
+    syncAgentIslandDeviceSessions(state, [remote('completed', { completionNotification: 'pending', completionToken: 'batch-1' })], 2_000);
+    expect(syncAgentIslandDeviceSessions(state, [remote('completed', { completionToken: 'batch-1' })], 3_000).events)
+      .toMatchObject([{ kind: 'done', completionToken: 'batch-1' }]);
+    syncAgentIslandDeviceSessions(state, [remote('running')], 4_000);
+    expect(syncAgentIslandDeviceSessions(state, [remote('error', { completionToken: 'batch-2' })], 5_000).events[0])
+      .not.toHaveProperty('completionToken');
+  });
+
   it('does not notify a first-seen pending completion and preserves action/error events', () => {
     const state = createAgentIslandState();
     syncAgentIslandDeviceSessions(state, [remote('completed', { completionNotification: 'pending' })], 1_000);

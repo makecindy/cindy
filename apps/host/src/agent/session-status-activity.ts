@@ -13,6 +13,7 @@ import { AGENT_ISLAND_DISPLAY_CONFIG } from '../../../desktop/src/main/agent-isl
 import { shouldNotifyAgentIslandForSession } from '../../../desktop/src/main/agent-island/notificationPolicy.js';
 import {
   acknowledgeAgentIslandSessionRead,
+  getAgentIslandCompletionToken,
   applyAgentIslandEvent,
   applyAgentIslandInteractionDismissed,
   applyAgentIslandInteractionRequest,
@@ -952,16 +953,18 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       sessionId: string,
       intent: 'explicit' | 'passive' = 'passive',
       expectedCompletionToken?: string,
-      options?: { allowUnversionedManualUnread?: boolean; fromRemote?: boolean },
+      options?: { allowUnversionedManualUnread?: boolean; fromRemote?: boolean; onCompletionCleared?: () => void },
     ): Promise<void> {
       if (disposed || !sessionId) return;
       ensureManualUnreadHydrated();
+      const unreadToken = getAgentIslandCompletionToken(state, sessionId);
       const ack = acknowledgeAgentIslandSessionRead(state, sessionId, now(), {
         source: intent,
         expectedCompletionToken,
         allowUnversionedManualUnread: options?.allowUnversionedManualUnread,
       });
       if (ack === 'stale-token' || ack === 'error-immune') return;
+      if (ack === 'cleared' && unreadToken && unreadToken === expectedCompletionToken) options?.onCompletionCleared?.();
       const isVersionedOrRemoteReceipt =
         options?.fromRemote === true ||
         options?.allowUnversionedManualUnread !== true ||

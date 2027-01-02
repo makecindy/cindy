@@ -175,7 +175,7 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
       intent: unknown,
       expectedCompletionToken?: unknown,
       options?: unknown,
-    ): Promise<void> => {
+    ): Promise<void | { cleared: boolean }> => {
       if (typeof sessionId !== 'string' || sessionId.length === 0) return;
       const token =
         typeof expectedCompletionToken === 'string' &&
@@ -191,11 +191,12 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
         typeof options === 'object' &&
         options !== null &&
         (options as { dismissReadCompletions?: unknown }).dismissReadCompletions === true;
+      let clearedToken: string | undefined;
       const confirmed = clearSessionAttention(
         sessionId,
         intent === 'explicit' ? 'explicit' : 'passive',
         token,
-        fromRemote ? { fromRemote: true } : undefined,
+        fromRemote ? { fromRemote: true, onCompletionCleared: (value) => { clearedToken = value; } } : undefined,
       );
       if (
         dismissCompletions &&
@@ -204,6 +205,9 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
         event.sender.isFocused()
       ) {
         deps.dismissReadCompletions?.(sessionId);
+      }
+      if (fromRemote && token && (options as { reportCleared?: unknown } | null | undefined)?.reportCleared === true) {
+        return { cleared: clearedToken === token };
       }
     },
   );
@@ -252,7 +256,7 @@ export function clearSessionAttention(
   sessionId: string,
   intent: SessionAttentionClearIntent = 'passive',
   expectedCompletionToken?: string,
-  options?: { fromRemote?: boolean },
+  options?: { fromRemote?: boolean; onCompletionCleared?: (completionToken: string) => void },
 ): boolean {
   if (!sessionId) return false;
   const fromRemote = options?.fromRemote === true;
@@ -265,6 +269,9 @@ export function clearSessionAttention(
     clearResult === false ||
     (typeof clearResult === 'object' && clearResult !== null && clearResult.cleared === false);
   if (rejected) return false;
+  if (typeof clearResult === 'object' && clearResult?.completionToken) {
+    options?.onCompletionCleared?.(clearResult.completionToken);
+  }
   const confirmedCompletionToken =
     typeof clearResult === 'object' && clearResult !== null
       ? clearResult.completionToken
