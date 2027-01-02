@@ -19,6 +19,11 @@ export function createHostProductTurn(deps: {
   touchActivity?: (sessionId: string, atMs: number, skipActiveGoal: boolean) => Promise<void>;
   getOrcaTeam?(): OrcaTeamService | undefined;
   isPeerCollabEnabled?(): boolean;
+  settlePluginTasks?: (
+    sessionId: string,
+    execution: { instanceId: string; generation: number },
+    inputClientIds?: readonly string[],
+  ) => void;
   log: { warn(message: string): void };
 }) {
   const workerTerminal = Symbol('worker terminal');
@@ -27,6 +32,7 @@ export function createHostProductTurn(deps: {
     settled: boolean;
   } };
   const gate = createDeferredProductTurnFailureGate();
+  const skipPluginTasks = new WeakSet<ProductTurnFailureOwner>();
   const workerStartTails = new Map<string, Promise<void>>();
   const listActivity = new SessionListActivityTracker((sessionId, atMs) => {
     void deps.touchActivity?.(sessionId, atMs, true);
@@ -77,11 +83,15 @@ export function createHostProductTurn(deps: {
       capture: owner.originalExecution ? rebaseRestoredWorkerTerminal(terminal.capture, owner.session) : terminal.capture,
     });
   };
+  let currentFinalizingOwner: ProductTurnFailureOwner | undefined;
   const finalize = createProductTurnFailureFinalizer({
     gate,
     isCurrentOwner,
     commitActivity: (sessionId) => listActivity.commit(sessionId),
-    settlePluginTasks: () => {},
+    settlePluginTasks: (sessionId, execution, inputClientIds) => {
+      if (currentFinalizingOwner && skipPluginTasks.has(currentFinalizingOwner)) return;
+      deps.settlePluginTasks?.(sessionId, execution, inputClientIds);
+    },
     interrupt: async (_sessionId, owner) => { if (owner) await settleWorker(owner); },
   });
 
@@ -92,8 +102,14 @@ export function createHostProductTurn(deps: {
       session: Session,
       event: AgentEvent,
       deliveredTurn?: ActiveTurnDeliveredSnapshot | null,
+      pluginTargetInputIds?: string[],
     ): ProductTurnFailureOwner {
-      const owner: OrcaTurnOwner = captureProductTurnFailureOwner(session, event, (event as AgentEvent & { agentMeta?: unknown }).agentMeta);
+      const owner: OrcaTurnOwner = captureProductTurnFailureOwner(
+        session,
+        event,
+        (event as AgentEvent & { agentMeta?: unknown }).agentMeta,
+        pluginTargetInputIds,
+      );
       const team = deps.getOrcaTeam?.();
       if (team && isKnownOrcaWorkerSession(session.id)) {
         const outcome = resolveWorkerTerminalOutcome(event);
@@ -126,8 +142,15 @@ export function createHostProductTurn(deps: {
       if (state) state.settled = true;
     },
     defer: (owner: ProductTurnFailureOwner) => gate.defer(owner),
-    interrupt(sessionId: string, owner: ProductTurnFailureOwner): void {
-      void finalize(sessionId, owner).catch(() => deps.log.warn('Could not interrupt product turn follow-up'));
+    interrupt(sessionId: string, owner: ProductTurnFailureOwner, options?: { settlePluginTasks?: boolean }): void {
+      if (options?.settlePluginTasks === false) skipPluginTasks.add(owner);
+      else skipPluginTasks.delete(owner);
+      const prev = currentFinalizingOwner;
+      currentFinalizingOwner = owner;
+      let running: Promise<void>;
+      try { running = finalize(sessionId, owner); }
+      finally { currentFinalizingOwner = prev; }
+      void running.catch(() => deps.log.warn('Could not interrupt product turn follow-up'));
     },
     finish(owner: ProductTurnFailureOwner): void {
       gate.clear(owner);
@@ -135,7 +158,13 @@ export function createHostProductTurn(deps: {
     },
     settleDeferred(sessionId: string): void {
       gate.settle(sessionId, isCurrentOwner, (owner) => {
-        void finalize(sessionId, owner).catch(() => deps.log.warn('Could not interrupt product turn follow-up'));
+        skipPluginTasks.delete(owner);
+        const prev = currentFinalizingOwner;
+        currentFinalizingOwner = owner;
+        let running: Promise<void>;
+        try { running = finalize(sessionId, owner); }
+        finally { currentFinalizingOwner = prev; }
+        void running.catch(() => deps.log.warn('Could not interrupt product turn follow-up'));
       });
     },
     rebind: (sessionId: string, session: Session) => gate.rebindSession(sessionId, session),

@@ -46,6 +46,7 @@ export interface RecoveryTerminal {
   event: AgentEvent;
   history: RecoveryHistory;
   fields: Record<string, unknown>;
+  pluginTargetInputIds?: readonly string[];
   isStopping: boolean;
   isGatewayProxyTokenRecovery: boolean;
   deferProductTurn?: () => void;
@@ -165,6 +166,11 @@ export function createHostContextRecovery(deps: {
     replayClientId(sessionId: string): string | undefined {
       const clientId = recovering.get(sessionId)?.terminal.fields.inputClientId;
       return typeof clientId === 'string' ? clientId : undefined;
+    },
+
+    replayPluginTargetIds(sessionId: string): readonly string[] | undefined {
+      const ids = recovering.get(sessionId)?.terminal.pluginTargetInputIds;
+      return ids?.length ? ids : undefined;
     },
 
     async drainForShutdown(): Promise<void> {

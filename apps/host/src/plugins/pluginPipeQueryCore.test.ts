@@ -1166,6 +1166,71 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
   assertSlowFsObserved(t);
 });
 
+test('targets-request settles receipts after context-overflow recovery succeeds or fails on Host', async t => {
+  let mode: 'succeed' | 'fail' = 'succeed';
+  let gate: Promise<void> | null = null;
+  let rolloverRuntime: { replay: (...args: any[]) => Promise<{ accepted: boolean }>; noteRebuilt: (id: string) => void } | null = null;
+  let f!: Awaited<ReturnType<typeof boundTargetQueue>>;
+  f = await boundTargetQueue(t, {
+    createContextRecoveryRollover(runtime: { replay: (...args: any[]) => Promise<{ accepted: boolean }>; noteRebuilt: (id: string) => void }) {
+      rolloverRuntime = runtime;
+      return {
+        claim: () => 'claimed' as const,
+        async prepareUnhealthySession() { return false; },
+        async tryRecover(sessionId: string) {
+          if (gate) await gate;
+          if (mode === 'fail') return false;
+          await f.maker.closeSession(sessionId);
+          const replayed = await rolloverRuntime!.replay(sessionId, { type: 'user', content: 'Recovered note' }, {
+            id: sessionId, agentKind: 'cc', workingDir: f.profile, model: f.route.model, providerId: f.route.providerId,
+          });
+          if (replayed.accepted) rolloverRuntime!.noteRebuilt(sessionId);
+          return replayed.accepted;
+        },
+        cancelRecovery() {},
+      };
+    },
+  });
+  const target = { kind: 'task', id: f.taskId };
+  const get = (requestKey: string) => f.call({ kind: 'get', requestKey }).then(r => r.data);
+  const overflow = { message: 'prompt is too long: 210000 tokens > 200000 maximum', reason: 'context_overflow', isTerminal: true };
+
+  assert.equal((await f.call({ kind: 'send', requestKey: 'overflow-ok', target, text: 'Overflow note' })).ok, true);
+  await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 1, 'initial turn must start');
+  const firstSession = f.maker.getSession(f.taskId)!;
+  firstSession.emit({ type: 'error', data: overflow });
+
+  await waitUntil(() => {
+    const current = f.maker.getSession(f.taskId);
+    return Boolean(current && current !== firstSession && current.sent.length === 1);
+  }, 'context-overflow recovery must replay on a rebuilt session');
+  const rebuiltSession = f.maker.getSession(f.taskId)!;
+  assert.notEqual(rebuiltSession.instanceId, firstSession.instanceId);
+  assert.equal((await get('overflow-ok')).settled, false);
+
+  rebuiltSession.emit({ type: 'text', data: { text: 'Recovered answer' } });
+  rebuiltSession.emit({ type: 'done', data: { status: 'completed', result: 'Recovered answer' } });
+  await waitUntil(async () => (await get('overflow-ok')).settled === true, 'recovered turn must settle original plugin target receipt');
+  const settledOk = await get('overflow-ok');
+  assert.equal(settledOk.result?.outcome, 'completed');
+  assert.equal(settledOk.result?.instanceId, rebuiltSession.instanceId);
+  assert.ok(settledOk.result?.outputMessageId);
+
+  mode = 'fail';
+  let releaseSlowRecovery!: () => void;
+  gate = new Promise<void>(resolve => { releaseSlowRecovery = resolve; });
+  assert.equal((await f.call({ kind: 'send', requestKey: 'overflow-fail', target, text: 'Overflow fails' })).ok, true);
+  await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 2, 'second turn must start');
+  rebuiltSession.emit({ type: 'error', data: overflow });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await get('overflow-fail')).settled, false);
+  releaseSlowRecovery();
+  await waitUntil(async () => (await get('overflow-fail')).settled === true, 'failed context-overflow recovery must settle receipt as failed');
+  const settledFail = await get('overflow-fail');
+  assert.equal(settledFail.result?.outcome, 'failed');
+  await f.queue.dispose();
+});
+
 async function heldCutDelivery(t: TestContext) {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-held-cut-'));
   t.after(() => fs.rm(profile, { recursive: true, force: true }));
