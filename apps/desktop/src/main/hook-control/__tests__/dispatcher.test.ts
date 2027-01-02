@@ -5607,6 +5607,18 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
 
     d.cancel('conn-1', reopenId);
     expect(watch.cancelSignal?.aborted).toBe(true);
+
+    watch.onEnd({
+      status: 'ok',
+      finalText: 'done',
+      errorMessage: null,
+      durationMs: 10,
+      attachments: [{ name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('v').toString('base64') }],
+    });
+    await tick();
+    const end = c.last('turn.end');
+    expect(end?.payload.status).toBe('cancelled');
+    expect(end?.payload.attachments).toBeUndefined();
   });
 
   it('续跑进入 onSettling 后断连仍会中止 cancelSignal', async () => {

@@ -459,11 +459,17 @@ export async function collectOutboundAttachments(
           }
         }
       } catch {
-        skip(name);
-        deps.log.warn('IM attachment upload failed');
-        return false;
+        if (deps.signal?.aborted) return false;
+        if (!resolveUpload()) {
+          fallbackToInline = true;
+        } else {
+          skip(name);
+          deps.log.warn('IM attachment upload failed');
+          return false;
+        }
       }
     }
+    if (deps.signal?.aborted) return false;
     if (fallbackToInline && inlineCount >= MAX_OUT_ATTACHMENTS) {
       skip(name);
       return false;
@@ -486,10 +492,13 @@ export async function collectOutboundAttachments(
     try {
       if (channel && !deps.readFile && !mimeType.startsWith('image/')) {
         const stat = await fsp.stat(absPath);
+        if (deps.signal?.aborted) return false;
         if (!fits(stat.isFile() ? stat.size : 0)) return false;
       }
       bytes = await readFile(absPath);
+      if (deps.signal?.aborted) return false;
     } catch (err) {
+      if (deps.signal?.aborted) return false;
       skip(name);
       deps.log.warn(
         `outbound attachment read failed (${absPath}): ${err instanceof Error ? err.message : String(err)}`,
@@ -504,6 +513,7 @@ export async function collectOutboundAttachments(
     ) {
       const original = bytes.length;
       const smaller = await deps.shrinkImage(bytes, mimeType, maxBytes).catch(() => null);
+      if (deps.signal?.aborted) return false;
       if (smaller && smaller.buffer.length > 0 && smaller.buffer.length <= maxBytes) {
         bytes = smaller.buffer;
         sentMimeType = smaller.mime;

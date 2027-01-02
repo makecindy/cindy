@@ -1705,14 +1705,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         void (async () => {
         const wasCancelled = cancelRequested.has(requestKey);
         const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
+        const attachments = status === 'cancelled' ? undefined : outcome.attachments;
         let clientFinal: TurnEndClientFinal | null = null;
         try {
           if (turnCarrier && !revoked && claimed && isCurrentGeneration(entry.accountGeneration)) {
             clientFinal = await turnCarrier?.publishFinal({
               status,
               finalText: outcome.finalText,
-              ...(outcome.attachments !== undefined && outcome.attachments.length > 0
-                ? { attachments: outcome.attachments }
+              ...(attachments !== undefined && attachments.length > 0
+                ? { attachments }
                 : {}),
               ...(outcome.process ? { process: outcome.process } : {}),
             }) ?? null;
@@ -1742,8 +1743,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
                 finalText: outcome.finalText,
                 errorMessage: isError ? outcome.errorMessage || 'unknown error' : null,
                 usage: { durationMs: outcome.durationMs },
-                ...(outcome.attachments !== undefined && outcome.attachments.length > 0
-                  ? { attachments: outcome.attachments }
+                ...(attachments !== undefined && attachments.length > 0
+                  ? { attachments }
                   : {}),
                 ...(clientFinal ? { clientFinal } : {}),
               }),
