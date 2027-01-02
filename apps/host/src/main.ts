@@ -393,6 +393,7 @@ import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud
 import { assembleMakerMemorySettings } from './assembly/maker-memory-settings.js';
 import { invokeHostLearnFromDevice, learnRuntimeFor } from './assembly/learn.js';
 import { settingsObservationRuntimeFor } from './assembly/device-link-settings-observation-runtime.js';
+import { wireHostGuestHomeRetention } from './assembly/guest-home-retention.js';
 import { createHostRemoteCompanionCreator } from './assembly/companion-profile.js';
 import { createBotProfilesDeviceLinkBindings, createBotProfilesWebReads, createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
@@ -999,7 +1000,10 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
   const monitor = createHostProfileCoexistenceMonitor({
     scan, registryDir: path.join(dataDir, '.dev-instances'), log: hostLog,
     message: profileInUseMessage(), isCurrent: () => coexistenceMonitor === monitor,
-    holdHandoff: transition => withNativeSkillHandoff(transition, 'profile'),
+    holdHandoff: async transition => {
+      await withNativeSkillHandoff(transition, 'profile');
+      await hostGuestHomeRetention.whenIdle();
+    },
     input: createHostProfileHoldInput({
       queue: { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), releaseDesktopHold: () => inputQueue.releaseDesktopHold() },
       hold: message => {
@@ -5029,6 +5033,9 @@ const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
 const hostPrFollow = createHostPrFollow(hostAssemblyContext, { scheduler: hostScheduler, isSessionBusy: inputQueue.isTurnRunning, log: hostLog });
 const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices, instanceId);
+const hostGuestHomeRetention = wireHostGuestHomeRetention(hostWiringServices, {
+  isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
+});
 const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 const resumeCompanionInvitations = createHostCompanionRecovery({ profileDir, profile: () => hostAssemblyContext.companionProfile, servicePath,
   im: hostRegionalIm, isReady: () => runtime.state === 'ready' && account.authenticated && !authClosed && !hostWriteRefusal() });
@@ -6138,6 +6145,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     const drainedPlugins = stopPlugins?.then(() => {}, error => { errors.push(error); });
     const drainedApps = stopApps?.then(() => {}, error => { errors.push(error); });
     await attempt(() => remote?.stop());
+    await attempt(() => hostGuestHomeRetention.retire());
     await attempt(() => telegram?.close());
     telegram = null;
     platformClient?.close();
@@ -8072,6 +8080,7 @@ const runDrain = (owner: HostStopOwner): Promise<void> => {
         waitAuthRefreshFlightForBoundary('shutdown', pendingAuthRefresh ?? authRefreshFlight),
         hostReviewPdf.dispose(),
         builtinDocsProvider?.close(),
+        hostGuestHomeRetention.close(),
       ]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },
