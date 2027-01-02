@@ -27478,6 +27478,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       schedulerQueuedPromptDiscardWatchers.delete(item.clientId);
       schedulerQueuedPromptPreparations.delete(item.clientId);
+      if (restoredFromSnapshot && item.origin?.kind === 'orca' && !item.orcaReportDelivery) {
+        const restoredAcceptance = await orcaTeamService.prepareRestoredLeadDispatchAcceptance(sessionId, item);
+        if (restoredAcceptance) {
+          orcaInterAgentDispatcher.registerQueuedOrcaInterAgentAcceptedCallback(
+            item.clientId, restoredAcceptance.accepted, restoredAcceptance.rollback, restoredAcceptance.commit);
+        }
+      }
       const liveSessionForSilence = maker.getSession(sessionId);
       const projectMembership = await getSessionRowSnapshot(sessionId);
       const silenceProjectKey = sessionHostProjectKey(projectMembership ?? {

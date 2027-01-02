@@ -678,6 +678,14 @@ export interface OrcaTeamService {
   hasPendingWorkerReports(leadSessionId: string): boolean;
   hasPendingWorkerReport(workerSessionId: string): boolean;
   restoreWorkerPendingReport(sessionId: string, input: { workerId: string; leadSessionId: string }): void;
+  prepareRestoredLeadDispatchAcceptance(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+  ): Promise<{
+    accepted: () => Promise<void>;
+    rollback: () => Promise<void>;
+    commit: () => Promise<void>;
+  } | undefined>;
   handleWorkerTurnStarted(sessionId: string): Promise<void>;
   handleWorkerRejectedInput(params: {
     sessionId: string;
@@ -1704,6 +1712,136 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     };
   }
 
+  function createWorkerDispatchAcceptance(
+    target: OrcaWorkerRecordSnapshot,
+    link: OrcaWorkerLinkSnapshot,
+    assertAcceptedCurrent?: () => Promise<void>,
+  ): {
+    onAccepted: () => Promise<void>;
+    rollbackAccepted: () => Promise<void>;
+    commitAccepted: () => Promise<void>;
+  } {
+    let acceptedSnapshot:
+      | {
+          previousStatus: OrcaWorkerStatus;
+          previousPending: AutoBridgeState | undefined;
+          previousManualInterrupt: OrcaManualInterruptSnapshot | null;
+        }
+      | undefined;
+    let currentPending: AutoBridgeState | undefined;
+    let currentProvisional: ProvisionalDispatchState | undefined;
+    const rollbackAccepted = async (): Promise<void> => {
+      if (!acceptedSnapshot) return;
+      const snapshot = acceptedSnapshot;
+      let settled: ProvisionalDispatchState | undefined;
+      let settlement: ProvisionalDispatchSettlement = { outcome: 'committed' };
+      try {
+        await withWorkerTransition(target.id, async () => {
+          const ownsRollback =
+            currentPending !== undefined &&
+            autoBridge.get(target.sessionId) === currentPending;
+          try {
+            await rollbackAcceptedDispatchState({
+              sessionId: target.sessionId,
+              worker: target,
+              previousStatus: snapshot.previousStatus,
+              currentPending,
+              previousPending: snapshot.previousPending,
+              previousManualInterrupt: snapshot.previousManualInterrupt,
+            });
+          } finally {
+            if (
+              currentProvisional &&
+              provisionalDispatches.get(target.sessionId) === currentProvisional
+            ) {
+              if (currentProvisional.previousProvisional && ownsRollback) {
+                provisionalDispatches.set(target.sessionId, currentProvisional.previousProvisional);
+              } else {
+                provisionalDispatches.delete(target.sessionId);
+              }
+              settled = currentProvisional;
+              settlement = ownsRollback
+                ? {
+                    outcome: 'rolled-back',
+                    manualInterrupt: deps.getManualInterrupt(target.sessionId),
+                  }
+                : { outcome: 'committed' };
+            }
+          }
+        });
+      } finally {
+        (settled ?? currentProvisional)?.resolveSettlement(settlement);
+        acceptedSnapshot = undefined;
+        currentProvisional = undefined;
+      }
+    };
+    const commitAccepted = async (): Promise<void> => {
+      let settled: ProvisionalDispatchState | undefined;
+      await withWorkerTransition(target.id, async () => {
+        if (
+          currentProvisional &&
+          provisionalDispatches.get(target.sessionId) === currentProvisional
+        ) {
+          provisionalDispatches.delete(target.sessionId);
+          settled = currentProvisional;
+        }
+      });
+      (settled ?? currentProvisional)?.resolveSettlement({ outcome: 'committed' });
+      acceptedSnapshot = undefined;
+      currentProvisional = undefined;
+    };
+    const onAccepted = async (): Promise<void> => {
+      try {
+        await assertAcceptedCurrent?.();
+        await withWorkerTransition(target.id, async () => {
+          const currentWorkers = await deps.listWorkersByLead(link.leadSessionId);
+          const currentWorker = currentWorkers.find((worker) => worker.id === target.id);
+          if (!currentWorker) throw new Error('worker no longer belongs to an active team');
+          acceptedSnapshot = {
+            previousStatus: currentWorker.status,
+            previousPending: autoBridge.get(target.sessionId),
+            previousManualInterrupt: deps.getManualInterrupt(target.sessionId),
+          };
+          deps.clearManualInterrupt(target.sessionId);
+          currentPending = setPending(target.sessionId, {
+            workerId: target.id,
+            leadSessionId: link.leadSessionId,
+          });
+          let resolveSettlement!: (settlement: ProvisionalDispatchSettlement) => void;
+          const settlement = new Promise<ProvisionalDispatchSettlement>((resolve) => {
+            resolveSettlement = resolve;
+          });
+          currentProvisional = {
+            currentPending,
+            previousPendingIdentity: acceptedSnapshot.previousPending ?? null,
+            previousProvisional: provisionalDispatches.get(target.sessionId),
+            previousManualInterrupt: acceptedSnapshot.previousManualInterrupt,
+            settlement,
+            resolveSettlement,
+          };
+          provisionalDispatches.set(target.sessionId, currentProvisional);
+          await deps.updateWorkerStatus(target.id, 'running');
+          deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+        });
+        if (currentPending) await markPendingReady(target.sessionId, currentPending);
+        await assertAcceptedCurrent?.();
+      } catch (err) {
+        try {
+          await rollbackAccepted();
+        } catch (rollbackErr) {
+          deps.log.warn('orca accepted lifecycle rollback failed', {
+            workerId: target.id,
+            err: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+          });
+        }
+        throw new AcceptedCallbackDispatchCancelled(
+          `Orca worker accepted lifecycle failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    };
+    return { onAccepted, rollbackAccepted, commitAccepted };
+  }
+
   async function dispatchResolvedWorker(params: {
     resolved: ResolvedWorker;
     message: string;
@@ -1720,126 +1858,12 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     const { worker: target, link } = params.resolved;
     await reserveWorkerDispatch(target.id);
     try {
-      let acceptedSnapshot:
-        | {
-            previousStatus: OrcaWorkerStatus;
-            previousPending: AutoBridgeState | undefined;
-            previousManualInterrupt: OrcaManualInterruptSnapshot | null;
-          }
-        | undefined;
-      let currentPending: AutoBridgeState | undefined;
-      let currentProvisional: ProvisionalDispatchState | undefined;
       let stopPromise: ReturnType<OrcaTeamServiceDeps['requestWorkerInterrupt']> | undefined;
-      const rollbackAccepted = async (): Promise<void> => {
-        if (!acceptedSnapshot) return;
-        const snapshot = acceptedSnapshot;
-        let settled: ProvisionalDispatchState | undefined;
-        let settlement: ProvisionalDispatchSettlement = { outcome: 'committed' };
-        try {
-          await withWorkerTransition(target.id, async () => {
-            const ownsRollback =
-              currentPending !== undefined &&
-              autoBridge.get(target.sessionId) === currentPending;
-            try {
-              await rollbackAcceptedDispatchState({
-                sessionId: target.sessionId,
-                worker: target,
-                previousStatus: snapshot.previousStatus,
-                currentPending,
-                previousPending: snapshot.previousPending,
-                previousManualInterrupt: snapshot.previousManualInterrupt,
-              });
-            } finally {
-              if (
-                currentProvisional &&
-                provisionalDispatches.get(target.sessionId) === currentProvisional
-              ) {
-                if (currentProvisional.previousProvisional && ownsRollback) {
-                  provisionalDispatches.set(target.sessionId, currentProvisional.previousProvisional);
-                } else {
-                  provisionalDispatches.delete(target.sessionId);
-                }
-                settled = currentProvisional;
-                settlement = ownsRollback
-                  ? {
-                      outcome: 'rolled-back',
-                      manualInterrupt: deps.getManualInterrupt(target.sessionId),
-                    }
-                  : { outcome: 'committed' };
-              }
-            }
-          });
-        } finally {
-          (settled ?? currentProvisional)?.resolveSettlement(settlement);
-          acceptedSnapshot = undefined;
-          currentProvisional = undefined;
-        }
-      };
-      const commitAccepted = async (): Promise<void> => {
-        let settled: ProvisionalDispatchState | undefined;
-        await withWorkerTransition(target.id, async () => {
-          if (
-            currentProvisional &&
-            provisionalDispatches.get(target.sessionId) === currentProvisional
-          ) {
-            provisionalDispatches.delete(target.sessionId);
-            settled = currentProvisional;
-          }
-        });
-        (settled ?? currentProvisional)?.resolveSettlement({ outcome: 'committed' });
-        acceptedSnapshot = undefined;
-        currentProvisional = undefined;
-      };
-      const onAccepted = async (): Promise<void> => {
-        const assertAcceptedCurrent = params.assertDeliveryCurrent ?? params.assertCurrent;
-        try {
-          await assertAcceptedCurrent?.();
-          await withWorkerTransition(target.id, async () => {
-            const currentWorkers = await deps.listWorkersByLead(link.leadSessionId);
-            const currentWorker = currentWorkers.find((worker) => worker.id === target.id);
-            if (!currentWorker) throw new Error('worker no longer belongs to an active team');
-            acceptedSnapshot = {
-              previousStatus: currentWorker.status,
-              previousPending: autoBridge.get(target.sessionId),
-              previousManualInterrupt: deps.getManualInterrupt(target.sessionId),
-            };
-            deps.clearManualInterrupt(target.sessionId);
-            currentPending = setPending(target.sessionId, {
-              workerId: target.id,
-              leadSessionId: link.leadSessionId,
-            });
-            let resolveSettlement!: (settlement: ProvisionalDispatchSettlement) => void;
-            const settlement = new Promise<ProvisionalDispatchSettlement>((resolve) => {
-              resolveSettlement = resolve;
-            });
-            currentProvisional = {
-              currentPending,
-              previousPendingIdentity: acceptedSnapshot.previousPending ?? null,
-              previousProvisional: provisionalDispatches.get(target.sessionId),
-              previousManualInterrupt: acceptedSnapshot.previousManualInterrupt,
-              settlement,
-              resolveSettlement,
-            };
-            provisionalDispatches.set(target.sessionId, currentProvisional);
-            await deps.updateWorkerStatus(target.id, 'running');
-            deps.broadcastOrcaWorkerChanged(link.leadSessionId);
-          });
-          if (currentPending) await markPendingReady(target.sessionId, currentPending);
-          await assertAcceptedCurrent?.();
-        } catch (err) {
-          try {
-            await rollbackAccepted();
-          } catch (rollbackErr) {
-            deps.log.warn('orca accepted lifecycle rollback failed', {
-              workerId: target.id,
-              err: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
-            });
-          }
-          throw new AcceptedCallbackDispatchCancelled(
-            `Orca worker accepted lifecycle failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      };
+      const {
+        onAccepted,
+        rollbackAccepted,
+        commitAccepted,
+      } = createWorkerDispatchAcceptance(target, link, params.assertDeliveryCurrent ?? params.assertCurrent);
 
       const wasLiveBeforeDispatch = deps.getLiveSession(target.sessionId) !== null;
       const leadRuntime = deps.getLiveSession(link.leadSessionId);
@@ -4238,6 +4262,25 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       const state = setPending(sessionId, input);
       state.ready = true;
       state.retryAfterRejectedDelivery = true;
+    },
+    async prepareRestoredLeadDispatchAcceptance(sessionId, item) {
+      if (item.origin?.kind !== 'orca' || item.orcaReportDelivery
+        || item.origin.autoBridge || item.origin.followUpEvent) return undefined;
+      const senderSessionId = item.origin.senderSessionId;
+      if (!senderSessionId) return undefined;
+      const link = await deps.getWorkerLinkBySessionId(sessionId);
+      if (!link || link.leadSessionId !== senderSessionId) return undefined;
+      const workers = await deps.listWorkersByLead(link.leadSessionId);
+      const worker = workers.find(candidate =>
+        candidate.id === link.workerId && candidate.sessionId === sessionId
+        && candidate.teamId === link.teamId);
+      if (!worker) return undefined;
+      const lifecycle = createWorkerDispatchAcceptance(worker, link);
+      return {
+        accepted: lifecycle.onAccepted,
+        rollback: lifecycle.rollbackAccepted,
+        commit: lifecycle.commitAccepted,
+      };
     },
     captureWorkerTerminalTurn,
     noteWorkerProductTerminal,

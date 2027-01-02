@@ -2504,6 +2504,74 @@ describe('OrcaTeamService', () => {
     expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
   });
 
+  function restoredLeadDispatchItem(): AgentInputQueuedMessage {
+    return {
+      clientId: 'restored-lead-dispatch',
+      text: '[From Orca Lead]\nContinue the task',
+      persistedContent: '{"orcaSource":"lead","content":"Continue the task"}',
+      model: 'gpt-5.4',
+      effort: 'medium',
+      permissionMode: 'bypassPermissions',
+      workingDir: '/fixture',
+      autoReviewUserText: { kind: 'delegated-continuation' },
+      chatMessage: {
+        clientId: 'restored-lead-dispatch',
+        role: 'user',
+        content: '{"orcaSource":"lead","content":"Continue the task"}',
+        createdAt: new Date(0).toISOString(),
+      },
+      createOpts: { agentKind: 'codex', model: 'gpt-5.4', workingDir: '/fixture' },
+      origin: {
+        kind: 'orca',
+        senderLabel: 'Lead',
+        senderSessionId: 'lead-1',
+        displayText: 'Continue the task',
+      },
+    };
+  }
+
+  it('rebuilds a pending report for a restored Lead dispatch and reports once after the turn', async () => {
+    const { deps, service, getWorker } = createDeps();
+    const callbacks = await service.prepareRestoredLeadDispatchAcceptance('worker-session-1', restoredLeadDispatchItem());
+    expect(callbacks).toBeDefined();
+    await callbacks!.accepted();
+    expect(service.hasPendingWorkerReport('worker-session-1')).toBe(true);
+    expect(getWorker().status).toBe('running');
+    await callbacks!.commit();
+    await service.handleWorkerTerminalTurn({ sessionId: 'worker-session-1', status: 'done', finalText: 'Finished' });
+    expect(deps.sendAutoBridgeToLead).toHaveBeenCalledTimes(1);
+    expect(deps.sendAutoBridgeToLead).toHaveBeenCalledWith('lead-1', expect.stringContaining('Finished'), 'worker-1');
+    expect(service.hasPendingWorkerReport('worker-session-1')).toBe(false);
+    expect(getWorker().status).toBe('done');
+  });
+
+  it('rolls back the rebuilt pending report and status when a restored Lead dispatch fails to start', async () => {
+    const { deps, service, getWorker, setWorker } = createDeps();
+    setWorker(createWorker({ status: 'idle' }));
+    const callbacks = await service.prepareRestoredLeadDispatchAcceptance('worker-session-1', restoredLeadDispatchItem());
+    await callbacks!.accepted();
+    expect(service.hasPendingWorkerReport('worker-session-1')).toBe(true);
+    expect(getWorker().status).toBe('running');
+    await callbacks!.rollback();
+    expect(service.hasPendingWorkerReport('worker-session-1')).toBe(false);
+    expect(getWorker().status).toBe('idle');
+    await service.handleWorkerTerminalTurn({ sessionId: 'worker-session-1', status: 'done', finalText: 'Should not report' });
+    expect(deps.sendAutoBridgeToLead).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['user message', (() => { const item = restoredLeadDispatchItem(); delete item.origin; return item; })(), undefined],
+    ['scheduler task', { ...restoredLeadDispatchItem(), origin: { kind: 'scheduler' as const, scheduleId: 's1', scheduleName: 'daily' } }, undefined],
+    ['worker report', { ...restoredLeadDispatchItem(), orcaReportDelivery: { workerId: 'worker-1' } }, undefined],
+    ['another team Lead', { ...restoredLeadDispatchItem(), origin: { kind: 'orca' as const, senderLabel: 'Other', senderSessionId: 'lead-2', displayText: 'Other' } }, undefined],
+    ['cancelled or archived team', restoredLeadDispatchItem(), { listWorkersByLead: vi.fn(async () => []) }],
+  ] as const)('does not rebuild a pending report for %s', async (_mode, item, overrides) => {
+    const { deps, service } = createDeps(overrides);
+    await expect(service.prepareRestoredLeadDispatchAcceptance('worker-session-1', item)).resolves.toBeUndefined();
+    expect(deps.updateWorkerStatus).not.toHaveBeenCalled();
+    expect(deps.broadcastOrcaWorkerChanged).not.toHaveBeenCalled();
+  });
+
   it('settles the lead report when a manual stop discards it', async () => {
     const onLeadWorkerReportsSettled = vi.fn();
     const { deps, service, setManualInterrupt } = createDeps({ onLeadWorkerReportsSettled });
