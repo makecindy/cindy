@@ -4,6 +4,7 @@ import { BrowserWindow, ipcMain, shell } from 'electron';
 import { createLogger } from '../logger';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { throwIpcError } from '../utils/ipcValidate';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
   LOCAL_NETWORK_LOCAL,
@@ -44,9 +45,10 @@ const access = new LocalNetworkAccessService({
 const reminder = new LocalNetworkReminderState({ now: () => Date.now() });
 const grantedListeners = new Set<() => void>();
 let lastAccess: LocalNetworkAccess | null = null;
+let deniedPendingGrant = false;
 let lastBroadcast = '';
 let settingsWatch: ReturnType<typeof setInterval> | null = null;
-let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+let expiryTimer: (() => void) | null = null;
 
 function currentState(): LocalNetworkState {
   const value = lastAccess ?? 'unknown';
@@ -60,12 +62,11 @@ function currentState(): LocalNetworkState {
 }
 
 function scheduleReminderExpiry(): void {
-  if (expiryTimer) clearTimeout(expiryTimer);
+  expiryTimer?.();
   expiryTimer = null;
   const at = reminder.controlExpiresAt();
   if (at === null) return;
-  expiryTimer = setTimeout(broadcastIfChanged, Math.max(0, at - Date.now()) + 50);
-  expiryTimer.unref?.();
+  expiryTimer = scheduleUnrefDeadline(broadcastIfChanged, Math.max(Date.now(), at) + 50);
 }
 
 function broadcastIfChanged(): void {
@@ -88,13 +89,19 @@ access.onChange((next, previous) => {
   lastAccess = next;
   if (previous !== null) log.info(`local network access ${previous} -> ${next}`);
   else if (next === 'denied') log.info('local network access denied');
-  if (next !== 'denied') stopSettingsWatch();
-  if (previous === 'denied' && next === 'granted') {
-    for (const listener of grantedListeners) {
-      try {
-        listener();
-      } catch (error) {
-        log.warn('local network grant listener failed', error);
+  if (next === 'denied') {
+    deniedPendingGrant = true;
+  } else if (next === 'granted' || next === 'notRequired') {
+    stopSettingsWatch();
+    const shouldNotifyGrant = next === 'granted' && deniedPendingGrant;
+    deniedPendingGrant = false;
+    if (shouldNotifyGrant) {
+      for (const listener of grantedListeners) {
+        try {
+          listener();
+        } catch (error) {
+          log.warn('local network grant listener failed', error);
+        }
       }
     }
   }
@@ -108,9 +115,10 @@ function stopSettingsWatch(): void {
 
 function watchSettingsUntilGranted(): void {
   stopSettingsWatch();
+  if (!deniedPendingGrant) return;
   const started = Date.now();
   settingsWatch = setInterval(() => {
-    if (Date.now() - started > SETTINGS_WATCH_LIMIT_MS) {
+    if (Date.now() - started >= SETTINGS_WATCH_LIMIT_MS) {
       stopSettingsWatch();
       return;
     }

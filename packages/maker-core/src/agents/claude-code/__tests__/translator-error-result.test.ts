@@ -290,6 +290,7 @@ describe('Claude Code translator is_error result guard', () => {
     'Failed to authenticate. API Error: 403 user not allowed to access model. This user can only access models=[private-model]. Tried to access claude-opus-5',
     'API Error: 403 {"error":{"type":"user_model_access_denied","message":"Access denied"}}',
     'API Error: 403 {"error":{"code":"user_model_access_denied","param":"model","message":"Access denied"}}',
+    'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"Access to Anthropic models is not allowed for this account."},"request_id":"fixture"}',
   ])('classifies model access denial separately from SDK authentication_failed: %s', async (message) => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker(), 'custom-provider');
@@ -305,6 +306,20 @@ describe('Claude Code translator is_error result guard', () => {
     expect(JSON.stringify(events)).not.toContain('private-model');
     expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
     expect(events.some((event) => event.type === 'done')).toBe(true);
+  });
+
+  it.each([
+    'API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens is too large"}}',
+    'API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Access to Anthropic models is not allowed for this account."}}',
+  ])('keeps other upstream rejections out of model access denial: %s', async (message) => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'custom-provider');
+    translateSdkMessage({ type: 'assistant', error: 'unknown',
+      message: { content: [{ type: 'text', text: message }] } }, queue, ctx);
+    translateSdkMessage({ type: 'result', is_error: true, result: message }, queue, ctx);
+    const error = (await drain(queue)).find((event) => event.type === 'error');
+    expect(error?.data).toMatchObject({ isTerminal: true });
+    expect(error?.data).not.toMatchObject({ reason: 'user_model_access_denied' });
   });
 
   it('carries the assistant API message id into done for Vertex lag detection', async () => {
@@ -666,6 +681,43 @@ describe('Claude Code translator is_error result guard', () => {
       rateLimitEvent(ctx, 'rejected', 'five_hour', pastSec);
       expect((await limitTurn(ctx))?.data).toMatchObject({ usageResetAt: pastSec * 1000 });
       expect((await limitTurn(ctx))?.data).not.toHaveProperty('usageResetAt');
+    });
+
+    it('preserves main weekly limit reset time when a subagent emits api_retry afterward', async () => {
+      const ctx = { ...createCtx(new UsageTracker(), 'anthropic'), nativeSubscription: true };
+      const resetsAtSec = Math.floor(Date.now() / 1000) + 86_400;
+      const weeklyText = "You've hit your weekly limit · resets May 1 at 1am";
+      rateLimitEvent(ctx, 'rejected', 'seven_day', resetsAtSec);
+      const queue = createAsyncQueue<AgentEvent>();
+      translateSdkMessage({
+        type: 'assistant',
+        uuid: 'main-weekly-limit',
+        parent_tool_use_id: null,
+        error: 'rate_limit',
+        message: { content: [{ type: 'text', text: weeklyText }] },
+      }, queue, ctx);
+      translateSdkMessage({
+        type: 'system',
+        subtype: 'api_retry',
+        parent_tool_use_id: 'toolu_child',
+        attempt: 1,
+        max_retries: 2,
+        error_status: 429,
+        error: 'rate_limit',
+      }, queue, ctx);
+      translateSdkMessage({
+        type: 'result',
+        is_error: true,
+        terminal_reason: 'api_error',
+        result: weeklyText,
+      }, queue, ctx);
+      const events = await drain(queue);
+      const terminal = events.filter(isTerminalAgentErrorEvent);
+      expect(terminal).toHaveLength(1);
+      expect(terminal[0]?.data).toMatchObject({
+        sdkError: 'rate_limit',
+        usageResetAt: resetsAtSec * 1000,
+      });
     });
   });
 

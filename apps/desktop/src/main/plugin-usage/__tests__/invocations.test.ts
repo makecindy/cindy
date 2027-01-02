@@ -33,6 +33,101 @@ function harness() {
 }
 
 describe('Host-owned plugin invocations', () => {
+  it('preserves tool references across plugins when many child executions are accepted', () => {
+    const h = harness();
+    for (let i = 0; i < 2049; i++) {
+      const plugin = i === 2048 ? 'plugin-b' : 'plugin-a';
+      const tool = h.invocations.begin(plugin, 'tool');
+      h.invocations.accept(tool);
+      const child = h.invocations.begin(plugin, 'execution', { id: 'child-' + i, parentId: tool.id });
+      h.invocations.acceptIdentity(plugin, child.id);
+      h.invocations.acceptIdentity(plugin, child.id);
+    }
+    expect(h.sources).toHaveLength(4098);
+    expect(h.events.size).toBe(4098);
+  });
+
+  it('keeps a child receipt from displacing another plugin tool at the correlation boundary', () => {
+    const { invocations, events } = harness();
+    const parent = invocations.begin('plugin-a', 'tool');
+    invocations.accept(parent);
+    for (let i = 0; i < 4094; i++) invocations.accept(invocations.begin('plugin-a', 'tool'));
+    const child = invocations.begin('plugin-a', 'execution', { parentId: parent.id });
+    invocations.acceptIdentity('plugin-a', child.id);
+    const other = invocations.begin('plugin-b', 'tool');
+    invocations.accept(other);
+    expect(() => invocations.begin('plugin-b', 'execution', { parentId: parent.id })).toThrow('INVALID_INVOCATION');
+    const valid = invocations.begin('plugin-b', 'execution', { parentId: other.id });
+    invocations.acceptIdentity('plugin-b', valid.id);
+    expect(events.size).toBe(4098);
+  });
+
+  it('counts each accepted child independently and ignores receipt replay', () => {
+    const h = harness();
+    const parent = h.invocations.begin('plugin-a', 'tool');
+    h.invocations.accept(parent);
+    for (let i = 0; i < 100; i++) {
+      const child = h.invocations.begin('plugin-a', 'execution', { id: 'run-' + i, parentId: parent.id });
+      h.invocations.acceptIdentity('plugin-a', child.id);
+      h.invocations.acceptIdentity('plugin-a', child.id);
+    }
+    expect(h.sources).toHaveLength(101);
+    expect(h.events.size).toBe(101);
+  });
+
+  it('does not turn market-only tool observation into a new task capability or displace another plugin', () => {
+    const { invocations, events } = harness();
+    for (let i = 0; i < 4095; i++) invocations.accept(invocations.begin('a', 'tool'));
+    const observed = invocations.begin('a', 'tool', { marketOnly: true });
+    invocations.accept(observed);
+    expect(events.has(observed.id)).toBe(true);
+    expect(() => invocations.begin('a', 'execution', { parentId: observed.id })).toThrow('INVALID_INVOCATION');
+    const last = invocations.begin('b', 'tool');
+    invocations.accept(last);
+    invocations.accept(invocations.begin('b', 'execution', { parentId: last.id }));
+    expect(events.size).toBe(4098);
+  });
+
+  it('never rejects an authorized task because earlier receipts are still outstanding', () => {
+    const { invocations, events } = harness();
+    const tool = invocations.begin('a', 'tool');
+    invocations.accept(tool);
+    for (let i = 0; i < 4096; i++) invocations.begin('a', 'execution', { parentId: tool.id });
+    const other = invocations.begin('b', 'tool');
+    invocations.accept(other);
+    const next = invocations.begin('b', 'execution', { parentId: other.id });
+    invocations.acceptIdentity('b', next.id);
+    expect(events.has(next.id)).toBe(true);
+    expect(() => invocations.begin('b', 'execution', { parentId: tool.id })).toThrow('INVALID_INVOCATION');
+  });
+
+  it('counts dispatches even when another plugin filled the correlation window', () => {
+    const h = harness();
+    for (let i = 0; i < 4097; i++) {
+      const call = h.invocations.begin(i === 4096 ? 'plugin-b' : 'plugin-a', 'tool');
+      h.invocations.accept(call);
+      h.invocations.settle(call, 'succeeded');
+    }
+    expect(h.events.size).toBe(4097);
+    expect(h.outcomes.size).toBe(4097);
+  });
+
+  it('does not scan all live plugins for each dispatch at capacity and still checks parent access', () => {
+    let lookups = 0;
+    const calls = new PluginInvocations({
+      scope: id => { lookups++; return id; }, observe: () => null, now: () => 100,
+    });
+    for (let index = 0; index < 4096; index++) calls.begin('first', 'tool');
+    calls.begin('second', 'tool');
+    lookups = 0;
+    for (let index = 0; index < 100; index++) {
+      const action = calls.begin('second', 'execution');
+      calls.acceptIdentity('second', action.id);
+    }
+    expect(lookups).toBe(200);
+    expect(() => calls.begin('second', 'execution', { parentId: 'invalid-parent' })).toThrow('INVALID_INVOCATION');
+  });
+
   it('records a Host-accepted action with its source and preserves an existing parent', () => {
     const { invocations, events, sources, disable } = harness();
     const tool = invocations.begin('plugin-a', 'tool');
@@ -41,10 +136,10 @@ describe('Host-owned plugin invocations', () => {
     invocations.recordAccepted('plugin-a', 'card-action', { origin: 'user' });
     disable();
     invocations.recordAccepted('plugin-a', 'main-view', { origin: 'user' });
-    expect([...events.values()].map(event => event.kind)).toEqual(['tool', 'card-action']);
-    expect(sources).toEqual([undefined, 'user']);
+    expect([...events.values()].map(event => event.kind)).toEqual(['tool', 'panel', 'card-action']);
+    expect(sources).toEqual([undefined, 'automatic', 'user']);
   });
-  it('counts a confirmed tool once and keeps its child input in the same invocation', () => {
+  it('counts a confirmed tool once and keeps its accepted child input distinct', () => {
     const h = harness();
     const tool = h.invocations.begin('plugin-a', 'tool');
     expect(h.events.size).toBe(0);
@@ -52,8 +147,9 @@ describe('Host-owned plugin invocations', () => {
     const input = h.invocations.begin('plugin-a', 'execution', { parentId: tool.id });
     h.invocations.accept(input);
     h.invocations.accept(tool);
-    expect([...h.events.values()]).toEqual([{ pluginId: 'plugin-a', kind: 'tool', at: 100 }]);
-    expect(input.id).toBe(tool.id);
+    expect([...h.events.values()]).toEqual([{ pluginId: 'plugin-a', kind: 'tool', at: 100 },
+      { pluginId: 'plugin-a', kind: 'execution', at: 100 }]);
+    expect(input.id).not.toBe(tool.id);
   });
 
   it('keeps overlapping independent calls separate and binds children to their exact parent', () => {
@@ -64,8 +160,8 @@ describe('Host-owned plugin invocations', () => {
     h.invocations.accept(second);
     const child = h.invocations.begin('plugin-a', 'execution', { parentId: second.id });
     h.invocations.accept(child);
-    expect(child.id).toBe('tool-second');
-    expect([...h.events.keys()]).toEqual(['tool-first', 'tool-second']);
+    expect(child.id).not.toBe('tool-second');
+    expect([...h.events.keys()]).toEqual(['tool-first', 'tool-second', child.id]);
   });
 
   it('rejects unknown, unconfirmed and cross-plugin parent identities without recording', () => {
@@ -246,9 +342,9 @@ describe('Host-owned plugin invocations', () => {
     clock += 300_001;
     invocations.begin('plugin-a', 'tool');
     expect(() => invocations.begin('plugin-a', 'execution', { parentId: oldHead.id })).toThrow('INVALID_INVOCATION');
-    expect(invocations.begin('plugin-a', 'execution', { parentId: newer.id }).id).toBe(newer.id);
+    expect(invocations.begin('plugin-a', 'execution', { parentId: newer.id }).id).not.toBe(newer.id);
 
-    for (let i = 0; i < 4094; i += 1) {
+    for (let i = 0; i < 4093; i += 1) {
       invocations.begin(i % 2 === 0 ? 'plugin-b' : 'plugin-c', 'tool');
     }
     pluginScopes.set('plugin-a', 's-a:2');

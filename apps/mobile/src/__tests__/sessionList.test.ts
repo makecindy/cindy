@@ -798,6 +798,21 @@ it('schedule unread follows desktop: failed/interrupted are urgent, aborted is r
   expect(index.get('s4')).toMatchObject({ unreadCount: 0, hasUnreadFailedRun: false });
 });
 
+it('collapsed groups open the unanswered turn unless another run failed', () => {
+  const asking = toRemoteSessionListItem(session('asking', {
+    activeTurnStartedAt: 2000, interruptedTurnStartedAt: 2000, interruptedAwaitingAnswerAt: 2000,
+  }));
+  const latest = toRemoteSessionListItem(session('latest', { updatedAt: '2026-01-02T00:00:00.000Z' }));
+  const group = { ...latest, automationGroup: {
+    key: 'g', baseKey: 'g', title: 'g', sessionIds: ['latest', 'asking'], sessionCount: 2,
+    primarySessionId: 'latest', children: [], items: [latest, asking],
+  } };
+  expect(resolveMobileSessionRowStatus(group, false)).toEqual({ status: 'awaiting', target: asking });
+  expect(resolveMobileSessionRowStatus(group, false, true)).toEqual({ status: 'time', target: latest });
+  latest.liveActivity = { sessionId: 'latest', phase: 'error', attention: true, compactDetail: '' };
+  expect(resolveMobileSessionRowStatus(group, false)).toEqual({ status: 'error', target: latest });
+});
+
 it('collapsed errors open the failed run; expanded headers mirror the latest running row', () => {
   const older = toRemoteSessionListItem(session('older'));
   older.liveActivity = { sessionId: 'older', phase: 'error', attention: true, compactDetail: '' };

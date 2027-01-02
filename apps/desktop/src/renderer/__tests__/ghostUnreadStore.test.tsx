@@ -3,12 +3,14 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const listeners: Array<(p: { ghostId: string; unread: boolean; summary?: string; at?: number }) => void> = [];
+import type { GhostBadgePush, GhostUnreadEntry } from '../../shared/ghost';
+
+const listeners: Array<(p: GhostBadgePush) => void> = [];
 const snapshotListeners: Array<
-  (p: { entries: Array<{ ghostId: string; summary?: string; at: number }> }) => void
+  (p: { entries: GhostUnreadEntry[] }) => void
 > = [];
 const clearUnread = vi.fn(() => Promise.resolve({ ok: true }));
-const unreadSync = vi.fn(() => ({
+const unreadSync = vi.fn((): { entries: GhostUnreadEntry[] } => ({
   entries: [{ ghostId: 'inbox', summary: '3 条新工单', at: 100 }],
 }));
 
@@ -50,13 +52,30 @@ async function loadStore() {
   return mod;
 }
 
-function push(payload: { ghostId: string; unread: boolean; summary?: string; at?: number }): void {
+function push(payload: GhostBadgePush): void {
   act(() => {
     for (const cb of [...listeners]) cb(payload);
   });
 }
 
 describe('ghostUnreadStore', () => {
+  it('replaces action flags on new badges and owner snapshots', async () => {
+    unreadSync.mockReturnValueOnce({ entries: [{ ghostId: 'inbox', at: 1, needsAction: true }] });
+    const { useGhostBadgeTone } = await loadStore();
+    function Probe() {
+      return <span data-testid="tone">{useGhostBadgeTone(['inbox']) ?? 'off'}</span>;
+    }
+    render(<Probe />);
+    const tone = screen.getByTestId('tone');
+    expect(tone.textContent).toBe('error');
+    push({ ghostId: 'inbox', unread: true, at: 2 });
+    expect(tone.textContent).toBe('done');
+    act(() => snapshotListeners[0]({ entries: [{ ghostId: 'inbox', at: 3, needsAction: true }] }));
+    expect(tone.textContent).toBe('error');
+    act(() => snapshotListeners[0]({ entries: [] }));
+    expect(tone.textContent).toBe('off');
+  });
+
   it('首帧就带上 unreadSync 的快照(绿点与插件入口同帧,不晚一帧跳出来)', async () => {
     const { useGhostUnread, useGhostUnreadSummary } = await loadStore();
     function Probe() {

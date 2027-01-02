@@ -151,7 +151,7 @@ describe('desktop global shortcuts', () => {
 
   it('registers platform defaults, releases recordings, and routes both keys after a host swap', async () => {
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
-    const defaults = process.platform === 'darwin' ? ['Alt+Command+C'] : process.platform === 'win32' ? ['Ctrl+Alt+C'] : [];
+    const defaults = process.platform === 'win32' ? ['Ctrl+Alt+C'] : [];
     expect([...native.keys.keys()]).toEqual([...defaults, 'F18']);
     await setOverride('show-main-window', 'F17');
     native.keys.get('F17')!();
@@ -194,6 +194,10 @@ describe('desktop global shortcuts', () => {
       .rejects.toMatchObject({ code: 'APP_SHORTCUT_UNAVAILABLE' });
     expect(disk()).toEqual(previous);
     voice.updateSettings({ shortcut: null });
+    if (darwin) {
+      expect(native.keys.has(accelerator)).toBe(false);
+      await setBinding({}, 'show-main-window', candidate);
+    }
     native.keys.get(accelerator)!();
     expect(showMainWindow).toHaveBeenCalledOnce();
     voice.updateSettings({ shortcut });
@@ -323,23 +327,27 @@ describe('desktop global shortcuts', () => {
   });
 
   it.skipIf(process.platform === 'linux')('preserves a custom key when the default is occupied during reset', async () => {
-    const accelerator = process.platform === 'darwin' ? 'Alt+Command+C' : 'Ctrl+Alt+C';
+    const mac = process.platform === 'darwin';
+    const id = mac ? 'region-screenshot' : 'show-main-window';
+    const accelerator = mac ? 'Ctrl+Shift+A' : 'Ctrl+Alt+C';
+    const action = mac ? captureRegion : showMainWindow;
+    if (mac) await clearBinding({}, id);
     const external = vi.fn();
     native.keys.set(accelerator, external);
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
-    expect(snapshot().globalFailures).toContain('show-main-window');
-    await setOverride('show-main-window', 'F17');
+    expect(snapshot().globalFailures).toContain(id);
+    await setOverride(id, 'F17');
     await expect(resetBindings({})).rejects.toThrow('APP_SHORTCUT_UNAVAILABLE');
-    await expect(clearBinding({}, 'show-main-window')).rejects.toThrow('APP_SHORTCUT_UNAVAILABLE');
-    expect(disk()['show-main-window']).toEqual(key('F17'));
+    await expect(clearBinding({}, id)).rejects.toThrow('APP_SHORTCUT_UNAVAILABLE');
+    expect(disk()[id]).toEqual(key('F17'));
     expect(native.keys.get(accelerator)).toBe(external);
     native.keys.get('F17')!();
-    expect(showMainWindow).toHaveBeenCalledOnce();
+    expect(action).toHaveBeenCalledOnce();
     native.keys.delete(accelerator);
-    await clearBinding({}, 'show-main-window');
+    await clearBinding({}, id);
     expect(native.keys.has('F17')).toBe(false);
     native.keys.get(accelerator)!();
-    expect(showMainWindow).toHaveBeenCalledTimes(2);
+    expect(action).toHaveBeenCalledTimes(2);
   });
 
   it('reports occupied saved keys independently without releasing another owner', async () => {
@@ -386,7 +394,6 @@ describe('desktop global shortcuts', () => {
     const mac = process.platform === 'darwin';
     const showDefault = mac ? 'Alt+Command+C' : 'Ctrl+Alt+C';
     const captureDefault = mac ? 'Ctrl+Shift+A' : 'Alt+Shift+A';
-    const showLabel = mac ? '⌥⌘C' : showDefault;
     const captureLabel = mac ? '⌃⇧A' : captureDefault;
     stop = registerGlobalAppShortcuts({ showMainWindow, captureRegion });
     await setBinding({}, 'copy-session-link', { ...key('KeyC'), ctrl: !mac, meta: mac, alt: true });
@@ -395,13 +402,15 @@ describe('desktop global shortcuts', () => {
     const overrides = snapshot().overrides;
     const capture = native.keys.get('F18');
     const external = vi.fn();
-    native.keys.set(showDefault, external);
-    await expect(resetBindings({})).rejects.toThrow(`[APP_SHORTCUT_UNAVAILABLE] ${showLabel}`);
-    expect(fs.readFileSync(file)).toEqual(original);
-    expect(snapshot().overrides).toEqual(overrides);
-    expect(native.keys.get(showDefault)).toBe(external);
-    expect(native.keys.get('F18')).toBe(capture);
-    native.keys.delete(showDefault);
+    if (!mac) {
+      native.keys.set(showDefault, external);
+      await expect(resetBindings({})).rejects.toThrow(`[APP_SHORTCUT_UNAVAILABLE] ${showDefault}`);
+      expect(fs.readFileSync(file)).toEqual(original);
+      expect(snapshot().overrides).toEqual(overrides);
+      expect(native.keys.get(showDefault)).toBe(external);
+      expect(native.keys.get('F18')).toBe(capture);
+      native.keys.delete(showDefault);
+    }
 
     native.keys.set(captureDefault, external);
     await expect(resetBindings({})).rejects.toThrow(`[APP_SHORTCUT_UNAVAILABLE] ${captureLabel}`);
@@ -413,7 +422,7 @@ describe('desktop global shortcuts', () => {
     native.keys.delete(captureDefault);
 
     vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
-      expect(native.keys.has(showDefault)).toBe(true);
+      expect(native.keys.has(showDefault)).toBe(!mac);
       expect(native.keys.has(captureDefault)).toBe(true);
       throw new Error('disk full');
     });
@@ -427,9 +436,10 @@ describe('desktop global shortcuts', () => {
     await resetBindings({});
     expect(disk()).toEqual({});
     expect(native.keys.has('F18')).toBe(false);
-    native.keys.get(showDefault)!();
+    expect(native.keys.has(showDefault)).toBe(!mac);
+    native.keys.get(showDefault)?.();
     native.keys.get(captureDefault)!();
-    expect(showMainWindow).toHaveBeenCalledOnce();
+    expect(showMainWindow).toHaveBeenCalledTimes(mac ? 0 : 1);
     expect(captureRegion).toHaveBeenCalledTimes(2);
   });
 
@@ -512,9 +522,11 @@ describe('desktop global shortcuts', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
     expect(snapshot().overrides['show-main-window']).toBeUndefined();
     expect(native.keys.get('F20')).toBe(external);
-    if (process.platform !== 'linux') {
-      native.keys.get(process.platform === 'darwin' ? 'Alt+Command+C' : 'Ctrl+Alt+C')!();
+    if (process.platform === 'win32') {
+      native.keys.get('Ctrl+Alt+C')!();
       expect(showMainWindow).toHaveBeenCalledOnce();
+    } else {
+      expect([...native.keys.keys()]).toEqual(['F18', 'F20']);
     }
   });
 

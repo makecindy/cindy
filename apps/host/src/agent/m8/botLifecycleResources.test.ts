@@ -9,10 +9,11 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
+import { withSessionRouteLocks } from '../../../../desktop/src/main/localDb/sessionRouteLock.js';
 import { botProfileDir } from '../../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { withBotProfileLocks } from '../../../../desktop/src/main/maker-ipc/botProfileLock.js';
 import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
@@ -23,21 +24,21 @@ import { createMaintenanceServices } from '../../assembly/maintenance-services.j
 import { wireWave4BotRecords } from '../../assembly/wiring/wave4-bot-records.js';
 import { createHostScheduler } from '../scheduler.js';
 import { createHostBotLifecycleResources } from './botLifecycleResources.js';
+import { createCompanionImCleanup } from '../companionImCleanupCore.js';
 import { captureCompanionOfficialAssignments, type CompanionAssignmentSource } from './companionOfficialAssignmentsCore.js';
 
-type Compensate = (check: () => void) => Promise<void>;
 interface Connections {
-  assertCurrent(): void;
   preflight(check: () => void): Promise<void>;
-  detach(check: () => void, undoCheck: () => void): Promise<Compensate>;
+  cleanup(check: () => void): Promise<void>;
 }
-type CaptureConnections = (botId: string, check: () => void) => Connections;
+type CaptureConnections = (botId: string) => Connections;
 
 async function fixture(t: TestContext, options: {
-  scheduler?: 'started' | 'idle'; official?: () => CompanionAssignmentSource; connections?: 'none' | CaptureConnections;
+  scheduler?: 'started' | 'idle'; official?: () => CompanionAssignmentSource; connections?: CaptureConnections;
 } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm8-action-')));
   configureUserDataDir(root);
+  configureAppDataDir(root);
   commitVolatileAppSession('cloud', 'A', true);
   const home = botProfileDir(ownerScopedUserDataPath(), 'bot');
   const workspace = path.join(home, 'workspace');
@@ -71,7 +72,7 @@ async function fixture(t: TestContext, options: {
   const effects: string[] = [];
   const recycled: string[] = [];
   const state = { hold: 1, sends: 0, commits: 0, beforeSend: () => {}, committed: () => {}, schedulerHold: null as string | null,
-    detached: (_key: string) => {}, finish: (check: () => void): void | Promise<void> => { check(); } };
+    detached: (_key: string) => {}, suspended: 0, settled: (): void | Promise<void> => {}, finish: (check: () => void): void | Promise<void> => { check(); } };
   const txs: string[] = [];
   const tx = client.tx.bind(client);
   client.tx = (async (name: string, args: unknown, transfers?: unknown[], check?: () => void) => {
@@ -92,38 +93,36 @@ async function fixture(t: TestContext, options: {
     assert.equal(id, 'bot');
     effects.push(key);
     state.detached(key);
-    return async (admit: () => void) => { admit(); effects.push('undo-' + key); };
   };
   const im = { generation: 1, captured: 0, choice: 'bot' as string | null, preflight: (_check: () => void): void | Promise<void> => {},
-    undo: (): void | Promise<void> => {} };
+    settle: (): void | Promise<void> => {} };
   const caller = { abort: new AbortController(), role: 'main' as 'main' | null };
-  const controllable: CaptureConnections = (id, check) => {
+  const controllable: CaptureConnections = id => {
     assert.equal(id, 'bot');
     im.captured++;
-    check();
     const assertCurrent = () => { if (im.generation !== 1) throwIpcError('PRECONDITION_FAILED', 'IM writer changed'); };
     assertCurrent();
     return {
-      assertCurrent,
       async preflight(guard) { guard(); assertCurrent(); await im.preflight(guard); },
-      async detach(guard, undoCheck) {
+      async cleanup(guard) {
         guard();
         assertCurrent();
-        const previous = im.choice;
         im.choice = null;
         effects.push('im');
+        await im.settle();
         state.detached('im');
-        return async admit => {
-          admit();
-          await im.undo();
-          undoCheck();
-          if (im.choice === null) im.choice = previous;
-          effects.push('undo-im');
-        };
       },
     };
   };
-  const connections = options.connections === 'none' ? undefined : options.connections ?? controllable;
+  const official: CaptureConnections = id => {
+    const source = options.official!();
+    const cleanup = createCompanionImCleanup({ profileDir: root, ownerId: () => 'A', ownerRoot: () => ownerScopedUserDataPath(),
+      credentials: { encrypt: value => value, decrypt: value => value }, archiveLanes: async () => [], log: { warn() {} },
+      captureOfficialAssignments: () => source.admission() && source.settings() ? captureCompanionOfficialAssignments(source, { warn() {} }) : null,
+      hasOfficialAssignment: botId => Object.values(source.settings()?.store.get().companionBotIds ?? {}).includes(botId) });
+    return { async preflight(check) { check(); cleanup.assertCleanable(id); }, cleanup: check => cleanup.cleanupForBot(id, check) };
+  };
+  const connections = options.connections ?? (options.official ? official : controllable);
   const warns: string[] = [];
   const host = createHostScheduler({ profileHold: () => state.schedulerHold, profileHoldGeneration: () => state.hold,
     logger: {}, publish: () => {}, teammateProjects: { captureHome: async () => null, readModelChain: () => assert.fail() },
@@ -133,7 +132,8 @@ async function fixture(t: TestContext, options: {
     receiver: () => null, provisioning: () => null, assertWritable: () => lease.assertCurrent() });
   const writer = wireWave4BotRecords({ captureMaintenance: maintenance.capture, admission: lease, agentGraph: null,
     inputQueue: {} as never, hostLog: createLogger('bot-lifecycle-resources-test'), captureWave4: () => null,
-    captureOfficialIm: () => null, sessionControlAdmission: undefined, telegram: null }).botRecordsWriter;
+    eventHub: { publish() {} } as never, servicePath: Promise.resolve(), companionAssembly: null,
+    hostCompanionImCleanup: { assertCleanable: () => assert.fail('the fixture supplies its own connections'), cleanupForBot: () => assert.fail('the fixture supplies its own connections') } }).botRecordsWriter;
   if (options.scheduler === 'started') await host.start({ maker: {} as never, getDb: () => client.drizzle as never });
   t.after(async () => { await maintenance.retire(); await host.stop(); });
   const finishEnvironment = async (_root: string, id: string, check: () => void) => {
@@ -157,12 +157,22 @@ async function fixture(t: TestContext, options: {
     profileHoldGeneration: () => state.hold, assertWritable: () => lease.assertCurrent(), isOwnerBoundaryPending: () => false,
     stopTask: async id => effects.push('stop-' + id), closeTask: async id => effects.push('close-' + id),
     restartRuntime: async (id, check) => { check(); effects.push('restart-' + id); },
-    withTaskInputSuspended: (_ids, run) => run(), tasksChanged: rows => effects.push('tasks-' + rows[0]?.status),
-    ...(connections ? { captureConnections: connections } : {}), prepareImportDeletion: detach('import'),
-    captureAssignments: () => options.official
-      ? captureCompanionOfficialAssignments(options.official(), { warn() {} })
-      : { detach: (id, check) => detach('assignments')(id, check) },
-    recycleSessionWorktrees: async (rows, check) => { check(); recycled.push(rows.map(r => r.id).sort().join(',')); },
+    async withTaskInputSuspended(_ids, run) {
+      state.suspended++;
+      try { return await run(); } finally { state.suspended--; }
+    },
+    tasksChanged: rows => effects.push('tasks-' + rows[0]?.status),
+    captureConnections: connections, prepareImportDeletion: detach('import'),
+    closeMemory(directory) {
+      assert.equal(directory, home);
+      effects.push(fs.existsSync(home) ? 'memory' : 'memory-too-late');
+    },
+    async finishRemovedTasks(rows, recycle, check) {
+      check();
+      effects.push('finish-' + rows.map(row => row.id + ':' + row.status).sort().join(','));
+      if (recycle) recycled.push(rows.filter(row => row.status === 'deleted').map(row => row.id).sort().join(','));
+      await state.settled();
+    },
     async retireCompanion(id, _check, opts) { effects.push(opts?.keepLocalProject ? 'retire-keep-' + id : 'retire-' + id); },
     captureSchedules: () => options.scheduler ? writer.lifecycle.captureSchedules() : fakeSchedules,
     finishEnvironmentRemoval: finishEnvironment,
@@ -202,7 +212,11 @@ for (const cut of ['hold', 'release', 'failure']) {
     assert.equal(f.state.commits, 0);
     assert.deepEqual(f.statuses(), ['archived', 'archived']);
     assert.ok(fs.existsSync(f.workspace));
-    assert.deepEqual(f.effects.slice(5), cut === 'failure' ? ['undo-import', 'undo-assignments', 'undo-im'] : []);
+    assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'import', 'memory']);
+    if (cut === 'release') return;
+    f.state.beforeSend = () => {};
+    assert.equal((await f.run()).status, 'deleted', 'deleting it again finishes');
+    assert.equal(fs.existsSync(f.home), false);
   });
 }
 
@@ -218,10 +232,10 @@ for (const cut of ['valid', 'hold', 'release', 'owner']) {
     else assert.equal((await f.run()).status, 'deleted');
     assert.deepEqual(f.statuses(), [undefined, 'deleted']);
     assert.equal(f.state.commits, 1);
-    assert.deepEqual(f.effects.slice(0, 5), ['stop-s', 'close-s', 'im', 'assignments', 'import']);
+    assert.deepEqual(f.effects.slice(0, 5), ['stop-s', 'close-s', 'im', 'import', 'memory']);
     if (cut === 'valid') {
       assert.equal(fs.existsSync(f.workspace), false);
-      assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'retire-bot', 'schedules', 'environment', 'recent', 'wallpaper', 'delete', 'notify-bot']);
+      assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'finish-s:deleted', 'retire-bot', 'schedules', 'environment', 'memory', 'recent', 'wallpaper', 'delete', 'notify-bot']);
     } else assert.deepEqual(f.effects.slice(5), cut === 'hold' ? ['tasks-deleted', 'delete', 'notify-bot'] : []);
   });
 }
@@ -274,7 +288,7 @@ test('deletion cancels only the pending workspace move of the committed companio
   assert.equal(fs.existsSync(target), false);
 });
 
-test('an offline delete removes only its project schedules and finishes the environment inside that project lock', async t => {
+test('an offline delete removes the workspace schedules and finishes the environment inside that project lock', async t => {
   const f = await fixture(t, { scheduler: 'started' });
   f.addSchedules();
   let guarded = 0, waited = false;
@@ -282,7 +296,7 @@ test('an offline delete removes only its project schedules and finishes the envi
   f.state.finish = async check => {
     check();
     guarded++;
-    assert.deepEqual(f.schedules().map(row => row.id), ['manual', 'peer'], 'finishes after its project schedules are gone');
+    assert.deepEqual(f.schedules().map(row => row.id), ['peer'], 'finishes after the workspace schedules are gone');
     concurrent = f.host.deleteCompanionProjectSchedules(f.workspace).finally(() => { waited = true; });
     for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
     assert.equal(waited, false, 'another change to this project waits for the finish');
@@ -290,8 +304,8 @@ test('an offline delete removes only its project schedules and finishes the envi
   assert.equal((await f.run()).status, 'deleted');
   await concurrent;
   assert.equal(guarded, 1);
-  assert.deepEqual(f.schedules(), [{ id: 'manual', dir: f.workspace }, { id: 'peer', dir: f.other }]);
-  assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'retire-bot', 'environment', 'recent', 'wallpaper', 'delete', 'notify-bot']);
+  assert.deepEqual(f.schedules(), [{ id: 'peer', dir: f.other }]);
+  assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'finish-s:deleted', 'retire-bot', 'environment', 'memory', 'recent', 'wallpaper', 'delete', 'notify-bot']);
   assert.equal(fs.existsSync(f.workspace), false);
 });
 
@@ -310,7 +324,7 @@ for (const cut of ['not started', 'held']) {
 }
 
 for (const cut of ['scheduler stop', 'hold', 'owner switch']) {
-  test('a ' + cut + ' after detaching but before the commit never commits, keeps every schedule and undoes what the writer still owns', async t => {
+  test('a ' + cut + ' after the bots are disconnected but before the commit never commits and keeps every schedule and file', async t => {
     const f = await fixture(t, { scheduler: 'started' });
     f.addSchedules();
     f.state.detached = key => {
@@ -325,10 +339,9 @@ for (const cut of ['scheduler stop', 'hold', 'owner switch']) {
     assert.deepEqual(f.statuses(), ['archived', 'archived']);
     assert.equal(f.schedules().length, 3);
     assert.ok(fs.existsSync(f.workspace));
-    assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'assignments', 'import',
-      ...(cut === 'scheduler stop' ? ['undo-import', 'undo-assignments', 'undo-im'] : [])]);
-    assert.equal(f.im.choice, cut === 'scheduler stop' ? 'bot' : null);
-    assert.equal(f.warns.filter(message => message === 'Companion detach rollback pending').length, cut === 'scheduler stop' ? 0 : 3);
+    assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'import']);
+    assert.equal(f.im.choice, null);
+    assert.deepEqual(f.warns, []);
   });
 }
 
@@ -353,8 +366,8 @@ test('a failed environment finish after its schedules are removed is reported as
   const result = await f.run();
   assert.equal(result.status, 'deleted');
   assert.ok(result.warnings?.includes('IMPORTED_ENVIRONMENT_CLEANUP_PENDING'), JSON.stringify(result));
-  assert.deepEqual(f.schedules().map(row => row.id), ['manual', 'peer']);
-  assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'retire-bot', 'recent', 'wallpaper', 'delete', 'notify-bot']);
+  assert.deepEqual(f.schedules(), [{ id: 'peer', dir: f.other }]);
+  assert.deepEqual(f.effects.slice(5), ['tasks-deleted', 'finish-s:deleted', 'retire-bot', 'memory', 'recent', 'wallpaper', 'delete', 'notify-bot']);
 });
 
 for (const cut of ['hold', 'owner switch']) {
@@ -392,7 +405,9 @@ test('a scheduler stop during the environment finish fails the check that finish
   assert.ok(result.warnings?.includes('IMPORTED_ENVIRONMENT_CLEANUP_PENDING'), JSON.stringify(result));
 });
 
-async function keepingProject(t: TestContext, rows: Array<[string, string, number]>, active = false) {
+type Trait = 'desktop' | 'pull-request' | 'plugin-account';
+
+async function keepingProject(t: TestContext, rows: Array<[string, string, Trait?]>, active = false) {
   const f = await fixture(t, { scheduler: 'started' });
   if (active)
     f.db.exec("UPDATE bot_profiles SET status='active',canonical_session_id='s'; UPDATE sessions SET status='active'; UPDATE bot_session_links SET role='canonical'");
@@ -400,8 +415,10 @@ async function keepingProject(t: TestContext, rows: Array<[string, string, numbe
   fs.writeFileSync(path.join(f.home, '.cindy-retained-project'), retained);
   fs.writeFileSync(path.join(f.workspace, 'memory.md'), 'notes');
   const add = f.db.prepare(`INSERT INTO schedules (id, name, prompt, status, source, working_dir, cron_expr, timezone, agent_kind,
-    notify_desktop, created_at, updated_at) VALUES (?, ?, 'check', 'paused', ?, ?, '0 9 * * *', 'UTC', 'claude-code', ?, ?, ?)`);
-  rows.forEach(([id, source, notify], index) => add.run(id, id, source, f.workspace, notify, index + 1, index + 1));
+    notify_desktop, pr_trigger, primary_host_key, created_at, updated_at) VALUES (?, ?, 'check', 'paused', ?, ?, '0 9 * * *', 'UTC', 'claude-code', ?, ?, ?, ?, ?)`);
+  rows.forEach(([id, source, trait], index) => add.run(id, id, source, f.workspace,
+    Number(trait === 'desktop'), trait === 'pull-request' ? JSON.stringify({ url: 'https://github.com/fixture/repo/pull/1', change: 'merged' }) : null,
+    trait === 'plugin-account' ? 'account' : null, index + 1, index + 1));
   const moved = normalizeWorkingDirForStorage(retained);
   const placed = () => f.schedules().map(row => [row.id, row.dir === moved ? 'retained' : row.dir === f.workspace ? 'workspace' : row.dir]);
   const untouched = () => {
@@ -414,27 +431,29 @@ async function keepingProject(t: TestContext, rows: Array<[string, string, numbe
   return { ...f, retained, placed, untouched };
 }
 
-const keepMixes: Record<string, Array<[string, string, number]>> = {
-  'a personal schedule with desktop notifications': [['a-personal', 'user', 1]],
-  'a project schedule ahead of a personal one with desktop notifications': [['a-project', 'project', 0], ['b-personal', 'user', 1]],
-  'a personal schedule with desktop notifications ahead of a project one': [['a-personal', 'user', 1], ['b-project', 'project', 0]],
-  'a project schedule with desktop notifications': [['a-project', 'project', 1]],
-  'a project schedule with desktop notifications ahead of a plain personal one': [['a-project', 'project', 1], ['b-personal', 'user', 0]],
+const keepMixes: Record<string, Array<[string, string, Trait?]>> = {
+  'a personal schedule with a plugin account': [['a-personal', 'user', 'plugin-account']],
+  'a project schedule ahead of a personal one with a plugin account': [['a-project', 'project'], ['b-personal', 'user', 'plugin-account']],
+  'a personal schedule with a plugin account ahead of a project one': [['a-personal', 'user', 'plugin-account'], ['b-project', 'project']],
+  'a personal schedule with desktop notifications ahead of a project one': [['a-personal', 'user', 'desktop'], ['b-project', 'project']],
+  'a personal schedule that follows a pull request ahead of a project one': [['a-personal', 'user', 'pull-request'], ['b-project', 'project']],
+  'a project schedule with desktop notifications': [['a-project', 'project', 'desktop']],
+  'a project schedule with desktop notifications ahead of a plain personal one': [['a-project', 'project', 'desktop'], ['b-personal', 'user']],
 };
 
 for (const [mix, rows] of Object.entries(keepMixes)) {
-  const blocked = rows.find(([, source, notify]) => source === 'user' && notify === 1)?.[0];
+  const blocked = rows.find(([, , trait]) => trait === 'plugin-account')?.[0];
   test('keeping the local project with ' + mix + (blocked
     ? ' is refused before anything moves, and the same request succeeds once that schedule can move'
     : ' moves every schedule and the files with the project'), async t => {
     const f = await keepingProject(t, rows);
     if (blocked) {
       for (let attempt = 0; attempt < 2; attempt++) {
-        await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:desktop-notifications/);
+        await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:plugin-account/);
         f.untouched();
         assert.deepEqual(f.statuses(), ['archived', 'archived']);
       }
-      await f.host.getSchedulerIfInitialized()!.update(blocked, { notify: { desktop: false, feishu: false } });
+      f.db.prepare('UPDATE schedules SET primary_host_key = NULL WHERE id = ?').run(blocked);
     }
     assert.equal((await f.run('delete', { keepLocalProject: true })).status, 'deleted');
     assert.deepEqual(f.placed(), rows.map(([id]) => [id, 'retained']));
@@ -444,20 +463,20 @@ for (const [mix, rows] of Object.entries(keepMixes)) {
 }
 
 test('an active companion whose project cannot carry a personal schedule stays active, in place and usable', async t => {
-  const f = await keepingProject(t, [['a-project', 'project', 0], ['b-personal', 'user', 1]], true);
-  await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:desktop-notifications/);
+  const f = await keepingProject(t, [['a-project', 'project'], ['b-personal', 'user', 'plugin-account']], true);
+  await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:plugin-account/);
   f.untouched();
   assert.deepEqual(f.statuses(), ['active', 'active']);
   assert.equal((await f.run('pause')).status, 'paused');
 });
 
-test('deleting without keeping after that refusal removes the files as chosen and hides nothing elsewhere', async t => {
-  const f = await keepingProject(t, [['a-project', 'project', 0], ['b-personal', 'user', 1]]);
-  await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:desktop-notifications/);
+test('deleting without keeping after that refusal removes the workspace files and schedules', async t => {
+  const f = await keepingProject(t, [['a-project', 'project'], ['b-personal', 'user', 'plugin-account']]);
+  await assert.rejects(f.run('delete', { keepLocalProject: true }), /SCHEDULE_UNSUPPORTED:plugin-account/);
   assert.equal((await f.run()).status, 'deleted');
   assert.equal(fs.existsSync(f.home), false);
   assert.equal(fs.existsSync(f.retained), false);
-  assert.deepEqual(f.placed(), [['b-personal', 'workspace']]);
+  assert.deepEqual(f.placed(), []);
 });
 
 function officialSettings(root: string, onAdmit: () => void = () => {}) {
@@ -481,10 +500,10 @@ test('delete clears the companion from its official channels and leaves other co
   assert.equal((await f.run()).status, 'deleted');
   assert.deepEqual(official.read(), { x: null, slack: null, telegram: 'other' });
   assert.equal(official.state.broadcasts, 1);
-  assert.deepEqual(f.effects.slice(0, 4), ['stop-s', 'close-s', 'im', 'import']);
+  assert.deepEqual(f.effects.slice(0, 4), ['stop-s', 'close-s', 'import', 'memory']);
 });
 
-test('a failure before the commit puts the assignments back without overwriting a newer choice', async t => {
+test('a failure before the commit leaves its channels cleared, and deleting it again keeps a choice made in between', async t => {
   let official!: ReturnType<typeof officialSettings>;
   const f = await fixture(t, { official: () => official.source });
   official = officialSettings(f.root);
@@ -492,8 +511,11 @@ test('a failure before the commit puts the assignments back without overwriting 
   f.state.beforeSend = () => { throw new Error('send failed'); };
   await assert.rejects(f.run(), /send failed/);
   assert.equal(f.state.commits, 0);
-  assert.deepEqual(official.read(), { x: 'bot', slack: 'newer', telegram: 'other' });
-  assert.deepEqual(f.effects.slice(4), ['undo-import', 'undo-im']);
+  assert.deepEqual(official.read(), { x: null, slack: 'newer', telegram: 'other' });
+  assert.deepEqual(f.effects, ['stop-s', 'close-s', 'import', 'memory']);
+  f.state.beforeSend = () => {};
+  assert.equal((await f.run()).status, 'deleted');
+  assert.deepEqual(official.read(), { x: null, slack: 'newer', telegram: 'other' });
 });
 
 test('without the IM writer lease the delete is refused before preparing, stopping or detaching anything', async t => {
@@ -501,21 +523,22 @@ test('without the IM writer lease the delete is refused before preparing, stoppi
   const f = await fixture(t, { official: () => official.source });
   official = officialSettings(f.root);
   official.state.lease = null;
-  await assert.rejects(f.run(), /UNSUPPORTED_CAPABILITY/);
+  await assert.rejects(f.run(), /OFFICIAL_IM_CLEANUP_UNAVAILABLE/);
   assert.deepEqual(f.txs, []);
   assert.deepEqual(f.effects, []);
   assert.deepEqual(f.statuses(), ['archived', 'archived']);
   assert.deepEqual(official.read(), { x: 'bot', slack: 'bot', telegram: 'other' });
 });
 
-test('a scheduler stop part way through clearing puts back what was cleared under the companion writer', async t => {
+test('a scheduler stop part way through clearing never commits and touches no other companion', async t => {
   let official!: ReturnType<typeof officialSettings>;
   const f = await fixture(t, { scheduler: 'started', official: () => official.source });
   official = officialSettings(f.root, () => { if (official.read().slack === null) f.host.beginStop(); });
   await assert.rejects(f.run(), /PRECONDITION_FAILED/);
   assert.equal(f.state.sends, 0);
-  assert.deepEqual(official.read(), { x: 'bot', slack: 'bot', telegram: 'other' });
-  assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'undo-im']);
+  assert.deepEqual(official.read(), { x: 'bot', slack: null, telegram: 'other' });
+  assert.deepEqual(f.statuses(), ['archived', 'archived']);
+  assert.deepEqual(f.effects, ['stop-s', 'close-s']);
 });
 
 test('delete takes its connections port before its first wait and preflights it before anything changes', async t => {
@@ -527,13 +550,11 @@ test('delete takes its connections port before its first wait and preflights it 
   assert.equal((await pending).status, 'deleted');
   assert.deepEqual(seen, []);
   assert.equal(f.im.choice, null);
-  assert.equal(f.effects.some(effect => effect.startsWith('undo-')), false);
 });
 
-for (const cut of ['missing', 'refused', 'stale writer']) {
+for (const cut of ['refused', 'stale writer']) {
   test('delete with a ' + cut + ' connections port is refused before preparing, stopping or detaching anything', async t => {
-    const f = await fixture(t, cut === 'missing' ? { connections: 'none' }
-      : cut === 'refused' ? { connections: () => throwIpcError('UNSUPPORTED_CAPABILITY', 'IM writer unavailable') } : {});
+    const f = await fixture(t, cut === 'refused' ? { connections: () => throwIpcError('UNSUPPORTED_CAPABILITY', 'IM writer unavailable') } : {});
     if (cut === 'stale writer') f.im.generation = 2;
     await assert.rejects(f.run(), cut === 'stale writer' ? /IM writer changed/ : /UNSUPPORTED_CAPABILITY/);
     assert.deepEqual(f.txs, []);
@@ -544,7 +565,7 @@ for (const cut of ['missing', 'refused', 'stale writer']) {
   });
 }
 
-for (const cut of ['refused', 'followed by a writer change']) {
+for (const cut of ['refused', 'followed by a handover']) {
   test('a preflight ' + cut + ' leaves the companion, its pending move and its connections untouched', async t => {
     const f = await fixture(t);
     const owner = ownerScopedUserDataPath();
@@ -553,9 +574,9 @@ for (const cut of ['refused', 'followed by a writer change']) {
     f.txs.length = 0;
     f.im.preflight = () => {
       if (cut === 'refused') throw new Error('IM preflight refused');
-      f.im.generation = 2;
+      f.state.hold++;
     };
-    await assert.rejects(f.run(), cut === 'refused' ? /IM preflight refused/ : /IM writer changed/);
+    await assert.rejects(f.run(), cut === 'refused' ? /IM preflight refused/ : /PRECONDITION_FAILED/);
     assert.deepEqual(f.txs, []);
     assert.deepEqual(f.effects, []);
     assert.deepEqual(f.statuses(), ['archived', 'archived']);
@@ -565,42 +586,55 @@ for (const cut of ['refused', 'followed by a writer change']) {
   });
 }
 
-for (const cut of ['after its detach', 'at the SQLite send']) {
-  test('an IM writer change ' + cut + ' never commits and undoes the detached steps in reverse under the companion check', async t => {
+for (const cut of ['after the bots are disconnected', 'at the SQLite send']) {
+  test('a handover ' + cut + ' never commits, and deleting it again finishes', async t => {
     const f = await fixture(t);
-    if (cut === 'after its detach') f.state.detached = key => { if (key === 'im') f.im.generation = 2; };
-    else f.state.beforeSend = () => { f.im.generation = 2; };
-    await assert.rejects(f.run(), /IM writer changed/);
+    if (cut === 'at the SQLite send') f.state.beforeSend = () => { f.state.hold++; };
+    else f.state.detached = key => { if (key === 'im') f.state.hold++; };
+    await assert.rejects(f.run(), /PRECONDITION_FAILED/);
     assert.equal(f.state.commits, 0);
     assert.deepEqual(f.statuses(), ['archived', 'archived']);
     assert.ok(fs.existsSync(f.workspace));
-    assert.deepEqual(f.effects.slice(2), cut === 'after its detach' ? ['im', 'undo-im']
-      : ['im', 'assignments', 'import', 'undo-import', 'undo-assignments', 'undo-im']);
-    assert.equal(f.im.choice, 'bot');
+    assert.deepEqual(f.effects.slice(2), cut === 'at the SQLite send' ? ['im', 'import', 'memory'] : ['im']);
     assert.deepEqual(f.warns, []);
+    f.state.beforeSend = () => {};
+    f.state.detached = () => {};
+    assert.equal((await f.run()).status, 'deleted');
+    assert.equal(fs.existsSync(f.home), false);
   });
 }
 
-test('a partial detach failure undoes only the steps that finished, in reverse, and starts no later step', async t => {
-  const f = await fixture(t);
-  f.state.detached = key => { if (key === 'assignments') throw new Error('assignments refused'); };
-  await assert.rejects(f.run(), /assignments refused/);
-  assert.equal(f.state.sends, 0);
-  assert.deepEqual(f.effects.slice(2), ['im', 'assignments', 'undo-im']);
-  assert.equal(f.im.choice, 'bot');
-});
+for (const step of ['im', 'import']) {
+  test('a failure in the ' + step + ' step starts no later step, and deleting it again repeats the earlier ones', async t => {
+    const f = await fixture(t);
+    f.state.detached = key => { if (key === step) throw new Error(step + ' refused'); };
+    await assert.rejects(f.run(), new RegExp(step + ' refused'));
+    assert.equal(f.state.sends, 0);
+    assert.deepEqual(f.effects.slice(2), step === 'im' ? ['im'] : ['im', 'import']);
+    assert.deepEqual(f.statuses(), ['archived', 'archived']);
+    assert.ok(fs.existsSync(f.workspace));
+    f.state.detached = () => {};
+    f.effects.length = 0;
+    assert.equal((await f.run()).status, 'deleted');
+    assert.deepEqual(f.effects.slice(0, 5), ['stop-s', 'close-s', 'im', 'import', 'memory']);
+  });
+}
 
-test('a SQLite rollback undoes every step in reverse and the connections undo keeps a newer assignment', async t => {
+test('a SQLite failure starts no cleanup, and a bot connected in between is disconnected by the next delete', async t => {
   const f = await fixture(t);
   f.state.detached = key => { if (key === 'import') f.im.choice = 'newer'; };
   f.state.beforeSend = () => { throw new Error('send failed'); };
   await assert.rejects(f.run(), /send failed/);
-  assert.deepEqual(f.effects.slice(2), ['im', 'assignments', 'import', 'undo-import', 'undo-assignments', 'undo-im']);
+  assert.deepEqual(f.effects.slice(2), ['im', 'import', 'memory']);
   assert.equal(f.im.choice, 'newer');
+  f.state.detached = () => {};
+  f.state.beforeSend = () => {};
+  assert.equal((await f.run()).status, 'deleted');
+  assert.equal(f.im.choice, null);
 });
 
 for (const cut of ['an aborted request', 'a closed window']) {
-  test(cut + ' after detaching still puts every detached step back under the companion writer', async t => {
+  test(cut + ' after the bots are disconnected never commits, and deleting it from a new window finishes', async t => {
     const f = await fixture(t);
     f.state.detached = key => {
       if (key !== 'import') return;
@@ -610,36 +644,54 @@ for (const cut of ['an aborted request', 'a closed window']) {
     await assert.rejects(f.run());
     assert.equal(f.state.sends, 0);
     assert.deepEqual(f.statuses(), ['archived', 'archived']);
-    assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'assignments', 'import', 'undo-import', 'undo-assignments', 'undo-im']);
-    assert.equal(f.im.choice, 'bot');
-    assert.deepEqual(f.warns.filter(message => message === 'Companion detach rollback pending'), []);
+    assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'import']);
+    assert.ok(fs.existsSync(f.workspace));
+    f.state.detached = () => {};
+    f.caller.abort = new AbortController();
+    f.caller.role = 'main';
+    assert.equal((await f.run()).status, 'deleted');
+    assert.equal(fs.existsSync(f.home), false);
   });
 }
 
-test('a delete that fails before its commit puts its steps back while it still holds the companion', async t => {
+test('a delete that fails before its commit holds the companion until its disconnect has settled', async t => {
   const f = await fixture(t);
   let reached!: () => void;
   let release!: () => void;
-  const atUndo = new Promise<void>(resolve => { reached = resolve; });
+  const atCleanup = new Promise<void>(resolve => { reached = resolve; });
   const gate = new Promise<void>(resolve => { release = resolve; });
-  f.im.undo = () => { reached(); return gate; };
+  f.im.settle = () => { reached(); return gate; };
   f.state.beforeSend = () => { throw new Error('send failed'); };
   const first = f.run();
-  await atUndo;
+  await atCleanup;
   const next = withBotProfileLocks(['bot'], async () => { f.effects.push('next holder'); });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(f.effects.slice(5), ['undo-import', 'undo-assignments']);
+  assert.deepEqual(f.effects.slice(2), ['im']);
   release();
   await assert.rejects(first, /send failed/);
   await next;
-  assert.deepEqual(f.effects.slice(5), ['undo-import', 'undo-assignments', 'undo-im', 'next holder']);
-  assert.equal(f.im.choice, 'bot');
+  assert.deepEqual(f.effects.slice(2), ['im', 'import', 'memory', 'next holder']);
   f.state.beforeSend = () => {};
   assert.equal((await f.run()).status, 'deleted');
   assert.equal(f.im.choice, null);
 });
 
-test('a committed delete whose receipt is lost is settled from the row and never compensated', async t => {
+test('task cleanup runs after the commit with the tasks already unlocked, and its failure is only logged', { timeout: 60_000 }, async t => {
+  const f = await fixture(t);
+  let unlocked = false;
+  f.state.settled = async () => {
+    assert.equal(f.state.commits, 1);
+    assert.equal(f.state.suspended, 0);
+    await withSessionRouteLocks(['s'], async () => { unlocked = true; });
+    throw new Error('cleanup refused');
+  };
+  assert.equal((await f.run()).status, 'deleted');
+  assert.equal(unlocked, true);
+  assert.deepEqual(f.warns, ['Companion removed task cleanup pending']);
+  assert.equal(fs.existsSync(f.home), false);
+});
+
+test('a committed delete whose receipt is lost is settled from the row and repeats no step', async t => {
   const f = await fixture(t);
   f.state.committed = () => { throw new Error('receipt lost'); };
   const result = await f.run();
@@ -647,10 +699,11 @@ test('a committed delete whose receipt is lost is settled from the row and never
   assert.ok(result.warnings?.includes('DELETED_BOT_TASK_CLEANUP_PENDING'), JSON.stringify(result));
   assert.deepEqual(f.statuses(), [undefined, 'deleted']);
   assert.equal(f.im.choice, null);
-  assert.equal(f.effects.some(effect => effect.startsWith('undo-')), false);
+  assert.equal(f.effects.filter(effect => effect === 'im').length, 1);
+  assert.equal(f.effects.filter(effect => effect === 'import').length, 1);
 });
 
-test('a lost receipt whose outcome cannot be read is neither compensated nor reported as deleted', async t => {
+test('a lost receipt whose outcome cannot be read is not reported as deleted and starts no later step', async t => {
   const f = await fixture(t);
   const prepare = f.db.prepare;
   f.state.committed = () => {
@@ -662,8 +715,8 @@ test('a lost receipt whose outcome cannot be read is neither compensated nor rep
   assert.equal(f.state.commits, 1);
   assert.deepEqual(f.statuses(), [undefined, 'deleted']);
   assert.equal(f.im.choice, null);
-  assert.equal(f.effects.some(effect => effect.startsWith('undo-')), false);
-  assert.ok(f.warns.includes('Companion delete outcome unknown; detached resources await settlement'), JSON.stringify(f.warns));
+  assert.deepEqual(f.effects, ['stop-s', 'close-s', 'im', 'import', 'memory']);
+  assert.ok(f.warns.includes('Companion delete outcome unknown'), JSON.stringify(f.warns));
 });
 
 test('delete with DM threads distinguishes keepTaskHistory and worktreeDisposition recycle vs retain', async t => {

@@ -48,7 +48,12 @@ export function MailCardBody({ state, ctx }: TabKindBodyProps<{ callId: string }
   useEffect(() => {
     let active = true;
     if (ctx.deviceLinkDeviceId === undefined || remoteDevice) return;
-    void window.electronAPI.ghosts.listCardsBySession(ctx.sessionId).then(({ cards }) => {
+    const { ghosts } = window.electronAPI;
+    if (typeof ghosts.listCardsBySession !== 'function') {
+      setResult({ binding, cards: [], requested: missing, error: true });
+      return;
+    }
+    void ghosts.listCardsBySession(ctx.sessionId).then(({ cards }) => {
       if (active && isDataOwnerGenerationCurrent(owner)) setResult({ binding, cards, requested: missing });
     }).catch(() => { if (active && isDataOwnerGenerationCurrent(owner)) setResult({ binding, cards: [], requested: missing, error: true }); });
     return () => { active = false; };

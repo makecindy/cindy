@@ -7,7 +7,8 @@ import { createFeishuTransportResolver } from '../feishuTransportRouting.js';
 import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSessionState.js';
 
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn() }) }));
-vi.mock('../../maker-host/override-settings-file.js', () => ({
+vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../maker-host/override-settings-file.js')>(),
   createOverrideSettingsFile: () => ({ read: () => ({ activeMode: 'signed-out' }) }),
 }));
 

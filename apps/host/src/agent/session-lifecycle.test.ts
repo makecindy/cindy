@@ -26,6 +26,8 @@ import { buildDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dia
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { HostTurnErrorReceipts } from './turn-error-receipts.js';
 import { createHostEventPersistence } from './event-persistence.js';
+import { createHostMakerLifecycleHooks } from './runtime.js';
+import { createHostProviderExecutionCheck } from './send-preflight.js';
 
 async function fixture(t: TestContext) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'host-create-receipt-'));
@@ -373,4 +375,74 @@ test('the child insert verifies the original token inside its SQLite transaction
   await insert();
   assert.deepEqual(await f.db.query("SELECT source,parent_session_id,permission_mode FROM sessions WHERE id='child'"),
     [{ source: 'review', parent_session_id: f.input.id, permission_mode: 'ask' }]);
+});
+
+test('Host create places a task on another computer or a shared model, and keeps that place when the create is repeated', async t => {
+  for (const agentDeviceId of ['device-b', 'share:abc']) {
+    const f = await fixture(t);
+    const events: string[] = [];
+    let access = true;
+    f.ports.prepareDeviceAgentAccess = async id => {
+      events.push('prepare:' + id);
+      return () => { events.push('check'); if (!access) throw new Error('[PERMISSION_DENIED] access revoked'); };
+    };
+    f.ports.admitLocalRoute = async () => { events.push('local-route'); };
+    f.ports.assertProviderExecutionSupported = (_id, _provider, _native, device) => { events.push(device ? 'group:' + device : 'local-provider'); };
+    const request = { agentKind: 'codex', providerId: 'remote-provider', agentDeviceId, deferRuntimeStart: true };
+    access = false;
+    await assert.rejects(f.create(request), /access revoked/);
+    assert.equal((await f.db.drizzle.select().from(sessions)).length, 0, agentDeviceId);
+    access = true;
+    events.length = 0;
+    await f.create(request);
+    const [row] = await f.db.drizzle.select().from(sessions);
+    assert.deepEqual([row.agentDeviceId, row.providerId, row.agentKind], [agentDeviceId, 'remote-provider', 'codex']);
+    await f.create(request);
+    assert.equal((await f.db.drizzle.select().from(sessions)).length, 1);
+    assert.deepEqual([...new Set(events)], ['group:' + agentDeviceId, 'prepare:' + agentDeviceId, 'check']);
+    await assert.rejects(f.create({ ...request, agentDeviceId: 'device-c' }), /different task/);
+  }
+});
+
+for (const agentDeviceId of ['device-b', 'share:abc']) {
+  test(`a task in a provider group is not created or started on ${agentDeviceId}, and one outside it is`, async t => {
+    const f = await fixture(t);
+    const bound = new Set(['grouped']);
+    const readProviderGroupBinding = (id: string) => bound.has(id) ? { providerId: 'group', memberKey: 'member', at: 1 } : null;
+    const prepared: string[] = [];
+    f.ports.prepareDeviceAgentAccess = async id => { prepared.push(id); return () => {}; };
+    f.ports.assertProviderExecutionSupported = createHostProviderExecutionCheck({
+      hostProviderBindings: { readProviderGroupBinding }, hostProviderGroups: { readProviderGroup: () => ({}) },
+    });
+    const request = { agentKind: 'codex', providerId: 'remote-provider', agentDeviceId, deferRuntimeStart: true };
+    await assert.rejects(f.create({ ...request, id: 'grouped' }), /does not yet support provider groups/);
+    assert.deepEqual([prepared, (await f.db.drizzle.select().from(sessions)).length], [[], 0]);
+    await f.create({ ...request, id: 'ordinary' });
+    assert.deepEqual([prepared, (await f.db.drizzle.select().from(sessions)).map(row => row.id)], [[agentDeviceId], ['ordinary']]);
+
+    const starting: string[] = [];
+    const reserved = new Set<string>();
+    const hooks = (providerGroupDevices?: object) => createHostMakerLifecycleHooks(
+      { prepareStartOptions: async (id: string) => { starting.push(id); } } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+      { deviceLink: () => null, readSessionForRun: async (id: string) => ({ id, source: 'desktop', agentDeviceId, status: 'active' }),
+        readProviderGroupBinding, providerGroupDevices } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[1]);
+    const start = (id: string, owner = hooks()) => owner!.prepareStartOptions!(id,
+      { id, agentKind: 'codex', workingDir: f.profile, agentDeviceId } as Parameters<NonNullable<NonNullable<ReturnType<typeof hooks>>['prepareStartOptions']>>[1]);
+    await assert.rejects(async () => start('grouped'), /does not yet support provider groups/);
+    await start('ordinary');
+    const groups = hooks({ admitsDevice: (id: string, device: string) => device === agentDeviceId && reserved.has(id) });
+    await assert.rejects(async () => start('grouped', groups), /does not yet support provider groups/);
+    reserved.add('grouped');
+    await start('grouped', groups);
+    assert.deepEqual(starting, ['ordinary', 'grouped']);
+  });
+}
+
+test('Host create refuses plugin engines and SSH on a remote target before any task is written', async t => {
+  const f = await fixture(t);
+  f.ports.prepareDeviceAgentAccess = async () => assert.fail('no access is prepared for an unsupported target');
+  await assert.rejects(f.create({ agentKind: 'acp', providerId: 'acp-plugin:sample:sample', agentDeviceId: 'device-b' }), /Remote target unavailable \(device\)/);
+  await assert.rejects(f.create({ agentKind: 'codex', remoteHostId: 'ssh' }), /Remote target unavailable \(ssh\)/);
+  assert.equal((await f.db.drizzle.select().from(sessions)).length, 0);
+  assert.equal(f.state.starts, 0);
 });

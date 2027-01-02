@@ -42,6 +42,7 @@ export { redactCredentialText } from './piCredentialRedaction.js';
 import { redactCredentialText } from './piCredentialRedaction.js';
 const SSH_JSONL_MAX_BUFFER_CHARS = 16 * 1024 * 1024;
 const MAX_PENDING_WRITES = 256;
+const BACKPRESSURE_TIMEOUT_MS = 30_000;
 
 const remotePiBinaryPathCache = new Map<string, string>();
 
@@ -249,8 +250,14 @@ function createSshPiChannelTransport(
     stderrBuffer = '';
     if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
     clearBackpressureTimer();
-    drainListenerAttached = false;
+    clearDrainListener();
+    waitingDrain = false;
     const err = new Error(`pi ssh transport closed: ${info.reason}`);
+    if (drainingWrite) {
+      const active = drainingWrite;
+      drainingWrite = null;
+      active.reject(err);
+    }
     for (const w of pendingWrites.splice(0)) w.reject(err);
     try { channel?.kill(); } catch { }
     channel = null;
@@ -302,51 +309,85 @@ function createSshPiChannelTransport(
   };
 
   let backpressureTimer: NodeJS.Timeout | null = null;
-  let drainListenerAttached = false;
+  let unsubscribeDrain: (() => void) | null = null;
   let waitingDrain = false;
+  let drainingWrite: { resolve: () => void; reject: (err: Error) => void } | null = null;
   const clearBackpressureTimer = (): void => {
     if (backpressureTimer) { clearTimeout(backpressureTimer); backpressureTimer = null; }
   };
+  const clearDrainListener = (): void => {
+    if (unsubscribeDrain) {
+      const off = unsubscribeDrain;
+      unsubscribeDrain = null;
+      try {
+        if (typeof off === 'function') off();
+      } catch { }
+    }
+  };
+  const isTransportClosed = (): boolean => closed;
   const drainPending = (): void => {
-    if (waitingDrain) return;
-    const next = pendingWrites[0];
-    if (!next) return;
-    if (!channel || closed) return;
-    let ok = false;
-    try {
-      ok = channel.write(next.line + '\n');
-    } catch (err) {
-      pendingWrites.shift();
-      next.reject(err instanceof Error ? err : new Error(String(err)));
-      drainPending();
-      return;
-    }
-    if (ok) {
-      pendingWrites.shift();
-      next.resolve();
-      drainPending();
-      return;
-    }
-    waitingDrain = true;
-    if (backpressureTimer) clearTimeout(backpressureTimer);
-    backpressureTimer = setTimeout(() => {
-      backpressureTimer = null;
-      waitingDrain = false;
-      fireClose({
-        code: null,
-        signal: null,
-        reason: 'pi ssh write backpressure timeout (channel stuck?)',
-      });
-    }, 30_000);
-    backpressureTimer.unref?.();
-    if (!drainListenerAttached) {
-      drainListenerAttached = true;
-      channel.onDrain(() => {
-        drainListenerAttached = false;
+    while (!waitingDrain && !closed && channel && pendingWrites.length > 0) {
+      const next = pendingWrites[0]!;
+      let ok = false;
+      try {
+        ok = channel.write(next.line + '\n');
+      } catch (err) {
+        if (pendingWrites[0] === next) pendingWrites.shift();
+        next.reject(err instanceof Error ? err : new Error(String(err)));
+        continue;
+      }
+      if (isTransportClosed()) return;
+      if (pendingWrites[0] === next) pendingWrites.shift();
+      if (ok) {
+        next.resolve();
+        continue;
+      }
+      waitingDrain = true;
+      drainingWrite = { resolve: next.resolve, reject: next.reject };
+      clearBackpressureTimer();
+      backpressureTimer = setTimeout(() => {
+        backpressureTimer = null;
+        waitingDrain = false;
+        clearDrainListener();
+        fireClose({
+          code: null,
+          signal: null,
+          reason: 'pi ssh write backpressure timeout (channel stuck?)',
+        });
+      }, BACKPRESSURE_TIMEOUT_MS);
+      backpressureTimer.unref?.();
+      clearDrainListener();
+      let off: (() => void) | null = null;
+      let drainedSync: boolean = false;
+      const onChannelDrain = (): void => {
+        if (off) {
+          if (unsubscribeDrain === off) unsubscribeDrain = null;
+          const unsub = off;
+          off = null;
+          try {
+            if (typeof unsub === 'function') unsub();
+          } catch { }
+        } else {
+          drainedSync = true;
+        }
+        if (closed || !waitingDrain) return;
         waitingDrain = false;
         clearBackpressureTimer();
+        const settled = drainingWrite;
+        drainingWrite = null;
+        settled?.resolve();
         drainPending();
-      });
+      };
+      off = channel.onDrain(onChannelDrain);
+      if (drainedSync || isTransportClosed()) {
+        const unsub = off;
+        off = null;
+        try {
+          if (typeof unsub === 'function') unsub();
+        } catch { }
+      } else {
+        unsubscribeDrain = off;
+      }
     }
   };
 

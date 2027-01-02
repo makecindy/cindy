@@ -1,8 +1,14 @@
-// desktop typecheck 分片之二：渲染器与离屏 capture 渲染器。
-// 与 tsconfig.main.json、tsconfig.main-tests.json 合起来必须覆盖 tsconfig.json 原来的 `src/**/*`；
-// 漏掉的文件不会被任何一片检查到，scripts/check-typecheck-shards.mjs 负责拦这道。
-// 本片实测堆 2026-11-13 为 8.0 GiB，2026-11-29 为 9.53 GiB（含 src/shared 与 vite-env.d.ts）；
+// desktop typecheck 分片之二：渲染器与离屏 capture 渲染器的全部源码，以及 tsconfig.renderer-tests*.json
+// 之外的渲染器测试。所有分片合起来必须覆盖 tsconfig.json 原来的 `src/**/*`；漏掉的文件不会被任何一片
+// 检查到，scripts/check-typecheck-shards.mjs 负责拦这道。
+// 本片实测堆 2026-11-13 为 8.0 GiB，2026-11-29 为 9.53 GiB，2027-01-01 为 11.74 GiB（上限的 98%），
+// 当天把测试拆到 tsconfig.renderer-tests.json、-b、-c 三片。拆后 renderer 片
+// 8.90 GiB，三个测试片 8.61–8.83 GiB。同日又断开了从渲染器通往主进程实现的引用，本片降到 5.38 GiB。
+// 主进程的大部分实现互相连通，引用到其中一处就会带进约 4,600 个文件；少数独立的小模块不受影响。
+// scripts/check-typecheck-shards.mjs 限制本片带进的主进程文件数。确实要用主进程实现的测试放到
+// tsconfig.renderer-tests-b.json；src/shared 的测试由 tsconfig.main.json 检查。
 // 实际用量由 scripts/typecheck-shard.mjs 每次运行时报出。
+// 除 src/shared 的测试外，exclude 与三个测试分片的 include 必须一致。
 {
   "extends": "./tsconfig.json",
   "include": [
@@ -10,5 +16,28 @@
     "src/capture-renderer/**/*",
     "src/shared/**/*",
     "*.d.ts"
+  ],
+  "exclude": [
+    "src/renderer/__tests__/**/*",
+    "src/renderer/features/cc-agent/**/__tests__/**/*",
+    "src/renderer/features/bots/**/__tests__/**/*",
+    "src/renderer/components/**/__tests__/**/*",
+    "src/renderer/cindy-brain/__tests__/ghostCardRemote.test.ts",
+    "src/renderer/cindy-brain/__tests__/localTaskShortcutRules.test.ts",
+    "src/renderer/features/cloud-settings/__tests__/authorization-client.test.ts",
+    "src/renderer/features/cloud-settings/__tests__/client.test.ts",
+    "src/renderer/features/cloud-settings/__tests__/deviceLinkAuthorizationCancel.test.tsx",
+    "src/renderer/features/cloud-settings/__tests__/localSettingsPush.test.ts",
+    "src/renderer/features/plugin/__tests__/MyPluginsPage.cancelReview.test.tsx",
+    "src/renderer/features/provider-share/__tests__/providerShareInsightsFlow.test.tsx",
+    "src/renderer/features/right-sidebar/plugins/background-tasks/__tests__/backgroundCommandWakeup.test.ts",
+    "src/renderer/features/right-sidebar/plugins/mail-preview/MailPreview.test.tsx",
+    "src/renderer/features/right-sidebar/plugins/review/__tests__/ReviewTabBody.discardStale.test.tsx",
+    "src/renderer/features/task-tags/__tests__/TaskTagEditorClose.test.tsx",
+    "src/renderer/hooks/__tests__/useSessionGitContext.remote.test.ts",
+    "src/renderer/hooks/__tests__/useSharedTaskRecovery.test.tsx",
+    "src/renderer/lib/__tests__/customProviders.test.ts",
+    "src/renderer/state/orcaSavedTeamsTools.test.ts",
+    "src/shared/**/__tests__/**/*"
   ]
 }

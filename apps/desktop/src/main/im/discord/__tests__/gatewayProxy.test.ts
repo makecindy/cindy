@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { connect } from 'node:net';
@@ -14,6 +15,14 @@ import {
 import { createBotDiscordIM, discordIm } from '../../host';
 import { resetOutboundFetchStateForTest } from '../../../maker-host/outbound-fetch.desktop';
 import { resetOutboundProxyResolverStateForTest } from '../../../maker-host/outbound-proxy-resolver';
+
+const userDataDir = vi.hoisted(() => {
+  const { mkdtempSync } = process.getBuiltinModule('node:fs');
+  const { tmpdir } = process.getBuiltinModule('node:os');
+  return mkdtempSync(process.getBuiltinModule('node:path').join(tmpdir(), 'cindy-discord-gateway-proxy-test-'));
+});
+
+afterAll(() => rmSync(userDataDir, { recursive: true, force: true }));
 
 const { logLines, resolveProxy, secrets } = vi.hoisted(() => ({
   logLines: [] as unknown[][],
@@ -62,7 +71,7 @@ vi.mock('../../ownerScopedStorage', async (importOriginal) => ({
     isAvailable: () => true,
   },
   ownerScopedImSecretRevision: () => 'fixture-revision',
-  ownerScopedImUserDataPath: (...parts: string[]) => ['/tmp/cindy-discord-gateway-proxy-test', ...parts].join('/'),
+  ownerScopedImUserDataPath: (...parts: string[]) => [userDataDir, ...parts].join('/'),
 }));
 
 vi.mock('../../../logger', async (importOriginal) => ({

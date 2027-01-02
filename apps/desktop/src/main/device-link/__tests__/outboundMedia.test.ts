@@ -29,6 +29,7 @@ import { withSharedTaskMedia } from '../sharedTaskMediaContext.js';
 import { assertSharedTaskReferences } from '../sharedTaskDispatch.js';
 import { parseAttachmentOssRef, isAttachmentOssRef } from '../../../shared/attachmentOssRef';
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
+import { agentNetMediaPeerUnavailable } from '../agentNetMediaFailure';
 
 const SHA256 = 'a'.repeat(64);
 
@@ -45,6 +46,87 @@ beforeEach(() => {
     size: 5,
     contentType: 'image/png',
     sha256: SHA256,
+  });
+});
+
+describe('attachments that are gone from this computer', () => {
+  const gone = (file: string) => Object.assign(new Error(`ENOENT: no such file or directory, stat '${file}'`),
+    { code: 'ENOENT', syscall: 'stat', path: file });
+  const queued = (...names: string[]) => ['session', {
+    files: names.map((name) => ({ name, path: `/missing-source/${name}`, size: 5 })),
+  }];
+
+  afterEach(() => { setStructuredDiagnosticRecorder(null); });
+
+  it('reports positions only and still records the original reason', async () => {
+    const recorded: unknown[] = [];
+    setStructuredDiagnosticRecorder((entry) => { recorded.push(entry); });
+    uploadLocalFile.mockImplementation(async (file: string) => { throw gone(file); });
+    const error = await rewriteOutboundMedia('maker:input:enqueue', queued('secret.txt')).catch((failure) => failure);
+    expect(error.message).toBe('Attachment transfer failed (source_missing:0)');
+    expect(error.cause).toBeUndefined();
+    expect(recorded).toMatchObject([{ meta: { reason: 'ENOENT' } }]);
+    expect(JSON.stringify(recorded)).not.toContain('secret');
+  });
+
+  it('finds every missing file even though the first failure stops the others', async () => {
+    uploadLocalFile.mockImplementation(async (file: string) => { throw gone(file); });
+    await expect(rewriteOutboundMedia('maker:input:enqueue', queued('a', 'b', 'c', 'd', 'e', 'f')))
+      .rejects.toThrow('(source_missing:0,1,2,3,4,5)');
+  });
+
+  it('does not wait for a disk that never answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const stat = vi.spyOn(fsp, 'stat').mockReturnValue(new Promise(() => {}));
+    uploadLocalFile.mockImplementation(async (file: string) => { throw gone(file); });
+    try {
+      const failure = expect(rewriteOutboundMedia('maker:input:enqueue', queued('a', 'b'))).rejects.toThrow('source_missing:0)');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await failure;
+    } finally {
+      stat.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  describe('when Windows reports the path in its own form', () => {
+    const { normalize, resolve } = path.win32;
+    const windowsQueued = (...names: string[]) => ['session', {
+      files: names.map((name) => ({ name, path: `C:/Users/me/${name}`, size: 5 })),
+    }];
+
+    beforeEach(() => {
+      vi.spyOn(path, 'resolve').mockImplementation(resolve);
+      vi.spyOn(fsp, 'stat').mockImplementation(async (file) => { throw gone(normalize(String(file))); });
+    });
+
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('recognizes the first missing file', async () => {
+      uploadLocalFile.mockImplementation(async (file: string) => { throw gone(normalize(file)); });
+      await expect(rewriteOutboundMedia('maker:input:enqueue', windowsQueued('a')))
+        .rejects.toThrow('(source_missing:0)');
+    });
+
+    it('finds the other missing files', async () => {
+      uploadLocalFile.mockImplementation(async (file: string) => { throw gone(file); });
+      await expect(rewriteOutboundMedia('maker:input:enqueue', windowsQueued('a', 'b', 'c')))
+        .rejects.toThrow('(source_missing:0,1,2)');
+    });
+
+    it('leaves a different missing path unchanged', async () => {
+      const failure = gone('C:\\Users\\me\\else');
+      uploadLocalFile.mockRejectedValue(failure);
+      await expect(rewriteOutboundMedia('maker:input:enqueue', windowsQueued('a'))).rejects.toBe(failure);
+    });
+  });
+
+  it.each([
+    ['another reason', new Error('OSS PUT failed (403)')],
+    ['a different missing path', gone('/somewhere/else')],
+  ])('leaves %s unchanged', async (_what, failure) => {
+    uploadLocalFile.mockRejectedValue(failure);
+    await expect(rewriteOutboundMedia('maker:input:enqueue', queued('a'))).rejects.toBe(failure);
   });
 });
 
@@ -1132,6 +1214,24 @@ describe('rewriteOutboundMedia — upload failure diagnostics', () => {
     await expect(pending).rejects.toBeDefined();
 
     expect(failures().map((event) => event.meta.reason)).toEqual(['CANCELLED_BY_SENDER', 'CANCELLED_BY_SENDER']);
+  });
+
+  it('records which peer check refused the upload after direct transfer gave up', async () => {
+    const failures = recordedFailures();
+    const direct = vi.fn(async () => null);
+    uploadLocalFile.mockRejectedValueOnce(agentNetMediaPeerUnavailable('PEER_CERT_MISSING'));
+    const file = { type: 'file', path: '/private/report.zip', name: 'report.zip', size: 150 * 1024 * 1024 };
+
+    await expect(withPeerAttachmentUpload(direct, () => withSourceFileAccessRecovery(
+      { selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [file] }]),
+    ))).rejects.toThrow('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+
+    expect(direct).toHaveBeenCalledOnce();
+    expect(failures()).toEqual([expect.objectContaining({
+      code: 'UPLOAD_PEER_UNAVAILABLE',
+      meta: { service: 'media', uploadKind: 'attachment', mediaType: 'file', source: 'main', reason: 'PEER_CERT_MISSING', sizeBucket: '>100MB' },
+    })]);
   });
 
   it('tags a single upload the sender cancelled', async () => {

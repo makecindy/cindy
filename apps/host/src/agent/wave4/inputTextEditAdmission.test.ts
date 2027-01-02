@@ -93,6 +93,7 @@ async function setup(t: TestContext) {
   const hub = createEventHub();
   const maker = createFakeMaker();
   const sessionSources = new Map<string, string>();
+  const clearBoundaries = new Map<string, string | null>();
   const hooks = {
     readSession: async (_id: string) => {},
     afterPersist: async (_id: string) => {},
@@ -115,6 +116,7 @@ async function setup(t: TestContext) {
     sent() {},
     admitLocalRoute: async () => {},
     sessionControlAdmission: { profile, current: () => lease },
+    loadClearBoundary: async (id: string) => clearBoundaries.get(id) ?? null,
     loadQueueSnapshot: async (id: string, options?: { repair?: boolean }) => {
       loads.push([id, options?.repair ?? 'default']);
       await hooks.load(id);
@@ -293,6 +295,7 @@ async function setup(t: TestContext) {
     queue,
     hooks,
     sessionSources,
+    clearBoundaries,
     get readSessionCalls() { return readSessionCalls; },
     resetReadSessionCalls() { readSessionCalls = 0; },
     invokeWindow,
@@ -554,6 +557,43 @@ test('a cold window text edit checks write authority and move before a read-only
     await f.coldCorrupt(internal);
     await f.queue.updateText(internal, 'head', 'ghost');
     assert.deepEqual(f.loadsFor(internal), ['default']);
+  });
+
+  await t.test('cold-cleared-expected-boundary', async (st) => {
+    const f = await setup(st);
+    const id = 'cold-text-cleared';
+    const clearedIso = '2026-01-01T00:00:00.000Z';
+    const clearedMs = Date.parse(clearedIso);
+    f.sessionSources.set(id, 'desktop');
+    f.clearBoundaries.set(id, clearedIso);
+    await f.db.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+    await f.db.exec('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?,?,?)', [
+      id,
+      JSON.stringify([{
+        clientId: 'head',
+        text: 'before',
+        persistedContent: 'before',
+        hostAcceptedAtMs: clearedMs + 10,
+        chatMessage: { clientId: 'head', role: 'user', content: 'before' },
+        createOpts: { agentKind: 'claude-code', providerId: 'xd', model: 'stored-model', permissionMode: 'ask', workingDir: f.dir },
+      }]),
+      7,
+    ]);
+    const updated = await f.invokeWindow('one').callUpdateText(
+      id,
+      'head',
+      'after-clear-boundary',
+      undefined,
+      undefined,
+      { expectedClearBoundaryMs: clearedMs },
+    );
+    assert.deepEqual(f.loadsFor(id), [false]);
+    assert.equal(updated.pendingQueue[0]?.text, 'after-clear-boundary');
+    assert.equal((await f.stored(id))?.text, 'after-clear-boundary');
+    await assert.rejects(
+      f.invokeWindow('one').callUpdateText(id, 'head', 'stale-boundary', undefined, undefined, { expectedClearBoundaryMs: clearedMs - 1 }),
+      { code: 'PRECONDITION_FAILED' },
+    );
   });
 });
 

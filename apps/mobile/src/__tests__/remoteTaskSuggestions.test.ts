@@ -11,6 +11,7 @@ import {
 import { buildMobileHomePresentation, type MobileHomePresentation } from "@/session/mobileHome";
 import type { RemoteSessionListItem } from "@/session/sessionList";
 import { deviceDisplayName } from "@/device-link/deviceName";
+import { isHomeDeviceSyncFailed, type HomeDeviceConnectionState } from '@/session/homeDeviceSync';
 
 const readTextLf = (...args: Parameters<typeof readFileSync>): string =>
   String(readFileSync(...args)).replace(/\r\n/g, "\n");
@@ -164,8 +165,8 @@ describe("home recommendation connection readiness", () => {
     };
     visit(file);
     expect(expression).toBeTruthy();
-    const evaluateReady = new Function("status", "activeConnectionIssue", "recoveringDeviceIds", "selectedDeviceId", `
-      const unresponsiveDevices = new Set(), rawDeviceConnectionStates = {};
+    const evaluateReady = new Function("status", "activeConnectionIssue", "recoveringDeviceIds", "selectedDeviceId", "isHomeDeviceSyncFailed", "rawDeviceConnectionStates", `
+      const unresponsiveDevices = new Set();
       const initialHomeLoading = false, initialHomeError = null, connectionError = null;
       const indexedSearch = { status: 'idle' }, newSessionDisabled = false;
       const deviceModels = [{ deviceId: 'computer', canOpen: true }];
@@ -173,14 +174,17 @@ describe("home recommendation connection readiness", () => {
       const taskSuggestionsDeviceId = selectedDeviceId ?? home.primaryDevice.deviceId;
       return ${expression};
     `);
-    const ready = (status: string, issue: unknown = null, recovering: string[] = [], selected: string | null = 'computer') =>
-      evaluateReady(status, issue, new Set(recovering), selected);
+    const ready = (status: string, issue: unknown = null, recovering: string[] = [], selected: string | null = 'computer', states: Record<string, HomeDeviceConnectionState> = {}) =>
+      evaluateReady(status, issue, new Set(recovering), selected, isHomeDeviceSyncFailed, states);
     for (const count of [0, 3]) {
       expect(mode(count, { ready: ready("online") })).toBe(count === 0 ? "empty" : "footer");
       expect(mode(count, { ready: ready("stopped") })).toBeNull();
       expect(mode(count, { ready: ready("connecting") })).toBeNull();
       expect(mode(count, { ready: ready("online", { kind: "unstable" }) })).toBeNull();
       for (const selected of [null, "computer"]) {
+        for (const state of ["failed", "appNotRunning"] as const) {
+          expect(mode(count, { ready: ready("online", null, [], selected, { computer: state }) })).toBeNull();
+        }
         expect(mode(count, { ready: ready("online", null, ["computer"], selected) })).toBeNull();
         expect(mode(count, { ready: ready("online", null, ["another-computer"], selected) })).toBe(count === 0 ? "empty" : "footer");
         expect(mode(count, { ready: ready("online", null, [], selected) })).toBe(count === 0 ? "empty" : "footer");

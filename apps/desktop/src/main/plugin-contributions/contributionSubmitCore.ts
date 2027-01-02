@@ -12,6 +12,7 @@ import type { ContributionApi } from './api.js';
 import type { PreparedEntry } from './prepared.js';
 import type { ContributionRequestScope } from './contributionPrepareCore.js';
 import type { putLocalFile } from '../plugin-publisher/putObject.js';
+import { PluginPublisherPutError } from '../plugin-publisher/putObjectCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 const pendingCommitSchema = z.object({
@@ -96,6 +97,7 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
   assertCurrent();
   const previous = pendingCommits(entry.owner).find(item => item.request.target.ghostId === value.request.target.ghostId);
   if (previous) {
+    value.stage = 'processing';
     const operation = await api.operation(previous.operationId);
     assertCurrent();
     verifyOperation(operation, previous.request, previous.operationId);
@@ -106,8 +108,14 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
         previous.request.target.pluginId === null && operation.receipt?.pluginId === value.request.target.pluginId) &&
       previous.request.target.version === entry.summary.version;
     if (!samePackage) {
-      if (terminal(operation)) clearPendingCommit(entry.owner, previous.operationId);
-      throwIpcError('INTERNAL', 'Previous submission belongs to another package');
+      if (terminal(operation)) {
+        clearPendingCommit(entry.owner, previous.operationId);
+        throwIpcError(
+          operation.status === 'succeeded' ? 'CONTRIBUTION_REVISION_STALE' : 'CONTRIBUTION_IDEMPOTENCY_CONFLICT',
+          'Previous submission for another package finished; refresh before submitting again',
+        );
+      }
+      throwIpcError('CONTRIBUTION_PENDING_OTHER_PACKAGE', 'Previous submission belongs to another package');
     }
     value.request = previous.request;
     value.prepared = { ...entry.summary, sha256: previous.request.sha256, sizeBytes: previous.request.sizeBytes };
@@ -143,8 +151,6 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
           signal: controller.signal, ...(scope && { requestImpl: guardedUploadRequest(assertCurrent) }),
           onBytes: () => { try { assertCurrent(); } catch { controller.abort(); } },
         });
-      } catch (error) {
-        if (!(error instanceof Error) || !('disposition' in error) || error.disposition !== 'commit_same_upload') throw error;
       } finally {
         await handle.close();
       }
@@ -152,23 +158,21 @@ export async function executeContributionSubmit(value: Submission, ports: Submit
   }
   assertCurrent();
   const operationId = value.operation!.operationId;
-  value.stage = 'processing';
-  if (previous) {
-    await assertWrite();
-  } else {
+  if (!previous) {
     const values = pendingCommits(entry.owner).filter(item => item.operationId !== operationId);
     values.push({ operationId, request: value.request, instanceId: entry.summary.instanceId,
       installationDir: entry.installationDir, approvalToken: entry.approvalToken, contentSha256: entry.contentSha256 });
     writePendingCommits(entry.owner, values);
-    await writer.commit(operationId);
   }
+  value.stage = 'processing';
+  await writer.commit(operationId);
   for (let attempt = 0; attempt < 8; attempt++) {
     assertCurrent();
     accept(await api.operation(operationId), operationId);
     if (terminal(value.operation!)) return;
     await delay(Math.min(1000 * (attempt + 1), 5000), undefined, { signal: controller.signal });
   }
-  throwIpcError('INTERNAL', 'Submission result is not confirmed');
+  throwIpcError('CONTRIBUTION_RESULT_UNCONFIRMED', 'Submission result is not confirmed');
 }
 
 export function submissionView(value: Submission): ContributionTransferView {
@@ -186,6 +190,7 @@ export interface SubmitAdmissionPorts {
   track(): void;
   execute(value: Submission): Promise<void>;
   safeCode(error: unknown): string;
+  reportUploadFailure(error: PluginPublisherPutError, operationId: string | undefined): void;
 }
 export async function admitContributionSubmit(preparedId: string, ports: SubmitAdmissionPorts,
   scope?: ContributionRequestScope, assertCaller?: () => Promise<void>): Promise<ContributionTransferView> {
@@ -238,7 +243,17 @@ export async function admitContributionSubmit(preparedId: string, ports: SubmitA
   submissions.set(preparedId, value);
   ports.track();
   void ports.execute(value).catch(error => {
-    value.errorCode = value.controller.signal.aborted ? 'MUTATION_CANCELLED' : ports.safeCode(error);
+    if (value.controller.signal.aborted) {
+      value.errorCode = 'MUTATION_CANCELLED';
+      return;
+    }
+    if (value.stage === 'uploading' && error instanceof PluginPublisherPutError) {
+      value.errorCode = 'CONTRIBUTION_UPLOAD_UNCONFIRMED';
+      ports.reportUploadFailure(error, value.operation?.operationId);
+    } else {
+      const code = ports.safeCode(error);
+      value.errorCode = value.stage === 'processing' && code === 'INTERNAL' ? 'CONTRIBUTION_RESULT_UNCONFIRMED' : code;
+    }
   }).finally(() => {
     value.stage = 'complete';
     void releasePreparedContribution(preparedId);

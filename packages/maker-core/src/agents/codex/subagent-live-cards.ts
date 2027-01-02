@@ -6,7 +6,7 @@ import {
 import { codexSubagentItem } from '@cindy/maker-shared/codex-subagent-item';
 import type { SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-workspace';
 import { normalizeDisplayCommand } from '@cindy/maker-shared/command-display';
-import { unwrapCindyCallTool } from './cindy-call-tool.js';
+import { unwrapProgressiveCallTool } from './cindy-call-tool.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { basenameRemotePath } from '@cindy/maker-shared/file-preview';
 import { formatWaitDuration, isLikelyInternalThreadId } from '@cindy/maker-shared/tool-use-descriptor';
@@ -296,8 +296,8 @@ function extractSubagentToolActivity(
     case 'mcpToolCall': {
       const server = readNonEmptyString(item.server);
       const tool = readNonEmptyString(item.tool);
-      const unwrapped = unwrapCindyCallTool(server, tool, item.arguments);
-      const toolName = unwrapped ? `mcp:cindy:${unwrapped.name}` : server && tool ? `mcp:${server}:${tool}` : tool ? `mcp:${tool}` : 'mcp';
+      const unwrapped = unwrapProgressiveCallTool(server, tool, item.arguments);
+      const toolName = unwrapped ? `mcp:${unwrapped.server}:${unwrapped.name}` : server && tool ? `mcp:${server}:${tool}` : tool ? `mcp:${tool}` : 'mcp';
       const detail = extractSafeToolArgDetail(unwrapped?.args ?? item.arguments, unwrapped?.name ?? tool);
       const errorObj = readRecord(item.error);
       const errorMessage = readNonEmptyString(errorObj?.message) ?? readNonEmptyString(item.error);

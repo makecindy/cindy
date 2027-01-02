@@ -43,6 +43,7 @@ function toolResultToOutput(content: unknown, isError: boolean | undefined): str
             ? { type: 'input_image', image_url: url }
             : { type: 'input_text', text: '[image omitted: missing or unsupported image source]' };
         }
+        if (rec.type === 'document') return { type: 'input_text', text: documentToText(rec) };
         return { type: 'input_text', text: JSON.stringify(rec) };
       }
       return { type: 'input_text', text: String(b) };
@@ -55,6 +56,16 @@ function toolResultToOutput(content: unknown, isError: boolean | undefined): str
   } catch {
     return String(content);
   }
+}
+
+function documentToText(block: Record<string, unknown>): string {
+  const source = block.source as Record<string, unknown> | null | undefined;
+  if (source?.type === 'base64') {
+    return '[document omitted: this model connection cannot read attached document files. '
+      + 'Do not guess its contents; extract its text or render its pages as images with another tool.]';
+  }
+  if (source?.type === 'text' && typeof source.data === 'string') return source.data;
+  return JSON.stringify(block);
 }
 
 function imageToDataUrl(block: Extract<AnthropicContentBlock, { type: 'image' }>): string | null {
@@ -112,6 +123,10 @@ function messageToInputItems(msg: AnthropicMessage, reasoning: ReasoningReplayOp
       case 'image': {
         const url = imageToDataUrl(block as Extract<AnthropicContentBlock, { type: 'image' }>);
         if (url) pending.push({ type: 'input_image', image_url: url });
+        break;
+      }
+      case 'document': {
+        pending.push({ type: 'input_text', text: documentToText(block) });
         break;
       }
       case 'tool_use': {

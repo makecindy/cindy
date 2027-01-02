@@ -4,7 +4,7 @@ const flag = { type: 'boolean' } as const;
 const detection: HostIpcSchema = {
   type: 'object',
   properties: {
-    cli: { type: 'string', enum: ['claude-cli', 'codex-cli'] },
+    cli: { type: 'string', enum: ['claude-cli', 'codex-cli', 'pi-cli'] },
     providerId: { type: 'string' },
     installed: flag,
     loggedIn: flag,

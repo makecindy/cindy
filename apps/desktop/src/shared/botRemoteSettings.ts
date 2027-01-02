@@ -13,6 +13,7 @@ export const BOT_SETTINGS_OPS = [
   'project.repository',
   'project.retryRepository',
   'lifecycle.run',
+  'lifecycle.deleteKeepLocalProject',
   'models.default',
   'models.setDefault',
   'memory.list',

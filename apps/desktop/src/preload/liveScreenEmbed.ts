@@ -1,6 +1,6 @@
 import { ipcRenderer } from 'electron';
 import { LIVE_SCREEN_RELAY, type LiveScreenRelayBridge } from '../shared/liveScreenView';
-import { LIVE_SCREEN_EMBED, type LiveScreenEmbedBridge } from '../shared/remoteDesktopViewer';
+import { LIVE_SCREEN_EMBED, unwrapViewerOutcome, type LiveScreenEmbedBridge } from '../shared/remoteDesktopViewer';
 
 function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, payload: T): void => cb(payload);
@@ -12,7 +12,9 @@ export function createLiveScreenEmbedBridge(): LiveScreenEmbedBridge {
   return {
     open: (embedId, target) => ipcRenderer.invoke(LIVE_SCREEN_EMBED.OPEN, embedId, target),
     request: (embedId, generation, request, mediaAttempt) =>
-      ipcRenderer.invoke(LIVE_SCREEN_EMBED.REQUEST, embedId, generation, request, mediaAttempt),
+      ipcRenderer
+        .invoke(LIVE_SCREEN_EMBED.REQUEST, embedId, generation, request, mediaAttempt)
+        .then(unwrapViewerOutcome),
     ice: (embedId, generation, mediaAttempt, direct) =>
       ipcRenderer.invoke(LIVE_SCREEN_EMBED.ICE, embedId, generation, mediaAttempt, direct),
     close: (embedId) => ipcRenderer.invoke(LIVE_SCREEN_EMBED.CLOSE, embedId),

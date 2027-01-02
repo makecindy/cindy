@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { acquireWindowsPackagedInstanceBarrier } from '../../../desktop/src/main/windowsPackagedInstanceBarrier.js';
 import { enterLegacyWriter, WRITER_ADMISSION_LEDGER_FILE } from '@cindy/maker-core/handover-gate';
-import { cutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
+import { recordedCutoverScope } from '../../../desktop/src/main/host-cutover-launch.js';
 import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
 import type { WindowsCutoverPorts } from './windows-production-cutover.js';
 import { captureCutoverStartup, startHostProfileCutover } from './production-cutover.js';
@@ -87,9 +87,13 @@ test('a packaged startup mutex excludes a second launcher while a generation own
   }
 });
 
-function physicalId(file: string) {
+function recordedId(file: string) {
   const stat = lstatSync(file, { bigint: true });
-  return [stat.dev, stat.ino, stat.birthtimeNs].join('/');
+  return [stat.ino, stat.birthtimeNs].join('/');
+}
+
+function physicalId(file: string) {
+  return [lstatSync(file, { bigint: true }).dev, recordedId(file)].join('/');
 }
 
 async function windowsReceipt(t: TestContext) {
@@ -113,7 +117,7 @@ async function windowsReceipt(t: TestContext) {
   try {
     store.exec('CREATE TABLE transport_close(id TEXT PRIMARY KEY, boot TEXT, scope TEXT, identity TEXT, owner TEXT, generation INTEGER)');
     store.prepare('INSERT INTO transport_close VALUES (?,?,?,?,?,?)')
-      .run(randomBytes(24).toString('hex'), boot.boot, cutoverScope(profile), physicalId(file), 'local-v1', 4);
+      .run(randomBytes(24).toString('hex'), boot.boot, recordedCutoverScope(profile), recordedId(file), 'local-v1', 4);
   } finally { store.close(); }
   const row = (sql: string) => {
     const reader = new DatabaseSync(file, { readOnly: true });

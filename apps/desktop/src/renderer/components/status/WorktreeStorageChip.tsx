@@ -61,6 +61,7 @@ import {
 import { useVisibleCurrentWorktreeSize } from './useVisibleCurrentWorktreeSize';
 import {
   computeWorktreeStorageViewModel,
+  formatMeasuredWorktreeBytes,
   formatWorktreeStorageBytes,
   normalizeWorktreePathKey,
   type WorktreeStorageInUseItem,
@@ -93,7 +94,7 @@ type PendingActionPrompt =
       count: number;
       unpushedCount: number;
       residualCount: number;
-      bytes: number;
+      size: string;
     }
   | {
       kind: 'unpushed-one';
@@ -311,7 +312,7 @@ function formatShortProtectionReason(
 }
 
 interface DefaultArchiveHandlers {
-  archiveWorktree: (session: Session, worktreeSizeBytes?: number) => Promise<boolean>;
+  archiveWorktree: (session: Session, item: WorktreeStorageInUseItem) => Promise<boolean>;
   archiveDirect: (
     session: Session,
     deleteSchedules?: readonly ActiveBoundSchedule[],
@@ -324,7 +325,7 @@ function useDefaultArchiveHandlers(currentSessionId: string | null): DefaultArch
   const { runSessionAction } = useSessionLifecycleActions({ includeArchived: 'active' });
 
   const archiveWorktree = useCallback(
-    async (target: Session, worktreeSizeBytes?: number): Promise<boolean> => {
+    async (target: Session, item: WorktreeStorageInUseItem): Promise<boolean> => {
       const archived = await runSessionAction(target.id, 'archive', {
         activeSessionId: currentSessionId,
         prepareArchive: async (isCurrent) => {
@@ -340,9 +341,9 @@ function useDefaultArchiveHandlers(currentSessionId: string | null): DefaultArch
           ]);
           if (!isCurrent()) return false;
           const description =
-            typeof worktreeSizeBytes === 'number' && worktreeSizeBytes > 0
+            item.sizeBytes > 0
               ? t('ccAgent.worktreeStorage.archiveReleaseConfirmDesc', {
-                  size: formatWorktreeStorageBytes(worktreeSizeBytes),
+                  size: formatMeasuredWorktreeBytes(item.sizeBytes, item.approximate),
                 })
               : t('ccAgent.worktreeStorage.archiveReleaseConfirmDescPlain');
           return confirmTaskArchive(preflight, boundSchedules, {
@@ -390,11 +391,16 @@ function DefaultArchiveBinder({ currentSessionId, onReady }: DefaultArchiveBinde
   return null;
 }
 
+function formatReclaimableSize(model: WorktreeStorageViewModel): string {
+  return formatMeasuredWorktreeBytes(model.reclaimableBytes, model.reclaimableApproximate);
+}
+
 interface PopoverBodyProps {
   model: WorktreeStorageViewModel;
   aliasRepo: string | null;
   isWorktreeSession: boolean;
   isRefreshing: boolean;
+  isMeasuring: boolean;
   hasMeasurement: boolean;
   measurementProgress?: string;
   retryLater?: boolean;
@@ -415,6 +421,7 @@ function WorktreeStoragePopoverBody({
   aliasRepo,
   isWorktreeSession,
   isRefreshing,
+  isMeasuring,
   hasMeasurement,
   measurementProgress,
   retryLater,
@@ -430,6 +437,10 @@ function WorktreeStoragePopoverBody({
   onClose,
 }: PopoverBodyProps) {
   const { t } = useTranslation();
+  const missingSizeLabel = isMeasuring ? t('ccAgent.worktreeStorage.measuring') : t('ccAgent.worktreeStorage.notMeasured');
+  const reclaimableSize = model.reclaimableItems.some(item => item.candidate.sizeBytes !== undefined)
+    ? formatReclaimableSize(model)
+    : model.reclaimableItems.length > 0 ? missingSizeLabel : t('ccAgent.worktreeStorage.notMeasured');
 
   const reclaimableUnpushedCount = useMemo(
     () => model.reclaimableItems.filter((item) => !item.needsForceClean && item.needsUnpushedConfirm).length,
@@ -650,7 +661,7 @@ function WorktreeStoragePopoverBody({
       if (archived && !item.isCurrent && mountedRef.current) {
         setDoneNotice(
           t('ccAgent.worktreeStorage.archivedDone', {
-            size: formatWorktreeStorageBytes(item.sizeBytes),
+            size: formatMeasuredWorktreeBytes(item.sizeBytes, item.approximate),
           }),
         );
       }
@@ -765,7 +776,7 @@ function WorktreeStoragePopoverBody({
               data-testid="worktree-storage-total"
               className="text-18 font-semibold leading-tight tracking-tight tabular-nums text-[var(--text-primary)]"
             >
-              {hasMeasurement ? formatWorktreeStorageBytes(model.totalBytes) : t('ccAgent.worktreeStorage.notMeasured')}
+              {hasMeasurement ? formatMeasuredWorktreeBytes(model.totalBytes, model.hasApproximateSize) : missingSizeLabel}
             </span>
           </div>
         </div>
@@ -781,7 +792,7 @@ function WorktreeStoragePopoverBody({
               <span className="min-w-0 truncate tabular-nums">
                 {t('ccAgent.worktreeStorage.currentSummary', {
                   name: model.currentItem.shortName,
-                  size: model.currentItem.candidate.sizeBytes === undefined ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(model.currentBytes),
+                  size: model.currentItem.candidate.sizeBytes === undefined ? missingSizeLabel : formatMeasuredWorktreeBytes(model.currentBytes, model.currentApproximate),
                 })}
               </span>
               {onOpenCurrentDir && (
@@ -881,7 +892,7 @@ function WorktreeStoragePopoverBody({
                 </span>
               </span>
               <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--text-primary)]">
-                {model.inUseItems.some(item => item.candidate.sizeBytes !== undefined) ? formatWorktreeStorageBytes(model.inUseBytes) : t('ccAgent.worktreeStorage.notMeasured')}
+                {model.inUseItems.some(item => item.candidate.sizeBytes !== undefined) ? formatMeasuredWorktreeBytes(model.inUseBytes, model.inUseApproximate) : missingSizeLabel}
               </span>
             </button>
 
@@ -910,7 +921,7 @@ function WorktreeStoragePopoverBody({
                 </span>
               </span>
               <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--text-primary)]">
-                {model.reclaimableItems.some(item => item.candidate.sizeBytes !== undefined) ? formatWorktreeStorageBytes(model.reclaimableBytes) : t('ccAgent.worktreeStorage.notMeasured')}
+                {reclaimableSize}
               </span>
             </button>
           </div>
@@ -960,7 +971,7 @@ function WorktreeStoragePopoverBody({
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <span className="text-12 font-medium tabular-nums text-[var(--text-secondary)]">
-                          {item.candidate.sizeBytes === undefined ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(item.sizeBytes)}
+                          {item.candidate.sizeBytes === undefined ? missingSizeLabel : formatMeasuredWorktreeBytes(item.sizeBytes, item.approximate)}
                         </span>
                         {canClean && (
                           <Tip
@@ -1091,8 +1102,10 @@ function WorktreeStoragePopoverBody({
                       ) : nonSessionReason ? (
                         <>
                           <span className="truncate">{nonSessionReason}</span>
-                          <span aria-hidden>·</span>
-                          <span className="shrink-0 tabular-nums">{timeMeta}</span>
+                          {item.lockReason !== 'unchecked' && <>
+                            <span aria-hidden>·</span>
+                            <span className="shrink-0 tabular-nums">{timeMeta}</span>
+                          </>}
                         </>
                       ) : (
                         <span className="shrink-0 tabular-nums">{timeMeta}</span>
@@ -1126,7 +1139,7 @@ function WorktreeStoragePopoverBody({
 
                     <div className="flex shrink-0 items-center gap-1.5">
                       <span className="text-12 font-medium tabular-nums text-[var(--text-secondary)]">
-                        {item.candidate.sizeBytes === undefined ? t('ccAgent.worktreeStorage.notMeasured') : formatWorktreeStorageBytes(item.sizeBytes)}
+                        {item.candidate.sizeBytes === undefined ? missingSizeLabel : formatMeasuredWorktreeBytes(item.sizeBytes, item.approximate)}
                       </span>
                       {item.canArchive ? (
                         <Tip
@@ -1247,7 +1260,7 @@ function WorktreeStoragePopoverBody({
                 count: model.reclaimableItems.length,
                 unpushedCount: reclaimableUnpushedCount,
                 residualCount: reclaimableResidualCount,
-                bytes: model.reclaimableBytes,
+                size: reclaimableSize,
               });
             }}
             className={cn(
@@ -1261,7 +1274,7 @@ function WorktreeStoragePopoverBody({
               {isCleaningAll
                 ? t('ccAgent.worktreeStorage.cleaning')
                 : t('ccAgent.worktreeStorage.batchSafeSummary', {
-                    size: formatWorktreeStorageBytes(model.reclaimableBytes),
+                    size: reclaimableSize,
                   })}
             </span>
             <span className="inline-flex size-6 shrink-0 items-center justify-center">
@@ -1376,28 +1389,28 @@ function WorktreeStoragePopoverBody({
                       : pendingPrompt.residualCount > 0 && pendingPrompt.residualCount === pendingPrompt.count
                         ? t('ccAgent.worktreeStorage.confirmResidualBatchDesc', {
                             count: pendingPrompt.count,
-                            size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                            size: pendingPrompt.size,
                           })
                         : pendingPrompt.residualCount > 0
                           ? t('ccAgent.worktreeStorage.confirmMixedResidualBatchDesc', {
                               count: pendingPrompt.count,
                               residualCount: pendingPrompt.residualCount,
-                              size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                              size: pendingPrompt.size,
                             })
                           : pendingPrompt.unpushedCount === 0
                             ? t('ccAgent.worktreeStorage.confirmSafeBatchDesc', {
                                 count: pendingPrompt.count,
-                                size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                                size: pendingPrompt.size,
                               })
                             : pendingPrompt.unpushedCount === pendingPrompt.count
                               ? t('ccAgent.worktreeStorage.confirmUnpushedBatch', {
                                   count: pendingPrompt.count,
-                                  size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                                  size: pendingPrompt.size,
                                 })
                               : t('ccAgent.worktreeStorage.confirmMixedBatchDesc', {
                                   count: pendingPrompt.count,
                                   unpushedCount: pendingPrompt.unpushedCount,
-                                  size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                                  size: pendingPrompt.size,
                                 })
           }
           content={
@@ -1512,7 +1525,7 @@ export function WorktreeStorageChip({
     Boolean(baseRepo) &&
     typeof window.electronAPI?.worktreeCleanupCandidates === 'function';
 
-  const { data, hasLiveBranchState, hasSnapshot, isInitialLoading, isRefreshing, isStale, activeCleanAction, refresh } =
+  const { data, hasLiveBranchState, hasSnapshot, isInitialLoading, isRefreshing, isMeasuring, isStale, activeCleanAction, refresh } =
     useWorktreeStorageSnapshot({
       baseRepo,
       sessionId: currentSessionId,
@@ -1629,7 +1642,7 @@ export function WorktreeStorageChip({
         const archived = onArchiveSession
           ? await onArchiveSession(item.session)
           : defaultArchiveRef.current
-            ? await defaultArchiveRef.current.archiveWorktree(item.session, item.candidate.sizeBytes)
+            ? await defaultArchiveRef.current.archiveWorktree(item.session, item)
             : false;
         if (archived) {
           if (item.isCurrent) {
@@ -1806,6 +1819,9 @@ export function WorktreeStorageChip({
   const primaryBytes = isWorktreeSession
     ? model.currentBytes
     : model.inUseBytes;
+  const primaryApproximate = isWorktreeSession
+    ? model.currentApproximate
+    : model.inUseApproximate;
   const showPrimary = primaryBytes > 0 || (isWorktreeSession && model.currentItem?.candidate.sizeBytes === 0);
   const showReclaimable = model.reclaimableItems.length > 0 && model.reclaimableBytes > 0;
   const showDiskLow =
@@ -1853,6 +1869,7 @@ export function WorktreeStorageChip({
     return null;
   }
 
+  const reclaimableSize = formatReclaimableSize(model);
   const tooltipLines: string[] = [];
   if (isCleaning) {
     tooltipLines.push(t('ccAgent.worktreeStorage.cleaning'));
@@ -1861,11 +1878,11 @@ export function WorktreeStorageChip({
     tooltipLines.push(
       isWorktreeSession && model.currentItem
         ? t('ccAgent.worktreeStorage.tipCurrent', {
-            size: formatWorktreeStorageBytes(primaryBytes),
+            size: formatMeasuredWorktreeBytes(primaryBytes, primaryApproximate),
           })
         : t('ccAgent.worktreeStorage.tipProjectTotal', {
             count: model.inUseItems.length,
-            size: formatWorktreeStorageBytes(primaryBytes),
+            size: formatMeasuredWorktreeBytes(primaryBytes, primaryApproximate),
           }),
     );
   }
@@ -1873,7 +1890,7 @@ export function WorktreeStorageChip({
     tooltipLines.push(
       t('ccAgent.worktreeStorage.tipReclaimable', {
         count: model.reclaimableItems.length,
-        size: formatWorktreeStorageBytes(model.reclaimableBytes),
+        size: reclaimableSize,
       }),
     );
   }
@@ -2104,7 +2121,7 @@ export function WorktreeStorageChip({
                       <Trash2 size={11.5} strokeWidth={1.9} aria-hidden className="shrink-0" />
                       <span>
                         {t('ccAgent.worktreeStorage.footerReclaimable', {
-                          size: formatWorktreeStorageBytes(model.reclaimableBytes),
+                          size: reclaimableSize,
                         })}
                       </span>
                     </span>
@@ -2126,7 +2143,7 @@ export function WorktreeStorageChip({
                         aria-hidden
                         className="shrink-0 text-[var(--workingdir-icon)]"
                       />
-                      <span>{formatWorktreeStorageBytes(primaryBytes)}</span>
+                      <span>{formatMeasuredWorktreeBytes(primaryBytes, primaryApproximate)}</span>
                     </span>
                   )}
                 </button>
@@ -2161,6 +2178,7 @@ export function WorktreeStorageChip({
                   aliasRepo={baseRepo}
                   isWorktreeSession={isWorktreeSession}
                   isRefreshing={isRefreshing || isInitialLoading}
+                  isMeasuring={isMeasuring}
                   hasMeasurement={hasMeasurement}
                   retryLater={data.retryLater}
                   measurementProgress={data.candidateCount === undefined ? undefined : t('ccAgent.worktreeStorage.measurementProgress', {

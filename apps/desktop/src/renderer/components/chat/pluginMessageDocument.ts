@@ -51,6 +51,10 @@ function readable(node: PhrasingContent): string {
   }
 }
 
+function tableCellCopyText(node: PhrasingContent): string {
+  return 'children' in node ? node.children.map(tableCellCopyText).join('') : readable(node);
+}
+
 function protectedKind(node: PhrasingContent): PluginMessageSpan['kind'] | undefined {
   switch (node.type) {
     case 'inlineCode': return 'code';
@@ -126,7 +130,7 @@ export const remarkMessageSlots: Plugin<[number, MessageLayout], Root> = (part, 
       if (positions.has('replace')) {
         if (node.type === 'tableCell') {
           node.data ??= {};
-          node.data.hProperties = { ...node.data.hProperties, 'data-cindy-original-cell': node.children.map(readable).join('') };
+          node.data.hProperties = { ...node.data.hProperties, 'data-cindy-original-cell': node.children.map(tableCellCopyText).join('') };
         }
         node.children = [slot(id, 'replace')];
       } else insertInline(node, id, positions);
@@ -151,8 +155,9 @@ export function visibleReadingBlock(root: HTMLElement | null) {
   const top = Math.max(body.top, viewport.top);
   for (const offset of [12, 36, 64]) {
     if (top + offset >= viewport.bottom) break;
-    const anchor = document.elementsFromPoint(x, top + offset).find(element =>
-      element.matches('p, li, tr, pre, h1, h2, h3, h4, h5, h6') && root.contains(element));
-    if (anchor) return anchor;
+    for (const element of document.elementsFromPoint(x, top + offset)) {
+      const anchor = element.closest('p, li, tr, pre, h1, h2, h3, h4, h5, h6');
+      if (anchor && root.contains(anchor)) return anchor;
+    }
   }
 }

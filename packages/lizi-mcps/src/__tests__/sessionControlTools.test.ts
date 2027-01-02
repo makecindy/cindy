@@ -790,10 +790,20 @@ describe('cindy_helper session control tools', () => {
       session_id: 'target',
       harness: 'acp',
       provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
-      fast: true,
+      fast: 'turbo',
       expected_generation: 0,
     }))).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    await registry.call('set_session_runtime', {
+      session_id: 'target',
+      harness: 'acp',
+      provider_id: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      fast: 'ultrafast',
+      expected_generation: 0,
+    });
+    expect(deps.setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
+      patch: expect.objectContaining({ fastMode: 'ultrafast' }),
+    }));
 
     vi.mocked(deps.setSessionRuntime).mockResolvedValueOnce({
       ok: true,

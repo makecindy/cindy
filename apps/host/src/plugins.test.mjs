@@ -21,6 +21,7 @@ import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
+import { ghostOauthReconnectHintsFor } from '../../desktop/src/main/cindy-brain/ghostOauthReconnectHints.ts';
 import { GhostSavedCredentialManager } from '../../desktop/src/main/cindy-brain/ghostSavedCredentials.ts';
 import { GhostConnectionManager } from '../../desktop/src/main/cindy-brain/ghostConnections.ts';
 import { GHOST_SAVED_CREDENTIAL_MARKER } from '../../desktop/src/shared/pluginAccountReuse.ts';
@@ -254,7 +255,7 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
   const noop = () => {};
   const imports = new Proxy({
     createHostPluginAgentRequests: agentRequestsStub,
-    GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
+    GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, ghostOauthReconnectHintsFor, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
     createPluginTaskOrigins,
@@ -325,10 +326,19 @@ test('page tools accept a null task without changing task-bound context', async 
     },
     getCurrentDbClientSnapshot: () => undefined,
     createCustomMcpStore: () => ({}), createCustomMcpRegistry: () => ({}),
+    appServerRevision: () => 'rev',
+    createHostCustomMcpOAuth: () => ({
+      oauthFor: () => undefined,
+      oauthState: () => undefined,
+      authorizeMcp: async () => {},
+      forgetMcpOAuth() {},
+      close() {},
+    }),
     createAppServerProxyFactory: () => () => undefined,
     createPluginAppRegistry: () => ({ setPluginPageToolRunner(runner) { runPageTool = runner; } }),
     dataOwnerStorageKey: value => value,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
+    createHostPluginWindowApps: () => ({ environment: () => undefined, downloadFile: async () => ({}), invoke: async () => ({}) }),
     createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
     createAnswerPluginCall: ports => ({ call: () => answerStep(ports) }),
     extractIpcError, throwIpcError,
@@ -336,6 +346,7 @@ test('page tools accept a null task without changing task-bound context', async 
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
     createImageCacheStore: () => ({}), hostChatAttachments: {},
+    createHostImageImport: () => async () => ({ ok: false }), hostBlobStore: {}, hostMediaIngest: {}, hostMediaJournal: {},
     createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context, hostDeps) {
       grantDeps.push(hostDeps);
       contexts.push(context);

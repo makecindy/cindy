@@ -7,7 +7,9 @@ import { Tip } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { refresh } from '../hooks/useSkillhub';
+import { keepIdleSkills } from '../lib/idleSkillReminder';
 import { showUninstallCleanup } from '../lib/uninstallCleanupNotifications';
 import { useSkillhubTarget } from '../SkillhubTargetContext';
 
@@ -37,9 +39,12 @@ export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
     try {
       if (target) {
         const result = await target.mutate(value ? 'enable' : 'disable', skill);
-        if (!target.current()) return;
+        if (!target.current() || result.phase === 'receiptLost') return;
         if (result.phase !== 'succeeded') throw new Error('UNAVAILABLE');
-      } else await window.electronAPI.skillhub.setEnabled({ absolutePath: skill.absolutePath, skillId: skill.id, enabled: value });
+      } else {
+        await window.electronAPI.skillhub.setEnabled({ absolutePath: skill.absolutePath, skillId: skill.id, enabled: value });
+        if (value) keepIdleSkills(getDataOwnerGeneration().dataOwnerId, [skill.absolutePath]);
+      }
       await (target?.refresh ?? refresh)();
       if (target && !target.current()) return;
       toast.success(t(value ? 'skillhub.management.enabledToast' : 'skillhub.management.disabledToast', { name: skill.name }));
@@ -57,7 +62,7 @@ export function LocalSkillControls({ skill, disabled = false, onUninstalled }: {
     try {
       if (target) {
         const result = await target.mutate('uninstall', skill);
-        if (!target.current() || result.phase === 'cancelled') return;
+        if (!target.current() || result.phase === 'cancelled' || result.phase === 'receiptLost') return;
         if (result.phase !== 'succeeded') throw new Error('UNAVAILABLE');
         toast.success(t('skillhub.detail.uninstalledToast', { name: skill.name }));
         await target.refresh();

@@ -57,7 +57,9 @@ import {
   hydrateMessageReadingPositions,
   installMessageReadingPositionStorage,
 } from './messageReadingPosition';
+import { flushBotGroupDraftWrites } from './botGroupDraftStore';
 import { cancelColdStartRestore } from './mobileSessionResume';
+import { installIncomingShareStartupAccountGuard } from './incomingShareStartupGuard';
 
 installColdStartStorage(AsyncStorage);
 installModelQuotaStorage(AsyncStorage);
@@ -66,6 +68,7 @@ installRegisteredProjectsStorage(AsyncStorage);
 installAutomationsCacheStorage(AsyncStorage);
 installUsageWidgetFallbackStorage(AsyncStorage);
 installMessageReadingPositionStorage(AsyncStorage);
+installIncomingShareStartupAccountGuard();
 let previousAccount = '';
 let generation = 0;
 function sync() {
@@ -137,5 +140,6 @@ AppState.addEventListener('change', state => {
     void flushRegisteredProjectsCache();
     void flushAutomationsCache();
     void flushMessageReadingPositions();
+    void flushBotGroupDraftWrites();
   }
 });

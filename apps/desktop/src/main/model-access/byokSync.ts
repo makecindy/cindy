@@ -87,6 +87,7 @@ function deadline<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 
 function preserveBindingProjection(
   previous: readonly ByokProvider[],
+  lastDirectory: readonly ByokProvider[],
   next: readonly ByokProvider[],
   incompatibleModels: Map<string, Set<string>>,
 ): ByokDirectoryProvider[] {
@@ -122,7 +123,9 @@ function preserveBindingProjection(
     if (target) Object.assign(target, projection);
     else {
       const { upstreamGuide: _guide, upstreamAccess: _access, ...previousProvider } = prior;
-      out.push({ ...previousProvider, ...projection, imageBinding: undefined, mediaModels: undefined });
+      const connectionRevision = lastDirectory.find(provider => provider.id === prior.id)?.connectionRevision
+        ?? prior.connectionRevision;
+      out.push({ ...previousProvider, ...projection, connectionRevision, imageBinding: undefined, mediaModels: undefined });
     }
   }
   return out.filter(provider => provider.models.length || provider.mediaModels?.length || provider.invalidPluginEngine || provider.pluginEngine);
@@ -362,7 +365,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
       lastResponseCatalog = parsed.value;
       const nextCatalog = accepted ? parsed.value : {
         ...parsed.value,
-        providers: preserveBindingProjection(retainedBindings, parsed.value.providers, incompatibleModels),
+        providers: preserveBindingProjection(retainedBindings, catalog?.providers ?? [], parsed.value.providers, incompatibleModels),
       };
       const retained = nextCatalog.providers.flatMap((provider) => {
         const existing = connections.find(

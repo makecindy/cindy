@@ -5,6 +5,7 @@ import { createBotSkillFrontmatterReader, isFrontmatterBlock } from './botSkillF
 import { invalidateBotSkillRuntime } from './botSkillRuntimeCache.js';
 import { recordBotSkillTouch } from './botSkillMigrationState.js';
 import { applySkillFolderFiles, listSkillFolderFiles, type BotSkillFile, type LocalBotSkillFile } from './botSkillFiles.js';
+import { trackManualTeammateWrite, trackManualTeammateWriteSync } from './memoryTidyWriteActivityCore.js';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 export { unescapeFrontmatterValue } from './botSkillFrontmatter.js';
 
@@ -233,8 +234,15 @@ export async function readCompatibleBotSkillSource(filePath: string, slug: strin
     body: parsed.body,
   });
   if (persist) {
-    await fs.writeFile(filePath, migrated, 'utf8');
-    invalidateBotSkillCaches(path.dirname(path.dirname(path.dirname(filePath))));
+    const skillsDir = path.dirname(path.dirname(filePath));
+    const agentsDir = path.dirname(skillsDir);
+    const workspace = path.basename(skillsDir) === 'skills' && path.basename(agentsDir) === '.agents'
+      ? path.dirname(agentsDir)
+      : null;
+    await trackManualTeammateWrite({ workspace }, async () => {
+      await fs.writeFile(filePath, migrated, 'utf8');
+      invalidateBotSkillCaches(path.dirname(path.dirname(path.dirname(filePath))));
+    });
   }
   return migrated;
 }
@@ -450,9 +458,11 @@ export async function saveBotSkillSettings(userDataDir: string, botId: string, i
     const patched = current
       ? patch(await readCompatibleBotSkillSource(current.filePath, input.slug, false), updatedAt)
       : null;
-    writeSettingsSkill(userDataDir, botId, skillDir,
-      patched ?? renderBotSkillFile({ ...normalizeBotSkillWriteInput(input, current?.slug), updatedAt }),
-      settingsSkillAnchor(userDataDir, current?.enabled !== false, access), access.assertWritable);
+    trackManualTeammateWriteSync({ botId, workspace: access.workspace }, () => {
+      writeSettingsSkill(userDataDir, botId, skillDir,
+        patched ?? renderBotSkillFile({ ...normalizeBotSkillWriteInput(input, current?.slug), updatedAt }),
+        settingsSkillAnchor(userDataDir, current?.enabled !== false, access), access.assertWritable);
+    });
   });
 }
 
@@ -522,8 +532,10 @@ export async function seedBotSkillIfMissing(
   assertWritable?.();
   const filePath = path.join(skillDir, 'SKILL.md');
   try {
-    await fs.writeFile(filePath, renderBotSkillFile(normalized), { encoding: 'utf8', flag: 'wx' });
-    invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
+    await trackManualTeammateWrite({ botId }, async () => {
+      await fs.writeFile(filePath, renderBotSkillFile(normalized), { encoding: 'utf8', flag: 'wx' });
+      invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
+    });
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException)?.code !== 'EEXIST') throw cause;
     const raced = await readBotSkill(userDataDir, botId, normalized.slug);
@@ -601,16 +613,18 @@ export async function saveBotSkillSource(userDataDir: string, botId: string, slu
     const previous = await readBotSkill(userDataDir, botId, slug);
     if (options.expectedUpdatedAt !== undefined && (previous?.updatedAt ?? null) !== options.expectedUpdatedAt)
       throw new BotSkillStoreError('INVALID_ARGS', 'Skill changed during review');
-    await ensureLayout(userDataDir, botId);
-    const enabled = options.enabled ?? previous?.enabled !== false;
-    const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
-    if (previous && (previous.enabled !== false) !== enabled) {
-      await fs.mkdir(path.dirname(skillDir), { recursive: true });
-      await fs.rename(resolveSkillDir(userDataDir, botId, slug, !enabled), skillDir);
-    }
-    await fs.mkdir(skillDir, { recursive: true });
-    await fs.writeFile(path.join(skillDir, 'SKILL.md'), source, 'utf8');
-    invalidateBotSkillCaches(key);
+    await trackManualTeammateWrite({ botId }, async () => {
+      await ensureLayout(userDataDir, botId);
+      const enabled = options.enabled ?? previous?.enabled !== false;
+      const skillDir = resolveSkillDir(userDataDir, botId, slug, enabled);
+      if (previous && (previous.enabled !== false) !== enabled) {
+        await fs.mkdir(path.dirname(skillDir), { recursive: true });
+        await fs.rename(resolveSkillDir(userDataDir, botId, slug, !enabled), skillDir);
+      }
+      await fs.mkdir(skillDir, { recursive: true });
+      await fs.writeFile(path.join(skillDir, 'SKILL.md'), source, 'utf8');
+      invalidateBotSkillCaches(key);
+    });
   });
   skillWrites.set(key, pending);
   try { await pending; }
@@ -632,8 +646,11 @@ export async function applyBotSkillFiles(userDataDir: string, botId: string, slu
   const pending = (skillWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
     const previous = await readBotSkill(userDataDir, botId, slug);
     if (!previous) return [];
-    const missing = await applySkillFolderFiles(resolveSkillDir(userDataDir, botId, slug, previous.enabled !== false), files, fetch, options);
-    invalidateBotSkillCaches(key);
+    const missing = await trackManualTeammateWrite({ botId }, async () => {
+      const result = await applySkillFolderFiles(resolveSkillDir(userDataDir, botId, slug, previous.enabled !== false), files, fetch, options);
+      invalidateBotSkillCaches(key);
+      return result;
+    });
     return missing;
   });
   skillWrites.set(key, pending);
@@ -651,16 +668,18 @@ export async function setBotSkillEnabled(userDataDir: string, botId: string, slu
     if ((previous.enabled !== false) === enabled) return;
     const skillDir = settingsSkillDir(userDataDir, botId, slug, enabled, access);
     const source = settingsSkillDir(userDataDir, botId, slug, !enabled, access);
-    if (access?.assertWritable) {
-      access.assertWritable();
-      mkdirSync(path.dirname(skillDir), { recursive: true });
-      recordBotSkillTouch(path.dirname(skillDir), slug);
-      renameSync(source, skillDir);
-    } else {
-      await fs.mkdir(path.dirname(skillDir), { recursive: true });
-      await fs.rename(source, skillDir);
-    }
-    invalidateBotSkillCaches(key);
+    await trackManualTeammateWrite({ botId, workspace: access?.workspace }, async () => {
+      if (access?.assertWritable) {
+        access.assertWritable();
+        mkdirSync(path.dirname(skillDir), { recursive: true });
+        recordBotSkillTouch(path.dirname(skillDir), slug);
+        renameSync(source, skillDir);
+      } else {
+        await fs.mkdir(path.dirname(skillDir), { recursive: true });
+        await fs.rename(source, skillDir);
+      }
+      invalidateBotSkillCaches(key);
+    });
   });
 }
 
@@ -674,16 +693,18 @@ async function writeBotSkill(
   if (input.expectedUpdatedAt !== undefined && (previous?.updatedAt ?? null) !== input.expectedUpdatedAt)
     throw new BotSkillStoreError('INVALID_ARGS', 'Skill changed during review');
   const created = !previous;
-  await ensureLayout(userDataDir, botId);
   const skillDir = resolveSkillDir(userDataDir, botId, slug, previous?.enabled !== false);
-  await fs.mkdir(skillDir, { recursive: true });
   const filePath = path.join(skillDir, 'SKILL.md');
-  await fs.writeFile(
-    filePath,
-    renderBotSkillFile({ slug, name, description, updatedAt, body }),
-    'utf8',
-  );
-  invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
+  await trackManualTeammateWrite({ botId }, async () => {
+    await ensureLayout(userDataDir, botId);
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      filePath,
+      renderBotSkillFile({ slug, name, description, updatedAt, body }),
+      'utf8',
+    );
+    invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
+  });
   return {
     record: { slug, name, description, updatedAt, body, dirPath: skillDir, filePath, ...(previous?.enabled === false ? { enabled: false } : {}) },
     created,
@@ -777,7 +798,7 @@ export async function importBotSkillDirectory(userDataDir: string, botId: string
       const source = await fs.readFile(entry, 'utf8');
       await fs.writeFile(entry, projectStandard.layer(source));
       assertOwner();
-      if (publishOverStarter(userDataDir, resolveSkillDir(userDataDir, botId, slug, true), target, temporary, projectStandard.standard)) {
+      if (trackManualTeammateWriteSync({ botId }, () => publishOverStarter(userDataDir, resolveSkillDir(userDataDir, botId, slug, true), target, temporary, projectStandard.standard))) {
         invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
         return;
       }
@@ -788,8 +809,10 @@ export async function importBotSkillDirectory(userDataDir: string, botId: string
     }
     assertOwner();
     try {
-      await fs.rename(temporary, target);
-      invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
+      await trackManualTeammateWrite({ botId }, async () => {
+        await fs.rename(temporary, target);
+        invalidateBotSkillCaches(botSkillRootDir(userDataDir, botId));
+      });
     }
     catch (error) {
       if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
@@ -850,8 +873,10 @@ export async function deleteBotSkill(
       if (normalizeBotSkillSlug(slug) !== slug) throw new BotSkillStoreError('NOT_FOUND', 'Skill does not exist');
     }
     assertWritable();
-    recordBotSkillTouch(path.dirname(existing ?? slots[0]), slug, existing);
-    invalidateBotSkillCaches(root);
+    trackManualTeammateWriteSync({ botId, workspace: access?.workspace }, () => {
+      recordBotSkillTouch(path.dirname(existing ?? slots[0]), slug, existing);
+      invalidateBotSkillCaches(root);
+    });
     return !!existing;
   });
 }

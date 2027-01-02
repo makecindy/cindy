@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { startLocalStallWork, startStallWork } from '@/debug/stallWork';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
@@ -45,6 +46,38 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  it('attributes synchronous sidebar index construction without RPC time', async () => {
+    let now = 0;
+    const readClock = vi.fn(() => now);
+    const automaticClock = vi.fn(() => now);
+    const automatic = startStallWork(automaticClock);
+    const local = startLocalStallWork(readClock);
+    const invoke: RemoteInvoke = async <T,>() => {
+      now += 7_000;
+      const returnedAt = now;
+      return { runs: [{
+        scheduleId: 'schedule', runId: 'run', sessionId: 'session', status: 'running',
+        get scheduleName() {
+          now = returnedAt + 4_000;
+          return 'schedule';
+        },
+      }] } as T;
+    };
+    try {
+      const index = await loadLightweightSessionScheduleIndex('device', invoke);
+      expect(index.get('session')?.scheduleId).toBe('schedule');
+      expect(local.takePhase(true)).toEqual({ phase: 'schedule_index', phaseMs: 4_000 });
+      local.stop();
+      readClock.mockClear();
+      await loadLightweightSessionScheduleIndex('device', invoke);
+      expect(readClock).not.toHaveBeenCalled();
+      expect(automaticClock).not.toHaveBeenCalled();
+    } finally {
+      local.stop();
+      automatic.stop();
+    }
+  });
+
   it.each([false, true])('refreshes a stale history index at recovery before the event window ends (queued=%s)', async (queued) => {
     vi.useFakeTimers();
     resetScheduleIndexThrottleForTesting();
@@ -1322,6 +1355,88 @@ describe('reusing the schedule list while only runs change', () => {
     await first;
     expect([...(await load()).keys()]).toEqual(['task-2']);
     expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the next run time when an archived run row also describes the schedule', async () => {
+    resetScheduleIndexThrottleForTesting();
+    const device = 'archived-row-overlay';
+    let runs: unknown[] = [];
+    const listSidebarIndexRuns = vi.fn(async () => ({ runs }));
+    const maker = {
+      schedule: {
+        list: async () => [{ id: 's1', name: 'Follow PR', status: 'active', nextFireAt: 5_000 }],
+        listSidebarIndexRuns,
+        get: async (id: string) => ({ id, name: 'Follow PR', status: 'active', nextFireAt: 5_000 }),
+      },
+    } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+    await loadSessionScheduleIndex(maker, { definitionsDeviceId: device });
+    runs = [
+      {
+        runId: 'r-old', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+        sessionId: 'old-archive', status: 'success', firedAt: 100, readAt: 100,
+      },
+      {
+        runId: 'r-new', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+        sessionId: 'task-1', status: 'success', firedAt: 200, nextFireAt: 5_000,
+      },
+    ];
+    const index = await loadSessionScheduleIndex(maker, { definitionsDeviceId: device });
+    expect(index.get('task-1')?.nextFireAt).toBe(5_000);
+    expect(index.get('old-archive')?.nextFireAt).toBe(5_000);
+  });
+
+  it('freshens the next run time from a later run row after an archived row', async () => {
+    resetScheduleIndexThrottleForTesting();
+    const device = 'archived-row-then-active';
+    let runs: unknown[] = [];
+    const list = vi.fn(async () => [
+      { id: 's1', name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 1_000 },
+    ]);
+    const maker = {
+      schedule: {
+        list,
+        listSidebarIndexRuns: async () => ({ runs }),
+        get: async (id: string) => ({
+          id, name: 'Follow PR', status: 'active', targetSessionId: 'task-1', nextFireAt: 5_000,
+        }),
+      },
+    } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+    const first = await loadSessionScheduleIndex(maker, { definitionsDeviceId: device });
+    expect(first.get('task-1')?.nextFireAt).toBe(1_000);
+    runs = [
+      {
+        runId: 'r-old', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+        sessionId: 'old-archive', status: 'success', firedAt: 100, readAt: 100,
+      },
+      {
+        runId: 'r-new', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+        sessionId: 'task-1', status: 'success', firedAt: 200, nextFireAt: 5_000,
+      },
+    ];
+    const index = await loadSessionScheduleIndex(maker, { definitionsDeviceId: device });
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(index.get('task-1')?.nextFireAt).toBe(5_000);
+    expect(index.get('task-1')?.autoRuns).toEqual([{ scheduleId: 's1', nextFireAt: 5_000 }]);
+  });
+
+  it('freshens the next run time after a completed run when an archived row also describes the schedule', async () => {
+    const host = setup();
+    await host.load();
+    await event({ type: 'completed', scheduleId: 's1', runId: 'r1', sessionId: 'task-1' });
+    host.setRuns([
+      {
+        runId: 'r-old', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+        sessionId: 'old-archive', status: 'success', firedAt: 100, readAt: 100,
+      },
+      {
+        runId: 'r1', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+        sessionId: 'task-1', status: 'success', firedAt: 900, nextFireAt: 5_000,
+      },
+    ]);
+    const index = await host.load();
+    expect(index.get('task-1')?.nextFireAt).toBe(5_000);
+    expect(index.get('task-1')?.autoRuns).toEqual([{ scheduleId: 's1', nextFireAt: 5_000 }]);
+    expect(host.count('maker:schedule:list')).toBe(1);
   });
 });
 

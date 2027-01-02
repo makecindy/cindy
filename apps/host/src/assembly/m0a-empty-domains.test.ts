@@ -102,6 +102,7 @@ test('provider writes share one admin until the settings source or queue changes
     broadcastProviderChanged() { notified.push(id); },
     broadcastReferenceModelPricingChanged() {},
     withAvailabilityPolicyMutation: <T>(_: string, run: () => Promise<T>) => run(),
+    stageClearRemoteProviderAccess: () => () => true,
   });
   const ports = { hostProviderSettings: settings('first') } as WriterSource & { hostProviderSettings: ReturnType<typeof settings> };
   const first = providerWriters(ports);

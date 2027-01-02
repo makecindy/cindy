@@ -2,8 +2,8 @@ import { realpathSync } from 'node:fs';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { HOOK_CONTROL_EVENT } from '../../../desktop/src/shared/hookControlIpc.js';
 import { createHostBotLifecycleResources } from '../agent/m8/botLifecycleResources.js';
+import { RECENT_WORKDIRS_CHANGED_CHANNEL } from '../agent/session-move.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import { BOT_PROFILES_RESULT_FIELDS } from '../ipc-bindings/bot-profiles.js';
@@ -98,13 +98,11 @@ function captureBindings(ctx: HostAssemblyContext) {
 
 function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
   return (args, request) => {
-    const input = args[0];
-    const action = input && typeof input === 'object' ? (input as { action?: unknown }).action : undefined;
-    if (action === 'delete')
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Deleting a companion is not available on this computer yet');
     const writer = ctx.botRecordsWriter;
-    const unavailable = (): never => throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion lifecycle step unavailable');
+    const { lifecycle: steps } = writer;
     const ownerStamp = { ...request.owner };
+    const recentProjectChanged = (dir: string) =>
+      ctx.publish({ type: 'plugin_push', channel: RECENT_WORKDIRS_CHANGED_CHANNEL, payload: { path: dir }, ownerStamp });
     return createHostBotLifecycleResources({
       ...ctx.localDbAdmission, profileDir: ctx.profileDir, admission: () => writer.lease(),
       documentRole: document => document === request.callerDocument ? 'other' : null,
@@ -112,12 +110,15 @@ function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
       closeTask: (id, check) => { check(); return writer.lifecycle.closeTask(id); },
       withTaskInputSuspended: (ids, work) => writer.lifecycle.withTaskInputSuspended(ids, work),
       restartRuntime: (id, check) => writer.lifecycle.restart(id, check),
-      tasksChanged: unavailable,
-      captureAssignments: () => writer.lifecycle.captureAssignments(payload =>
-        ctx.publish({ type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED, payload, ownerStamp })),
-      prepareImportDeletion: unavailable, retireCompanion: unavailable,
+      tasksChanged: steps.tasksChanged,
+      finishRemovedTasks: (states, recycleWorktrees, check) => steps.finishRemovedTasks(request, states, recycleWorktrees, check),
+      captureConnections: steps.captureConnections, prepareImportDeletion: steps.prepareImportDeletion, closeMemory: steps.closeMemory,
+      retireCompanion: (id, _check, options) => steps.retireCompanion(id, options?.keepLocalProject === true),
       captureSchedules: () => writer.lifecycle.captureSchedules(),
-      finishEnvironmentRemoval: unavailable, removeRecentProject: unavailable, removeWallpaper: unavailable,
+      finishEnvironmentRemoval: steps.finishEnvironmentRemoval,
+      async removeRecentProject(dir, check) { if (await steps.removeRecentProject(dir, check)) recentProjectChanged(dir); },
+      notifyRecentProjectChanged: recentProjectChanged,
+      removeWallpaper: id => steps.removeWallpaper(request, id),
       broadcastBotLifecycleChanged: payload => ctx.publish({ type: 'plugin_push', channel: lifecycleChanged, payload, ownerStamp }),
       broadcastBotRemoteResourceChanged: () => ctx.publish({ type: 'companion_roster_changed', ownerStamp }),
       log: writer.log,

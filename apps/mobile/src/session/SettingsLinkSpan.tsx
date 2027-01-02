@@ -25,7 +25,7 @@ export function useOpenSettingsLink(target: SettingsNavigationTarget): () => voi
       const { devices } = await readDeviceList();
       const device = devices.find(item => item.deviceId === target.deviceId);
       if (!device) throw new Error('SETTINGS_DEVICE_UNAVAILABLE');
-      await navigateRemoteSettings(target, invoke, () => push({ pathname: '/devices/desktop/[deviceId]', params: { deviceId: target.deviceId, name: device.name } }));
+      await navigateRemoteSettings(target, invoke, () => { push({ pathname: '/devices/desktop/[deviceId]', params: { deviceId: target.deviceId, name: device.name } }); });
     })().catch(() => Alert.alert(t('settings.navigation.unavailable'))).finally(() => { busy.current = false; });
   };
 }

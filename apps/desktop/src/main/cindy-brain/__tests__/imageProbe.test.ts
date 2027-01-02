@@ -45,6 +45,8 @@ describe('probeImageSize', () => {
     b[23] = (packed >> 16) & 0xff;
     b[24] = (packed >> 24) & 0xff;
     expect(probeImageSize(b)).toEqual({ width: 1024, height: 768 });
+    expect(probeImageSize(b.subarray(0, 25))).toEqual({ width: 1024, height: 768 });
+    expect(probeImageSize(b.subarray(0, 24))).toBeNull();
   });
 
   it('webp VP8X(扩展):3 字节 canvas-1 宽高', () => {

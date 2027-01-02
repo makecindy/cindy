@@ -24,7 +24,7 @@ const inert = Object.fromEntries([
   ['features/provider-share/ProviderShareGlobalHost', 'ProviderShareGlobalHost'],
   ['features/relay-share/RelayShareGlobalHost', 'RelayShareGlobalHost'],
   ['components/sidebar/UpdateBanner', 'FloatingUpdateBanner'],
-  ['components/sidebar/MobileDownloadDialog', 'MobileDownloadDialog'],
+  ['components/sidebar/MobileDownloadDialog', 'MobileDownloadDialog,resolveMobileDownloadUrl'],
   ['components/auth/LegalTermsUpdateGate', 'LegalTermsUpdateGate'],
   ['hooks/usePendingAlertAttention', 'usePendingAlertAttention,noteSessionTurnStartedForAlerts,refreshPendingAlerts'],
   ['hooks/useCorruptionRestoredToast', 'useCorruptionRestoredToast'],
@@ -77,7 +77,7 @@ export default {
       }`,
   },
   cases: {
-    'companion-switch': { about: 'Already visible global plugin keeps its width across a read-only companion handoff' },
+    'companion-switch': { about: 'Visible global plugin keeps its width during local and remote companion verification' },
     'companion-switch-right': {
       about: 'Already visible right-docked global plugin main view (default side) keeps its width across a read-only companion handoff',
       storage: { 'right-tabs-preferred-width:partner': '420' },
@@ -110,6 +110,16 @@ export default {
       assert.equal(await width(), initial);
       assert.equal(await panel.locator('xpath=ancestor::*[@inert]').count(), 0);
       await page.getByRole('button', { name: '完成核验' }).click();
+      assert.equal(await width(), initial);
+      await page.getByRole('button', { name: '切换远端伙伴' }).click();
+      await page.getByText('远端伙伴 · 正在核验，只读').waitFor();
+      await ui.capture('remote-verification');
+      if (ui.role === 'after') {
+        assert.equal(await width(), initial);
+        assert.equal(await panel.locator('xpath=ancestor::*[@inert]').count(), 0);
+      }
+      await page.getByRole('button', { name: '完成核验' }).click();
+      await panel.waitFor({ state: 'visible' });
       assert.equal(await width(), initial);
       await page.getByRole('button', { name: '离开对话' }).click();
       await page.waitForFunction(() => document.querySelector('[data-tab-group="left"]')?.closest('[inert]') != null);

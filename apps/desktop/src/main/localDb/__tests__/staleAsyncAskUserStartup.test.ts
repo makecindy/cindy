@@ -6,16 +6,17 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+  info: vi.fn(),
   acquireLease: vi.fn(),
   runPolicy: vi.fn(async () => ({ ready: true, compatibility: null })),
   loadVec: vi.fn(() => ({ loaded: false, error: 'disabled' })),
 }));
 
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: h.info, warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: h.info, warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../schemaMigrationLease', () => ({
   acquireSchemaStartupLease: h.acquireLease,
@@ -48,6 +49,7 @@ import * as schema from '../schema';
 import {
   cancelPendingAsyncAskUserByRequestId,
   reconcileStaleAsyncAskUserRows,
+  reconcileStaleAsyncAskUserRowsAtStartup,
 } from '../staleAsyncAskUserReconcile';
 
 function initSchemaWithAuthorityIndex(db: Database.Database): void {
@@ -244,6 +246,133 @@ describe('stale async ask_user startup lease ordering and query plan', () => {
       expect(plans).toHaveLength(1);
       expect(plans[0]!.detail).toContain('idx_messages_session_authority');
       expect(plans[0]!.detail).not.toContain('idx_messages_session_created');
+    } finally {
+      db.close();
+    }
+  });
+
+  const indexes = ['idx_messages_session_authority', 'idx_messages_session_visible'];
+
+  function seedEveryCardKind(db: Database.Database): string[] {
+    const insert = db.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const expected: string[] = [];
+    const add = (id: string, role: string, content: unknown, rewindAt: number | null = null, createdAt = 1000) => {
+      for (const session of ['s1', 's2']) {
+        insert.run(`${session}-${id}`, id, session, role, typeof content === 'string' ? content : JSON.stringify(content), null, createdAt, rewindAt);
+      }
+    };
+    const stale = (id: string, content: Record<string, unknown>, createdAt?: number) => {
+      add(id, 'ask_user', { status: 'pending', answers: null, ...content }, null, createdAt);
+      expected.push(`s1-${id}`, `s2-${id}`);
+    };
+    db.transaction(() => {
+      for (let i = 0; i < 40; i += 1) {
+        add(`user-${i}`, 'user', { text: 'hi', status: 'pending', delivery: 'async' });
+        add(`assistant-${i}`, 'assistant', { text: 'ok', status: 'pending', delivery: 'async' });
+        if (i % 8 === 0) stale(`same-time-${i}`, { requestId: `r-${i}`, delivery: 'async' });
+      }
+      stale('by-prefix', { requestId: 'async-question:1' }, 1);
+      stale('by-codex', { requestId: 'codex:conn:async:turn:item' }, 9_000_000_000_000);
+      add('blocking', 'ask_user', { requestId: 'sync-1', status: 'pending' });
+      add('answered', 'ask_user', { requestId: 'r-a', delivery: 'async', status: 'answered', answers: { q: 'yes' } });
+      add('cancelled', 'ask_user', { requestId: 'r-c', delivery: 'async', status: 'cancelled', answers: {} });
+      add('rewound', 'ask_user', { requestId: 'r-w', delivery: 'async', status: 'pending' }, 2000);
+      add('bad-json', 'ask_user', '{not-json');
+      add('plan', 'plan_review', { requestId: 'r-p', delivery: 'async', status: 'pending' });
+      add('tool', 'tool_result', { requestId: 'r-t', delivery: 'async', status: 'pending' });
+    })();
+    return expected.sort();
+  }
+
+  it.each([
+    ['both indexes', [], false],
+    ['both indexes and fresh statistics', [], true],
+    ['no authority index', [indexes[0]!], false],
+    ['no visible index', [indexes[1]!], false],
+    ['neither index', indexes, false],
+  ])('cancels exactly the cards the full predicate selects with %s', (_name, missing, analyzed) => {
+    const db = new Database(':memory:');
+    try {
+      initSchemaWithAuthorityIndex(db);
+      for (const name of missing) db.exec(`DROP INDEX ${name}`);
+      const expected = seedEveryCardKind(db);
+      if (analyzed) db.exec('ANALYZE');
+      const selectStale = db.prepare(`
+        SELECT id FROM messages NOT INDEXED
+        WHERE role = 'ask_user' AND rewind_at IS NULL AND json_valid(content)
+          AND json_extract(content, '$.status') = 'pending'
+          AND (json_extract(content, '$.delivery') = 'async'
+            OR json_extract(content, '$.requestId') GLOB 'async-question:*'
+            OR json_extract(content, '$.requestId') GLOB 'codex:*:async:*')
+        ORDER BY id`).pluck();
+      expect(selectStale.all()).toEqual(expected);
+      const rows = () => (db.prepare('SELECT * FROM messages ORDER BY id').all() as Array<{ id: string; content: string; agent_meta: string | null }>)
+        .map((row) => ({ ...row, agent_meta: row.agent_meta && JSON.parse(row.agent_meta) as unknown }));
+      const before = rows();
+
+      expect(reconcileStaleAsyncAskUserRows(db, 1234)).toBe(expected.length);
+      expect(rows()).toEqual(before.map((row) => expected.includes(row.id) ? {
+        ...row,
+        content: JSON.stringify({ ...JSON.parse(row.content), status: 'cancelled', answers: {} }),
+        agent_meta: { autoReviewUserText: { acceptedAt: 1234, text: '' } },
+      } : row));
+      expect(reconcileStaleAsyncAskUserRows(db, 5678)).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([true, false])('never loads user messages from the table to find stale cards (analyzed: %s)', (analyzed) => {
+    const db = new Database(':memory:');
+    try {
+      initSchemaWithAuthorityIndex(db);
+      const insert = db.prepare(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, '{}', ?)",
+      );
+      db.transaction(() => {
+        for (let i = 0; i < 20_000; i += 1) {
+          const role = i % 50 === 0 ? 'user' : i % 50 === 1 ? 'assistant' : 'tool_result';
+          insert.run(`m-${i}`, `m-${i}`, `s${i % 50}`, role, i);
+        }
+      })();
+      insertAsyncPending(db, 'ask-1', 'async-1', 30_000);
+      if (analyzed) db.exec('ANALYZE');
+      const statements: string[] = [];
+      const prepare = db.prepare.bind(db);
+      db.prepare = ((sql: string) => {
+        statements.push(sql);
+        return prepare(sql);
+      }) as Database.Database['prepare'];
+      expect(reconcileStaleAsyncAskUserRows(db, 1234)).toBe(1);
+      const update = statements.find((sql) => /^\s*UPDATE\b/.test(sql))!;
+
+      const plan = (prepare(`EXPLAIN QUERY PLAN ${update}`).all(1234) as Array<{ detail: string }>).map(({ detail }) => detail);
+      expect(plan).toContainEqual(expect.stringMatching(/^SEARCH messages USING INTEGER PRIMARY KEY/));
+      expect(plan).toContainEqual(expect.stringMatching(/^SEARCH visible USING INDEX idx_messages_session_visible \(session_id=\? AND created_at=\? AND rowid=\?\)/));
+      const { rootpage } = prepare("SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'messages'").get() as { rootpage: number };
+      const program = prepare(`EXPLAIN ${update}`).all(1234) as Array<{ opcode: string; p1: number; p2: number }>;
+      const cursorsOn = (...opcodes: string[]) => program.filter(({ opcode, p2 }) => opcodes.includes(opcode) && p2 === rootpage).map(({ p1 }) => p1);
+      const columnReads = new Set(program.filter(({ opcode }) => opcode === 'Column').map(({ p1 }) => p1));
+      const updated = cursorsOn('OpenWrite');
+      expect(updated).toHaveLength(1);
+      expect(new Set(cursorsOn('OpenRead')).size).toBe(3);
+      expect(cursorsOn('OpenRead').filter((cursor) => columnReads.has(cursor))).toEqual(updated);
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([['finds cards', 1], ['finds nothing', 0]])('logs how long startup reconciliation took when it %s', (_name, cards) => {
+    const db = new Database(':memory:');
+    try {
+      initSchemaWithAuthorityIndex(db);
+      if (cards) insertAsyncPending(db, 'ask-1', 'async-1');
+      reconcileStaleAsyncAskUserRowsAtStartup(db);
+      expect(h.info.mock.calls.map(([line]) => JSON.parse(line as string))).toEqual([
+        { event: 'localDb.reconcile.staleAsyncAskUser.cleared', cleared: cards, elapsedMs: expect.any(Number) },
+      ]);
     } finally {
       db.close();
     }

@@ -303,3 +303,21 @@ it('names the host as the limit when it cannot reach other computers, and keeps 
     ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('Update it and retry'),
   });
 });
+
+it('queries local or remote sparse profiles within account access without passing a local path to a peer', async () => {
+  const f = fixture();
+  const list = f.tools.listWorktreeSparseProfiles!;
+  const caller = { callerSessionId: 'task', workingDir: 'relative' };
+  await expect(list(caller)).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  await expect(list({ ...caller, device: 'remote' })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  expect(f.invokeRemote).not.toHaveBeenCalled();
+  const input = { ...caller, device: 'remote', repoDir: '/repo' };
+  const profile = { id: 'docs', pathCount: 1, sparsePaths: ['docs'], skipLfsSmudge: true };
+  f.invokeRemote.mockResolvedValueOnce({ ok: true, result: { profiles: [profile], defaultProfile: 'docs' } });
+  await expect(list(input)).resolves.toEqual({ ok: true, profiles: [profile], defaultProfile: 'docs' });
+  expect(f.invokeRemote).toHaveBeenCalledWith('remote', 'worktree:list-sparse-profiles', [{ baseRepo: '/repo', includeDetails: true }], { preSend: expect.any(Function) });
+  f.invokeRemote.mockResolvedValueOnce({ ok: true, result: { profiles: [{ id: 'old', pathCount: 1 }] } });
+  await expect(list(input)).resolves.toEqual({ ok: true, profiles: [{ id: 'old', pathCount: 1 }] });
+  f.invokeRemote.mockResolvedValueOnce({ ok: true, result: { profiles: [{ ...profile, pathCount: 2 }] } });
+  await expect(list(input)).resolves.toMatchObject({ ok: false, errorCode: 'REMOTE_UNAVAILABLE' });
+});

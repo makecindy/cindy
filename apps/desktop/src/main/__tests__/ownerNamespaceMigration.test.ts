@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { dataOwnerStorageKey } from '../appSessionState.js';
+import { setHostClientMode } from '../host-client-mode.js';
 import {
   acknowledgeRecoveredLegacyGhosts,
   claimLegacyOwnerNamespace,
@@ -3087,6 +3088,23 @@ describe('hasLegacyOwnerNamespaceClaim', () => {
       JSON.stringify({ version: 1, ownerKey: dataOwnerStorageKey('cloud-a'), complete: true }),
     );
     expect(hasLegacyOwnerNamespaceClaim('cloud-a', root)).toBe(true);
+  });
+
+  it('never treats the profile as its own while a window is connected to the background service', async () => {
+    const root = await tempRoot();
+    await fs.writeFile(
+      path.join(root, __testing.CLAIM_MARKER),
+      JSON.stringify({ version: 1, ownerKey: dataOwnerStorageKey('cloud-a'), complete: true }),
+    );
+    const answers = () => [hasExclusiveSharedLegacyUserDataAccess(root), hasLegacyOwnerNamespaceClaim('cloud-a', root)];
+    expect(answers()).toEqual([true, true]);
+    setHostClientMode(true);
+    try {
+      expect(answers()).toEqual([false, false]);
+    } finally {
+      setHostClientMode(false);
+    }
+    expect(answers()).toEqual([true, true]);
   });
 
   it('distinguishes another owner claim even while that claim is incomplete', async () => {

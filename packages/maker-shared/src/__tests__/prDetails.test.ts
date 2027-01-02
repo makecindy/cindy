@@ -64,7 +64,11 @@ describe('normalizePrChecks', () => {
   it('只排除同一工作流中被取代的检查组，保留新组内的同名运行', () => {
     const check = (databaseId: number, suiteId: number, workflowId: number, conclusion: string) => ({
       ...run('shard', 'COMPLETED', conclusion, { databaseId }),
-      checkSuite: { databaseId: suiteId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: workflowId, name: 'CI' } } },
+      checkSuite: {
+        databaseId: suiteId,
+        app: { slug: 'github-actions' },
+        workflowRun: { event: 'pull_request', workflow: { databaseId: workflowId, name: 'CI' } },
+      },
     });
     expect(normalizePrChecks(ref, [
       check(1, 10, 100, 'CANCELLED'),
@@ -73,6 +77,76 @@ describe('normalizePrChecks', () => {
       check(4, 12, 101, 'FAILURE'),
     ]).map(({ id, state }) => [id, state])).toEqual([
       ['run-shard-4', 'failed'], ['run-shard-2', 'passed'], ['run-shard-3', 'skipped'],
+    ]);
+  });
+
+  it('按触发事件区分同一工作流的同名检查，不让不同事件互相覆盖，并保留同事件重跑与第三方去重', () => {
+    const actionCheck = (
+      databaseId: number,
+      suiteId: number,
+      conclusion: string,
+      event?: string | null,
+    ) => ({
+      ...run('test', 'COMPLETED', conclusion, { databaseId }),
+      checkSuite: {
+        databaseId: suiteId,
+        app: { slug: 'github-actions' },
+        workflowRun: {
+          ...(event !== undefined ? { event } : {}),
+          workflow: { databaseId: 100, name: 'CI' },
+        },
+      },
+    });
+    const thirdPartyCheck = (databaseId: number, suiteId: number, slug: string, conclusion: string) => ({
+      ...run('coverage', 'COMPLETED', conclusion, { databaseId }),
+      checkSuite: { databaseId: suiteId, app: { slug } },
+    });
+
+    expect(normalizePrChecks(ref, [
+      actionCheck(1, 10, 'FAILURE', 'push'),
+      actionCheck(2, 11, 'SUCCESS', 'pull_request'),
+    ]).map(({ id, state }) => [id, state])).toEqual([
+      ['run-test-1', 'failed'],
+      ['run-test-2', 'passed'],
+    ]);
+
+    expect(normalizePrChecks(ref, [
+      actionCheck(1, 10, 'FAILURE', 'pull_request'),
+      actionCheck(2, 11, 'SUCCESS', 'push'),
+    ]).map(({ id, state }) => [id, state])).toEqual([
+      ['run-test-1', 'failed'],
+      ['run-test-2', 'passed'],
+    ]);
+
+    expect(normalizePrChecks(ref, [
+      actionCheck(1, 10, 'FAILURE', 'push'),
+      actionCheck(2, 11, 'FAILURE', 'pull_request'),
+      actionCheck(3, 12, 'SUCCESS', 'pull_request'),
+      actionCheck(4, 13, 'SUCCESS', 'push'),
+    ]).map(({ id, state }) => [id, state])).toEqual([
+      ['run-test-3', 'passed'],
+      ['run-test-4', 'passed'],
+    ]);
+
+    expect(normalizePrChecks(ref, [
+      actionCheck(1, 10, 'FAILURE', undefined),
+      actionCheck(2, 11, 'SUCCESS', undefined),
+      actionCheck(3, 12, 'FAILURE', null),
+      actionCheck(4, 13, 'SUCCESS', ''),
+    ]).map(({ id, state }) => [id, state])).toEqual([
+      ['run-test-1', 'failed'],
+      ['run-test-3', 'failed'],
+      ['run-test-2', 'passed'],
+      ['run-test-4', 'passed'],
+    ]);
+
+    expect(normalizePrChecks(ref, [
+      thirdPartyCheck(1, 10, 'codecov', 'FAILURE'),
+      thirdPartyCheck(2, 11, 'codecov', 'SUCCESS'),
+      thirdPartyCheck(3, 12, 'sonarcloud', 'FAILURE'),
+    ]).map(({ id, state }) => [id, state])).toEqual([
+      ['run-coverage-3', 'failed'],
+      ['run-coverage-2', 'passed'],
     ]);
   });
   it('排除被新一轮 PR 工作流替代的已取消任务，即使任务运行名称变化', () => {
@@ -121,7 +195,11 @@ describe('normalizePrChecks', () => {
     const attempt = (id: number, workflow: number, conclusion: string) =>
       run('verify', 'COMPLETED', conclusion, {
         databaseId: id,
-        checkSuite: { databaseId: id, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: workflow } } },
+        checkSuite: {
+          databaseId: id,
+          app: { slug: 'github-actions' },
+          workflowRun: { event: 'pull_request', workflow: { databaseId: workflow } },
+        },
       });
     const checks = normalizePrChecks(ref, [
       attempt(1, 10, 'CANCELLED'), attempt(2, 10, 'TIMED_OUT'), attempt(3, 11, 'FAILURE'),
@@ -278,7 +356,11 @@ describe('readPrDetails', () => {
   it('only discounts superseded runs, never missing or malformed rows', async () => {
     const attempt = (databaseId: number, conclusion: string) => run('verify', 'COMPLETED', conclusion, {
       databaseId,
-      checkSuite: { databaseId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: 7 } } },
+      checkSuite: {
+        databaseId,
+        app: { slug: 'github-actions' },
+        workflowRun: { event: 'pull_request', workflow: { databaseId: 7 } },
+      },
     });
     const attempts = [attempt(1, 'CANCELLED'), attempt(2, 'SUCCESS')];
     const read = (items: unknown[]) => readPrDetails(ref, ['checks'], async () => ({ ok: true, items, has_more: false }));

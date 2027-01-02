@@ -28,12 +28,21 @@ export class HostSessionMissingError extends Error {
 }
 
 export class HostRefreshDeferredError extends Error {
-  /** @param {string} message @param {{retryAt?: number, networkFailure?: boolean}} [options] */
+  /** @param {string} message @param {{retryAt?: number, networkFailure?: boolean, status?: number}} [options] */
   constructor(message, options = {}) {
     super(message);
     this.name = 'HostRefreshDeferredError';
     this.retryAt = options.retryAt;
     this.networkFailure = options.networkFailure === true;
+    this.status = options.status;
+  }
+}
+
+export class HostRefreshCommitError extends Error {
+  /** @param {string} message @param {unknown} [cause] */
+  constructor(message, cause) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = 'HostRefreshCommitError';
   }
 }
 
@@ -150,7 +159,9 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
   let current;
   try { current = store.read(LEGACY_RESOURCE_REFRESH_TOKEN_KEY); } catch { current = undefined; }
   if (current === null || current === refreshToken) return;
-  try { store.write(LEGACY_RESOURCE_REFRESH_TOKEN_KEY, refreshToken); }
+  try {
+    store.write(LEGACY_RESOURCE_REFRESH_TOKEN_KEY, refreshToken);
+  }
   catch (error) {
     console.warn('[host] auth refresh: the legacy credential file was not updated; older apps catch up at the next renewal:',
       error instanceof Error ? error.message : String(error));
@@ -171,7 +182,9 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
  *   refresh(refreshToken: string): Promise<{accessToken: string, refreshToken?: string, membership?: {id: string, passportId?: string}}>,
  *   withVaultLock<T>(task: () => T | Promise<T>): Promise<T>,
  *   buildRegion: 'cn' | 'global',
+ *   assertWritable?: () => void,
  *   sleep?: (ms: number) => Promise<void>,
+ *   signal?: AbortSignal,
  * }} deps
  * @returns {Promise<RefreshResult>}
  * @throws {HostSessionMissingError} the stored session is gone
@@ -179,6 +192,8 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
  * @throws {AuthApiError} a definitive rejection (or DEVICE_MISMATCH) of the token still stored
  */
 export async function refreshHostSession(deps) {
+  deps.assertWritable?.();
+  if (deps.signal?.aborted) throw new HostRefreshDeferredError('the renewal was cancelled');
   let raw;
   try { raw = deps.store.read(AUTH_SESSION_KEY); }
   catch { throw new HostRefreshDeferredError('the stored Cindy session cannot be read now'); }
@@ -187,31 +202,77 @@ export async function refreshHostSession(deps) {
   if (!record) throw new HostRefreshDeferredError('the stored Cindy session cannot be read now');
   const deviceId = readSessionDeviceId(raw);
   const { realm } = record;
+  deps.assertWritable?.();
+
+  const abortableSleep = (ms) => {
+    if (deps.signal?.aborted) return Promise.resolve();
+    if (deps.sleep) return deps.sleep(ms);
+    if (!deps.signal) return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise(resolve => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        deps.signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      deps.signal.addEventListener('abort', onAbort, { once: true });
+    });
+  };
 
   const run = await runRefreshWithReplacementRetry(record.refreshToken, {
-    doRefresh: token => requestRefresh(deps.refresh, token),
-    readLatestStoredTokens: () => readStoredRefreshTokenCandidates(deps.store, realm, deps.buildRegion),
+    doRefresh: token => {
+      deps.assertWritable?.();
+      if (deps.signal?.aborted) {
+        return Promise.resolve({
+          ok: false,
+          status: 0,
+          data: { error: { code: 'USER_CANCELLED' } },
+          error: new AuthApiError('USER_CANCELLED', 0, 'Authentication request was cancelled'),
+        });
+      }
+      return requestRefresh(deps.refresh, token);
+    },
+    readLatestStoredTokens: () => (deps.signal?.aborted ? [] : readStoredRefreshTokenCandidates(deps.store, realm, deps.buildRegion)),
     maxReplacementRetries: HOST_REFRESH_REPLACEMENT_RETRY_LIMIT,
-    replacementRecheck: { delaysMs: HOST_REFRESH_REPLACEMENT_RECHECK_DELAYS_MS, sleep: deps.sleep },
+    replacementRecheck: { delaysMs: HOST_REFRESH_REPLACEMENT_RECHECK_DELAYS_MS, sleep: abortableSleep },
   });
   const { result, requestedToken } = run;
   if (!result.ok) {
+    if (deps.signal?.aborted) {
+      throw new HostRefreshDeferredError('the renewal was cancelled');
+    }
     const latest = readSession(deps.store);
     if (latest?.realm !== realm || !run.rejectedTokens.includes(latest.refreshToken))
       throw new HostRefreshDeferredError('the stored session changed while renewing; that failure is not the current session\'s');
     const action = run.failureAction ?? { kind: 'transient-failure' };
     if (action.kind === 'definitive-failure' || action.kind === 'foreign-device') throw result.error;
     throw new HostRefreshDeferredError(`the renewal failed for now (${result.error?.code ?? result.status}): ${result.error?.message ?? 'no response'}`,
-      { retryAt: result.retryAt, networkFailure: result.status === 0 });
+      { retryAt: result.retryAt, networkFailure: result.status === 0, status: result.status });
   }
   const pair = result.data;
   if (!pair?.accessToken) throw new Error('refresh response contained no access token');
   const rotated = Boolean(pair.refreshToken && pair.refreshToken !== requestedToken);
   if (rotated || requestedToken !== record.refreshToken) {
-    const { owned } = await deps.withVaultLock(() => commitRenewal(deps.store, {
-      pair: { ...pair, refreshToken: pair.refreshToken || requestedToken }, realm, requestedToken, buildRegion: deps.buildRegion, deviceId,
-    }));
+    const { owned } = await deps.withVaultLock(() => {
+      try {
+        return commitRenewal(deps.store, {
+          pair: { ...pair, refreshToken: pair.refreshToken || requestedToken },
+          realm,
+          requestedToken,
+          buildRegion: deps.buildRegion,
+          deviceId,
+        });
+      } catch (error) {
+        throw new HostRefreshCommitError(
+          `failed to persist refreshed session credentials: ${error instanceof Error ? error.message : String(error)}`,
+          error,
+        );
+      }
+    });
     if (!owned) throw new HostRefreshDeferredError('another process holds the stored session now');
   }
+  deps.assertWritable?.();
   return { sessionToken: pair.accessToken, realm, rotated, replacementRetries: run.replacementRetries };
 }

@@ -6,6 +6,7 @@ export interface AgentIslandSessionPatch {
   workspaceKind?: unknown;
   hiddenAt?: unknown;
   notificationsMuted?: unknown;
+  clearedAt?: unknown;
 }
 
 export function notifyAgentIslandSessionPatch(
@@ -21,6 +22,7 @@ export function notifyAgentIslandSessionPatch(
       if (patch.notificationsMuted !== undefined) {
         service.handleNotificationMuteChanged();
       }
+      if (patch.clearedAt != null) service.forgetRestoredAwaitingQuestion(sessionId);
       const { status } = patch;
       if (status === 'active' || status === 'archived' || status === 'deleted') {
         service.handleSessionStatusChanged(sessionId, status);

@@ -360,8 +360,8 @@ describe('buildPiAgent roster prompt assembly', () => {
       expect(prompt).toContain(
         '<ghost-roster>\n{"id":"art"}\n</ghost-roster>',
       );
-      expect(prompt.match(/## User-facing plans/gu)).toHaveLength(1);
-      expect(prompt).toContain('Name the real action and visible result instead.');
+      expect(prompt).not.toContain('## User-facing plans');
+      expect(prompt).toContain('## Waiting for replies and delayed checks');
       expect(prompt).toContain('cindy_mcp_list_tools');
       expect(prompt).not.toContain('## Skill source precedence');
       expect(state.args).not.toContain('--system-prompt');

@@ -367,3 +367,40 @@ test('rebinding a session directory at the final commit dispatch boundary leaves
   assert.equal(reply.error?.code, 'PRECONDITION_FAILED');
   assert.deepEqual(f.snapshot(), before);
 });
+
+test('a pre-commit hook rejection propagates COMMIT_FAILED with stdout and stderr through Host and proxy', async t => {
+  const f = await fixture(t);
+  const hookDir = path.join(f.repo, '.git', 'hooks');
+  fs.mkdirSync(hookDir, { recursive: true });
+  const hookPath = path.join(hookDir, 'pre-commit');
+  fs.writeFileSync(hookPath, '#!/bin/sh\necho "checking staged files"\necho "lint failed in guide.md" >&2\nexit 1\n');
+  fs.chmodSync(hookPath, 0o755);
+  fs.appendFileSync(f.file, 'hook-rejected\n');
+  await f.ok('git-review:stage-file', targets('unstaged'));
+
+  const direct = await f.call('git-review:commit', { sessionId: 'task', message: 'rejected commit' });
+  assert.equal(direct.ok, false);
+  assert.equal(direct.error?.code, 'COMMIT_FAILED');
+  assert.match(direct.error?.message ?? '', /checking staged files\r?\nlint failed in guide\.md/);
+
+  const server = createHostServer({
+    token: TOKEN, instanceId: 'host-m3', probe: () => ({ runtime: { state: 'ready' } }), isOwnerReady: () => true,
+    ipcRoute: f.route, getAuthState: () => ({ ...owner(), canEnterApp: true }),
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const proxy = createHostIpcProxy({
+    baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}`, token: TOKEN, instanceId: 'host-m3',
+    readOwner: () => ({ ...owner(), canEnterApp: true }), applyAuthState: () => {},
+  });
+
+  await assert.rejects(
+    proxy.invoke(findHostIpcEntry('git-review:commit')!, [{ sessionId: 'task', message: 'rejected commit' }]),
+    (err: unknown) => {
+      const error = err as { code?: unknown; message?: unknown };
+      assert.equal(error.code, 'COMMIT_FAILED');
+      assert.match(String(error.message), /checking staged files\r?\nlint failed in guide\.md/);
+      return true;
+    },
+  );
+});

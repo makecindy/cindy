@@ -1,5 +1,6 @@
 export { registerGitReviewIpc, GIT_REVIEW_INVOKE } from './ipc.js';
 export { registerGitReviewDeviceOp } from './device-op.js';
+export { listReviewRepos, withValidatedReviewRepo, isSafeReviewRepoPath } from './multiRepoCore.js';
 export { runGit, GitRunError } from './gitRunner.js';
 export { resolveReviewScope } from './scopeResolver.js';
 export { readStatus, parsePorcelainV2Status } from './statusReader.js';

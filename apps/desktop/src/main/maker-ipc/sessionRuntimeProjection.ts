@@ -95,7 +95,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
             model: row.model,
             providerId: row.providerId?.trim() || null,
             effort: row.effort ?? '',
-            fastMode: false as const,
+            fastMode: row.fastMode ?? false,
             ...(row.permissionMode ? { permissionMode: row.permissionMode } : {}),
             runtimeBaseline: null,
             runtimeEffective: null,
@@ -153,7 +153,7 @@ export function createSessionRuntimeProjection(ports: SessionRuntimeProjectionPo
         model: saved.model,
         providerId: saved.providerId,
         effort: saved.effort ?? '',
-        fastMode: false as const,
+        fastMode: saved.fastMode,
         ...permissionProjection,
         runtimeBaseline: null,
         runtimeEffective: null,
@@ -247,6 +247,7 @@ export interface SessionRuntimeCleanupPorts {
   cancelWorktreeProvisioning?(sessionId: string): void;
   discardWorkingDirectoryRecovery(sessionId: string): void;
   clearDeferredCredentialSelection(sessionId: string): void;
+  onSessionArchived?: (sessionId: string) => void;
   broadcastSessionRuntimeProjection(sessionId: string): Promise<void>;
   log: { debug(message: string, context?: Record<string, unknown>): void };
 }
@@ -256,6 +257,7 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
   return (sessionId) => {
     ports.cancelDeferredQuietArchive(sessionId);
     cancelPendingRemoteStart(sessionId);
+    ports.onSessionArchived?.(sessionId);
     ports.cancelWorktreeProvisioning?.(sessionId);
     ports.discardWorkingDirectoryRecovery(sessionId);
     ports.clearDeferredCredentialSelection(sessionId);
@@ -276,12 +278,14 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
 export function createUpdateScheduledPreference(ports: {
   broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
   onBaselineCleared?: (sessionId: string, baseline: ScheduledModelBaseline) => Promise<void>;
+  releaseRemovedAccount?: (previous: ScheduledModelBaseline, next: ScheduledModelBaseline) => ScheduledModelBaseline;
 }) {
-  const { broadcastSessionRuntimeProjection, onBaselineCleared } = ports;
+  const { broadcastSessionRuntimeProjection, onBaselineCleared, releaseRemovedAccount } = ports;
   const updateScheduledPreference = async (
     sessionId: string,
     patch: ScheduledModelPreferencePatch | null,
     expectedBaseline?: string | null,
+    repicked = false,
   ) => {
     const db = getDbClient().drizzle;
     const [row] = await db.select({ baseline: sessions.scheduledModelBaseline }).from(sessions)
@@ -289,8 +293,10 @@ export function createUpdateScheduledPreference(ports: {
     const baseline = parseScheduledModelBaseline(row?.baseline);
     if (expectedBaseline !== undefined && row?.baseline !== expectedBaseline) return false;
     if (!baseline) return true;
+    const patched = patch && { ...baseline, ...patch };
+    const next = patched && repicked ? releaseRemovedAccount?.(baseline, patched) ?? patched : patched;
     const updated = await db.update(sessions).set({
-      scheduledModelBaseline: patch ? JSON.stringify({ ...baseline, ...patch }) : null,
+      scheduledModelBaseline: next ? JSON.stringify(next) : null,
     }).where(and(eq(sessions.id, sessionId), eq(sessions.scheduledModelBaseline, row.baseline!)))
       .returning({ id: sessions.id });
     if (!updated.length) return false;

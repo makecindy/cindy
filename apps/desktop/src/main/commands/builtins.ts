@@ -2,7 +2,6 @@ import { runShellCommand, type CmdExecutionResult } from './shellCommandExecutor
 export { runShellCommand, type CmdExecutionResult } from './shellCommandExecutor.js';
 import { app, BrowserWindow, webContents } from 'electron';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
-import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
 import { t } from '../i18n.desktop.js';
@@ -332,7 +331,7 @@ export function registerBuiltinDesktopCommands(
 
   registry.register({
     name: 'issue',
-    description: `File feedback to the ${BRAND_NAME} team — the agent helps clarify details, then submits a GitHub issue after your confirmation. Usage: /issue [initial description]`,
+    get description() { return t('issueAgent.command.description'); },
     execute: (ctx) => {
       sendDesktopCommandToSender(ctx, buildPayload('issue', ctx));
     },

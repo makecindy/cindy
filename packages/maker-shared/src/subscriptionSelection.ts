@@ -1,4 +1,18 @@
+import { localizeSubscriptionAccountError } from './errorRedaction.js';
 import { resetTimeLevel, willLeaveQuotaUnused } from './quotaLevel';
+
+export function isPiSubscriptionModelId(model: string): boolean {
+  return /^chatgpt\/[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)*$/.test(model);
+}
+
+export function piSubscriptionCatalogMissModel(message: string): string | undefined {
+  const model = /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?Model '([^'\r\n]+)' is unavailable in the current Pi catalog\.$/.exec(message)?.[1];
+  return model && isPiSubscriptionModelId(model) ? model : undefined;
+}
+
+export const localizeSubscriptionSelectionError: typeof localizeSubscriptionAccountError = (message, translate, locale) =>
+  localizeSubscriptionAccountError(message, translate, locale)
+    ?? (piSubscriptionCatalogMissModel(message) ? translate('chat.subscriptionAccountError.poolUnavailable') : null);
 
 export function selectableSubscriptionAccount<
   T extends {

@@ -175,6 +175,7 @@ export function createCodexAccountAuth(ports: {
   broadcastCodexAccountAuthStarted(providerId: string): void;
   isProvider?(providerId: string): boolean;
   accountHome?(providerId: string): string | undefined;
+  loginProxyEnv?(accountHome: string): Promise<Record<string, string>>;
 }) {
 const { broadcastCodexAccountAuthReady, broadcastCodexAccountAuthStarted } = ports;
 function isCodexAccountProvider(providerId?: string | null): boolean {
@@ -309,7 +310,7 @@ async function loginCodexAccount(
   providerId: string,
   isCurrent: () => boolean,
   onBrowserUrl?: (url: string | null) => void,
-  options?: { mode?: CodexLoginMode; onProgress?(text: string): void; beforeCommit?(): Promise<void> },
+  options?: { mode?: CodexLoginMode; onProgress?(text: string): void; beforeCommit?(): Promise<void>; signal?: AbortSignal },
 ): Promise<{
   ok: boolean;
   reason?: string;
@@ -326,7 +327,7 @@ async function loginCodexAccount(
   const binary = { binaryPath: ports.getCodexBinary() };
   if (!binary.binaryPath)
     return { ok: false, reason: 'codex_binary_missing' };
-  let cancelled = false;
+  let cancelled = options?.signal?.aborted === true;
   let proc: ChildProcess | undefined;
   let finish!: () => void;
   const done = new Promise<void>((resolve) => {
@@ -341,6 +342,7 @@ async function loginCodexAccount(
   };
   logins.set(home, operation);
   attachManagementAuthorization(operation.cancel);
+  options?.signal?.addEventListener('abort', operation.cancel, { once: true });
   const current = () =>
     !cancelled && isCurrent() && getActiveAppSession().generation === owner.generation;
   const staging = path.join(home, `login-${randomUUID()}`);
@@ -353,11 +355,13 @@ async function loginCodexAccount(
       'cli_auth_credentials_store = "file"\n',
       { mode: 0o600 },
     );
+    const proxyEnv = await ports.loginProxyEnv?.(home);
     if (!current()) return { ok: false, reason: 'login_cancelled' };
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       proc = spawn(binary.binaryPath!, codexLoginArgs(options?.mode), {
         env: {
           ...process.env,
+          ...proxyEnv,
           CODEX_HOME: staging,
           ...(process.platform === 'linux' && cloudManagementExecution()
             ? { BROWSER: '/bin/true' }
@@ -526,6 +530,7 @@ async function loginCodexAccount(
     return { ok: true, firstLogin: previous === null, previousIdentity: previous?.label, identityChanged, rollbackCredentials };
   } finally {
     onBrowserUrl?.(null);
+    options?.signal?.removeEventListener('abort', operation.cancel);
     if (logins.get(home) === operation) logins.delete(home);
     try {
       await fsp.rm(staging, { recursive: true, force: true });

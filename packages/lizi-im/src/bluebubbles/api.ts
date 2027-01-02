@@ -94,7 +94,7 @@ export class BlueBubblesApi {
     if (!password) throw new BlueBubblesApiError('BLUEBUBBLES_PASSWORD_REQUIRED');
   }
 
-  async request<T>(method: string, path: string, body?: unknown, binary = false, timeoutMs = 30_000): Promise<T> {
+  async request<T>(method: string, path: string, body?: unknown, binary = false, timeoutMs = 30_000, allowMissingData = false): Promise<T> {
     if (!path.startsWith('/api/v1/') || path.includes('#')) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_ROUTE');
     const url = new URL(path, this.origin);
     url.searchParams.set('password', this.password);
@@ -112,7 +112,7 @@ export class BlueBubblesApi {
       if (binary) return bytes as T;
       const result = JSON.parse(bytes.toString('utf8')) as { status?: number; data?: T };
       if (result.status !== undefined && result.status !== 200) throw new BlueBubblesApiError('BLUEBUBBLES_API_ERROR');
-      if (method !== 'DELETE' && !Object.hasOwn(result, 'data')) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_RESPONSE');
+      if (method !== 'DELETE' && !allowMissingData && !Object.hasOwn(result, 'data')) throw new BlueBubblesApiError('BLUEBUBBLES_INVALID_RESPONSE');
       return result.data as T;
     } catch (error) {
       if (error instanceof BlueBubblesApiError) throw error;
@@ -120,9 +120,15 @@ export class BlueBubblesApi {
     }
   }
 
+  get typingAvailable(): boolean {
+    return this.groupSendMethod === 'private-api';
+  }
+  recordServerInfo(info: { private_api?: boolean; helper_connected?: boolean }): void {
+    this.groupSendMethod = info.private_api === true && info.helper_connected === true ? 'private-api' : 'apple-script';
+  }
   async info(): Promise<{ server_version?: string; private_api?: boolean; helper_connected?: boolean }> {
     const info = await this.request<{server_version?: string; private_api?: boolean; helper_connected?: boolean}>('GET', '/api/v1/server/info');
-    this.groupSendMethod = info.private_api === true && info.helper_connected === true ? 'private-api' : 'apple-script';
+    this.recordServerInfo(info);
     return info;
   }
   iMessageAccount(): Promise<{ vetted_aliases?: unknown } | null> {
@@ -177,6 +183,13 @@ export class BlueBubblesApi {
       if (error instanceof BlueBubblesApiError) throw error;
       throw new BlueBubblesApiError('BLUEBUBBLES_REQUEST_FAILED');
     }
+  }
+  async setTyping(chatGuid: string, typing: boolean): Promise<boolean> {
+    if (!this.typingAvailable) return false;
+    const path = `/api/v1/chat/${encodeURIComponent(chatGuid)}/typing`;
+    if (typing) await this.request('POST', path, undefined, false, 5_000, true);
+    else await this.request('DELETE', path, undefined, false, 5_000, true);
+    return true;
   }
   sendText(chatGuid: string, message: string, tempGuid: string): Promise<{ guid: string }> {
     return this.request('POST', '/api/v1/message/text', { chatGuid, message, tempGuid, method: chatGuid.split(';')[1] === '+' ? this.groupSendMethod : 'apple-script' });

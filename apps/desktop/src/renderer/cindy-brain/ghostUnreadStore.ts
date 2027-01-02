@@ -1,27 +1,18 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
-interface UnreadEntry {
-  summary?: string;
-  at: number;
-}
+import type { GhostBadgePush, GhostUnreadEntry } from '../../shared/ghost';
+
+type UnreadEntry = Omit<GhostUnreadEntry, 'ghostId'>;
 
 const unread = new Map<string, UnreadEntry>();
 const listeners = new Set<() => void>();
 let ready = false;
 let version = 0;
 
-interface UnreadSnapshotEntry {
-  ghostId: string;
-  summary?: string;
-  at: number;
-}
-
 interface GhostUnreadApi {
-  onBadge?: (
-    cb: (p: { ghostId: string; unread: boolean; summary?: string; at?: number }) => void,
-  ) => () => void;
-  onUnreadSnapshot?: (cb: (p: { entries: UnreadSnapshotEntry[] }) => void) => () => void;
-  unreadSync?: () => { entries: UnreadSnapshotEntry[] };
+  onBadge?: (cb: (p: GhostBadgePush) => void) => () => void;
+  onUnreadSnapshot?: (cb: (p: { entries: GhostUnreadEntry[] }) => void) => () => void;
+  unreadSync?: () => { entries: GhostUnreadEntry[] };
   clearUnread?: (id: string, seenAt?: number) => Promise<{ ok: boolean }>;
 }
 
@@ -34,12 +25,16 @@ function emit(): void {
   for (const cb of [...listeners]) cb();
 }
 
-function toEntry(entry: UnreadSnapshotEntry): UnreadEntry | null {
+function toEntry(entry: GhostUnreadEntry): UnreadEntry | null {
   if (typeof entry?.ghostId !== 'string' || typeof entry.at !== 'number') return null;
-  return { ...(entry.summary ? { summary: entry.summary } : {}), at: entry.at };
+  return {
+    ...(entry.summary ? { summary: entry.summary } : {}),
+    ...(entry.needsAction === true ? { needsAction: true } : {}),
+    at: entry.at,
+  };
 }
 
-function applySnapshot(entries: UnreadSnapshotEntry[] | undefined): void {
+function applySnapshot(entries: GhostUnreadEntry[] | undefined): void {
   unread.clear();
   for (const entry of entries ?? []) {
     const value = toEntry(entry);
@@ -47,11 +42,22 @@ function applySnapshot(entries: UnreadSnapshotEntry[] | undefined): void {
   }
 }
 
-function seedSnapshot(entries: UnreadSnapshotEntry[] | undefined): void {
+function seedSnapshot(entries: GhostUnreadEntry[] | undefined): void {
   for (const entry of entries ?? []) {
     const value = toEntry(entry);
     if (value && !unread.has(entry.ghostId)) unread.set(entry.ghostId, value);
   }
+}
+
+function applyBadge(payload: GhostBadgePush): void {
+  if (!payload || typeof payload.ghostId !== 'string') return;
+  if (payload.unread) {
+    const entry = toEntry({ ...payload, at: typeof payload.at === 'number' ? payload.at : 0 });
+    if (entry) unread.set(payload.ghostId, entry);
+  } else if (!unread.delete(payload.ghostId)) {
+    return;
+  }
+  emit();
 }
 
 function ensureReady(): void {
@@ -62,18 +68,7 @@ function ensureReady(): void {
     applySnapshot(payload?.entries);
     emit();
   });
-  ghosts?.onBadge?.((payload) => {
-    if (!payload || typeof payload.ghostId !== 'string') return;
-    if (payload.unread) {
-      unread.set(payload.ghostId, {
-        ...(payload.summary ? { summary: payload.summary } : {}),
-        at: typeof payload.at === 'number' ? payload.at : 0,
-      });
-    } else if (!unread.delete(payload.ghostId)) {
-      return;
-    }
-    emit();
-  });
+  ghosts?.onBadge?.(applyBadge);
   try {
     seedSnapshot(ghosts?.unreadSync?.().entries);
   } catch {
@@ -94,6 +89,23 @@ export function useGhostUnread(ghostId: string): boolean {
       return unread.has(ghostId);
     },
     () => false,
+  );
+}
+
+export function useGhostBadgeTone(ghostIds: readonly string[]): 'error' | 'done' | undefined {
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      ensureReady();
+      let hasUnread = false;
+      for (const id of ghostIds) {
+        const entry = unread.get(id);
+        if (entry?.needsAction) return 'error';
+        if (entry) hasUnread = true;
+      }
+      return hasUnread ? 'done' : undefined;
+    },
+    () => undefined,
   );
 }
 
@@ -201,18 +213,10 @@ export function clearGhostUnread(ghostId: string): void {
 
 export function __ingestGhostBadgeForTest(
   ghostId: string,
-  payload: { unread: boolean; summary?: string; at?: number },
+  payload: Omit<GhostBadgePush, 'ghostId'>,
 ): void {
   ensureReady();
-  if (payload.unread) {
-    unread.set(ghostId, {
-      ...(payload.summary ? { summary: payload.summary } : {}),
-      at: payload.at ?? 0,
-    });
-  } else {
-    unread.delete(ghostId);
-  }
-  emit();
+  applyBadge({ ...payload, ghostId });
 }
 
 export function __resetGhostUnreadForTest(): void {

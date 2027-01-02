@@ -34,7 +34,7 @@ async function readActiveOfficialFeishuRow(
 }
 
 export async function resolveOfficialFeishuBackgroundTarget(
-  _connectionId: string,
+  connectionId: string,
   externalKey: string,
   sessionId: string,
   workingDir: string,
@@ -48,7 +48,7 @@ export async function resolveOfficialFeishuBackgroundTarget(
     row.dir!,
     row.botId ? { botId: row.botId, routeKey: row.routeKey } : undefined,
   );
-  if (!channel || channel.route.conversation !== externalKey) return null;
+  if (!channel || channel.connectionId !== connectionId || channel.route.conversation !== externalKey) return null;
   try {
     channel.assertCurrent();
   } catch {

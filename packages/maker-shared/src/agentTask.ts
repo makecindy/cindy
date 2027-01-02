@@ -389,7 +389,8 @@ export function normalizeAgentTaskUpdate(
         : {}),
     ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
       ? { observedThinking: raw.observedThinking } : {}),
-    ...(typeof raw.reasoningEffort === 'string' && raw.reasoningEffort ? { reasoningEffort: raw.reasoningEffort } : {}),
+    ...(typeof raw.reasoningEffort === 'string' && (raw.reasoningEffort || provider === 'acp')
+      ? { reasoningEffort: raw.reasoningEffort } : {}),
     ...(Array.isArray(raw.receiverThreadIds)
       ? { receiverThreadIds: raw.receiverThreadIds.filter((id): id is string => typeof id === 'string') }
       : {}),
@@ -587,7 +588,10 @@ export function buildAgentTaskCardModel(input: {
   const provider = providerFallback;
   const title = compactText(
     formatAgentTaskTitle(provider, update?.title
-      ?? readInputString(toolInput, ['description', 'task', 'name'])
+      ?? readInputString(
+        toolInput,
+        provider === 'acp' ? ['name', 'description', 'task'] : ['description', 'task', 'name'],
+      )
       ?? readInputString(toolInput, ['prompt'])),
     96,
   );

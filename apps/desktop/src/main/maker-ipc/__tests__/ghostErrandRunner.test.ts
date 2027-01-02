@@ -137,6 +137,20 @@ describe('Pi 代办路由', () => {
 });
 
 describe('专属会话建/复用', () => {
+  it('keeps using a plugin engine task after its speed is changed in the task view', async () => {
+    const providerId = 'acp-plugin:example:engine';
+    const { deps, emitters } = makeDeps({
+      readSessionId: () => 'sess-old',
+      getSessionRow: async () => ({ ...ACTIVE_ROW, agentKind: 'acp', providerId, model: 'm', fastMode: true }),
+      resolveExecution: async () => ({ agentKind: 'acp', providerId, model: 'm', fastMode: false }),
+    });
+    const pending = createGhostErrandRunner(deps)(REQUEST);
+    await vi.waitFor(() => expect(emitters.has('sess-old')).toBe(true));
+    emitters.get('sess-old')!.emit(doneEvent());
+    await pending;
+    expect(deps.createSession).not.toHaveBeenCalled();
+  });
+
   it.each([
     { location: undefined, expectedSession: 'sess-old' },
     { location: null, expectedSession: 'sess-new' },

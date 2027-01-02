@@ -138,6 +138,12 @@ export function collectMobileMessageGalleryImages(
       case 'subagent_group':
         item.childItems.forEach(visitItem);
         break;
+      case 'silent_turns':
+        for (const child of item.turns.flatMap(turn => turn.items)) {
+          currentGroupKey = child.key;
+          visitItem(child);
+        }
+        break;
       case 'tool_media':
         if (items.length === 1) item.tools.forEach((tool, index) => visitMessage(tool, `${item.key}:tool:${index}`, false));
         break;
@@ -146,8 +152,11 @@ export function collectMobileMessageGalleryImages(
       case 'agent_task':
         break;
       case 'fork_origin':
+      case 'history_gap':
         break;
       case 'bot_started_tasks':
+        break;
+      case 'turn_changes':
         break;
       case 'pending_send':
         item.thumbs.forEach((thumb, slot) => {
@@ -279,6 +288,7 @@ export function collectMobileMessageAttachmentPayloads(
     } else if (row.type === "tool_group") row.tools.forEach(visitMessage);
     else if (row.type === "work_group") row.children.forEach(visit);
     else if (row.type === "subagent_group") row.childItems.forEach(visit);
+    else if (row.type === "silent_turns") row.turns.forEach(turn => turn.items.forEach(visit));
   };
   visit(item);
   for (const image of collectMobileMessageGalleryImages(

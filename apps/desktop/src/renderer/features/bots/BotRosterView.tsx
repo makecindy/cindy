@@ -185,7 +185,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     </div>
     {importing ? <BotImportForm key={dataOwnerId} initialSourceId={deepLinkSourceId} onBusy={setCreating} onBack={() => setImporting(false)} onCreated={botId => { const bot = bots.find(bot => bot.id === botId); if (onCreated && bot) onCreated(bot); else navigate(`/bots/${botId}`); onClose?.(); }} /> : <form onSubmit={event => { event.preventDefault(); void create(); }}>
       <div className="flex items-center gap-5">
-        <BotPortraitPicker value={portrait} allowLiveAvatar={!target} disabled={creating || !!pending} onChange={setPortrait} />
+        <BotPortraitPicker value={portrait} allowLiveAvatar={!target} allowAnimatedUpload={!target} disabled={creating || !!pending} onChange={setPortrait} />
         <label className="min-w-0 flex-1 text-13 text-[var(--text-secondary)]">
           {t('bots.creationName')}
           <input autoFocus value={name} maxLength={200} disabled={creating || !!pending} onChange={event => setName(event.target.value)}

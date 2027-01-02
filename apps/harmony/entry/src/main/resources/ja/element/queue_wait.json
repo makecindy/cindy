@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "quota_wait_until",
+      "value": "%1$s に自動で続行"
+    },
+    {
+      "name": "quota_cancel_wait",
+      "value": "自動続行をキャンセル"
+    }
+  ]
+}

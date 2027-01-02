@@ -1,10 +1,12 @@
-import { historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
-import { isDurableHistoryAnchor, type DurableHistoryAnchor } from './durableOutbox';
+import { historyLoadedItems, historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { historySnapshotAgedOutAnchor, isDurableHistoryAnchor, type DurableHistoryAnchor } from './durableOutbox';
 import { replaceCachedSessionMessages } from './mobileSessionMessageCache';
 import { historyDiskAuthority, readHistoryDisk, writeHistoryDisk } from './remoteHistoryDiskCache';
 import { findRemoteHistoryView } from './remoteHistoryViews';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteMessage } from './types';
+
+export { historySnapshotAgedOutAnchor };
 
 export function readHistoryAnchor(
   message?: Pick<RemoteMessage, 'createdAt' | 'rowid'>,
@@ -24,41 +26,21 @@ export function observedOutboxHistory(
   const storeMatch = remoteSessionStore.getSessionDeviceId(sessionId) === deviceId
     ? remoteSessionStore.getMessages(sessionId).find(matches)
     : undefined;
-  if (storeMatch) return readHistoryAnchor(storeMatch) ?? true;
+  const storeAnchor = storeMatch ? readHistoryAnchor(storeMatch) : undefined;
+  if (storeAnchor) return storeAnchor;
   const snapshot = findRemoteHistoryView(deviceId, sessionId)?.getSnapshot();
-  if (snapshot?.ready !== true) return false;
-  for (const item of historyViewLeaves(snapshot.items)) {
-    if (item.type !== 'messages') continue;
-    const viewMatch = item.messages.find(matches);
-    if (viewMatch) return readHistoryAnchor(viewMatch) ?? true;
+  if (snapshot?.ready === true) {
+    for (const item of historyViewLeaves(historyLoadedItems(snapshot))) {
+      if (item.type !== 'messages') continue;
+      const viewMatch = item.messages.find(matches);
+      if (viewMatch) return readHistoryAnchor(viewMatch) ?? true;
+    }
   }
-  return false;
+  return storeMatch ? true : false;
 }
 
 export function hasObservedOutboxHistory(deviceId: string, sessionId: string, clientId: string): boolean {
   return observedOutboxHistory(deviceId, sessionId, clientId) !== false;
-}
-
-export function historySnapshotAgedOutAnchor(
-  snapshot: HistoryViewSnapshot<RemoteMessage>,
-  anchor?: Pick<RemoteMessage, 'createdAt' | 'rowid'>,
-): boolean {
-  if (!snapshot.ready || !anchor) return false;
-  const sentAt = Date.parse(anchor.createdAt);
-  if (!Number.isFinite(sentAt) || !Number.isFinite(anchor.rowid)) return false;
-  const leaves = historyViewLeaves(snapshot.items);
-  const first = leaves.find(item => item.type === 'messages' && item.messages.length > 0);
-  const oldest = first?.type === 'messages' ? first.messages[0] : undefined;
-  if (oldest) {
-    if (!Number.isFinite(oldest.rowid)) return false;
-    const oldestAt = Date.parse(oldest.createdAt);
-    return Number.isFinite(oldestAt)
-      && (sentAt < oldestAt || (sentAt === oldestAt && anchor.rowid! < oldest.rowid!));
-  }
-  const firstWork = leaves.find(
-    item => item.type === 'work' && Number.isFinite(item.summary.startedAtMs) && item.summary.startedAtMs > 0,
-  );
-  return firstWork?.type === 'work' && sentAt < firstWork.summary.startedAtMs;
 }
 
 function coversMessage(
@@ -67,7 +49,7 @@ function coversMessage(
   anchor?: Pick<RemoteMessage, 'createdAt' | 'rowid'>,
 ): boolean {
   if (!snapshot.ready) return false;
-  const leaves = historyViewLeaves(snapshot.items);
+  const leaves = historyViewLeaves(historyLoadedItems(snapshot));
   if (leaves.some(item => item.type === 'messages'
     && item.messages.some(row => row.role === 'user' && row.clientId === clientId))) return true;
   return historySnapshotAgedOutAnchor(snapshot, anchor);

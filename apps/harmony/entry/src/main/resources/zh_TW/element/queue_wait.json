@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "quota_wait_until",
+      "value": "將於 %1$s 自動繼續"
+    },
+    {
+      "name": "quota_cancel_wait",
+      "value": "取消自動繼續"
+    }
+  ]
+}

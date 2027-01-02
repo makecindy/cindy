@@ -135,6 +135,97 @@ describe('cloud IM native sections', () => {
     expect(toasts.success).toHaveBeenCalledWith('settings.wechatBot.toasts.workingDirSaved');
   });
 
+  it('rereads the WeChat working directory when refresh changes', async () => {
+    let workingDir = '/home/cindy/old';
+    Object.assign(im, {
+      'wechatBot:get-channel-settings': () => ({
+        version: 1,
+        workingDir,
+        workingDirAvailable: true,
+      }),
+    });
+    const t = target();
+    const view = render(<CloudWechatWorkingDirectory target={t} disabled={false} refresh={0} />);
+    expect(await screen.findByText('/home/cindy/old')).toBeTruthy();
+    workingDir = '/home/cindy/new';
+    view.rerender(<CloudWechatWorkingDirectory target={t} disabled={false} refresh={1} />);
+    expect(await screen.findByText('/home/cindy/new')).toBeTruthy();
+  });
+
+  it('does not let a late read overwrite a saved WeChat working directory', async () => {
+    let reads = 0;
+    let resolveRead: ((value: unknown) => void) | null = null;
+    let resolveWrite: ((value: unknown) => void) | null = null;
+    Object.assign(im, {
+      'wechatBot:get-channel-settings': () => {
+        reads += 1;
+        if (reads === 1) return { version: 1, workingDir: '/home/cindy/old', workingDirAvailable: true };
+        return new Promise((resolve) => {
+          resolveRead = resolve;
+        });
+      },
+      [CLOUD_WECHAT_WORKING_DIR_SET]: () =>
+        new Promise((resolve) => {
+          resolveWrite = resolve;
+        }),
+    });
+    const t = target(vi.fn(async () => '/home/cindy/new'));
+    const view = render(<CloudWechatWorkingDirectory target={t} disabled={false} refresh={0} />);
+    expect(await screen.findByText('/home/cindy/old')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /\/home\/cindy\/old/ }));
+    await waitFor(() => expect(resolveWrite).not.toBeNull());
+    view.rerender(<CloudWechatWorkingDirectory target={t} disabled={false} refresh={1} />);
+    await waitFor(() => expect(resolveRead).not.toBeNull());
+    expect((screen.getByRole('button', { name: /\/home\/cindy\/old/ }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      resolveWrite!({ version: 1, workingDir: '/home/cindy/new', workingDirAvailable: true });
+      await Promise.resolve();
+    });
+    expect(await screen.findByText('/home/cindy/new')).toBeTruthy();
+    await act(async () => {
+      resolveRead!({ version: 1, workingDir: '/home/cindy/old', workingDirAvailable: true });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByText('/home/cindy/new')).toBeTruthy());
+    expect(screen.queryByText('/home/cindy/old')).toBeNull();
+  });
+
+  it('shows the latest read result when saving the WeChat working directory fails', async () => {
+    let reads = 0;
+    let resolveRead: ((value: unknown) => void) | null = null;
+    let rejectWrite: ((reason?: unknown) => void) | null = null;
+    Object.assign(im, {
+      'wechatBot:get-channel-settings': () => {
+        reads += 1;
+        if (reads === 1) return { version: 1, workingDir: '/home/cindy/old', workingDirAvailable: true };
+        return new Promise((resolve) => {
+          resolveRead = resolve;
+        });
+      },
+      [CLOUD_WECHAT_WORKING_DIR_SET]: () =>
+        new Promise((_, reject) => {
+          rejectWrite = reject;
+        }),
+    });
+    const t = target(vi.fn(async () => '/home/cindy/new'));
+    const view = render(<CloudWechatWorkingDirectory target={t} disabled={false} refresh={0} />);
+    expect(await screen.findByText('/home/cindy/old')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /\/home\/cindy\/old/ }));
+    await waitFor(() => expect(rejectWrite).not.toBeNull());
+    view.rerender(<CloudWechatWorkingDirectory target={t} disabled={false} refresh={1} />);
+    await waitFor(() => expect(resolveRead).not.toBeNull());
+    await act(async () => {
+      rejectWrite!(new Error('save failed'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveRead!({ version: 1, workingDir: '/home/cindy/remote', workingDirAvailable: true });
+      await Promise.resolve();
+    });
+    expect(await screen.findByText('/home/cindy/remote')).toBeTruthy();
+    expect((screen.getByRole('button', { name: /\/home\/cindy\/remote/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('shows and saves the instance prompt with its revision', async () => {
     let state = { status: 'ready', ownerGeneration: 2, revision: 'r1', userPrompt: 'hello', customized: true };
     prompt = (request) => {

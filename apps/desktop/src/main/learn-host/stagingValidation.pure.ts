@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import { parseAndValidateFrontmatter } from '../skillhub/frontmatterValidation';
 import { isIgnoredSkillPackagePath } from '../skillhub/packageIgnore';
@@ -108,7 +108,7 @@ export function validateProposal(input: ProposalInput): ProposalValidation {
 
   let skillName = '';
   try {
-    const parsed = matter(skillMd.text);
+    const parsed = parseFrontmatterDocument(skillMd.text);
     skillName = String((parsed.data as Record<string, unknown>).name ?? '').trim();
   } catch {
     return { ok: false, reason: 'SKILL.md frontmatter unparseable' };

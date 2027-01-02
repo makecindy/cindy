@@ -83,7 +83,7 @@ it('opens the clicked image in ImageLightbox with its original source', () => {
     attachments: [{ ...image, url }, text], onRemove: vi.fn(), onUpdate: vi.fn(),
   }));
   const previewUrl = screen.getByAltText(image.name).getAttribute('src');
-  expect(previewUrl).toBe(`${url}?composer-preview=1`);
+  expect(previewUrl).toBe(`${url}?composer-preview=thumb`);
   expect(vi.mocked(ImageHoverPreview).mock.calls.at(-1)?.[0].src).toBe(previewUrl);
   expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Preview shot.png' }));

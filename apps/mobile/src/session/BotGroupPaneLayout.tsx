@@ -2,6 +2,7 @@ import { useSessionHeaderHeight } from './useSessionHeaderHeight';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { stackGestureOptions } from '@/platform/stackScreenOptions';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { PaneViewportProvider, useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
@@ -11,7 +12,9 @@ import { MessageHistoryOverlay } from './RecentMessageHistories';
 import { sessionReturnsToTaskList } from './sessionDrawerNavigation';
 import { useSessionPaneLayout, useSessionSidebarWidthPreference } from './ResidentHomeList';
 import { SessionListDrawer } from './SessionListDrawer';
+import { PaneBody } from './sessionPaneMotion';
 import { useConversationTaskDrawer } from './useConversationTaskDrawer';
+import { usePendingOpenArrival } from './pendingOpen';
 import { buildWideSessionNavLayout } from './wideSessionNav';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 
@@ -32,6 +35,7 @@ export function BotGroupPaneLayout({ children, sessionEntry }: {
   const headerHeight = useSessionHeaderHeight(JSON.stringify([width, height, geometry.insets, geometry.barEdge]));
   const drawerTop = paneLayout.persistent ? undefined : sharedStatusRowDrawerTop(headerHeight, geometry.insets.top);
   const params = useLocalSearchParams<{ groupId?: string | string[]; deviceId?: string | string[]; threadRootId?: string | string[] }>();
+  usePendingOpenArrival(params, focused, paneLayout.persistent && !paneLayout.sidebarCollapsed && !(Platform.OS === 'ios' && Platform.isPad));
   const groupId = firstParam(params.groupId);
   const deviceId = firstParam(params.deviceId);
   const threadRootId = firstParam(params.threadRootId) || undefined;
@@ -71,14 +75,12 @@ export function BotGroupPaneLayout({ children, sessionEntry }: {
   return <View style={styles.root}>
     <WallpaperBackdrop />
     <ConversationTaskDrawerGesture options={drawer.drawerGestureOptions}>
-      <View style={[styles.root, persistent && {
-        marginLeft: detail.x, marginRight: Math.max(0, width - detail.x - detail.width),
-      }]} accessibilityElementsHidden={drawer.sessionListDrawerOverlayMounted}
+      <PaneBody active={persistent} detail={detail} windowWidth={width} style={styles.root} accessibilityElementsHidden={drawer.sessionListDrawerOverlayMounted}
         importantForAccessibility={drawer.sessionListDrawerOverlayMounted ? 'no-hide-descendants' : 'auto'}>
         <PaneViewportProvider value={viewport}>{children(drawer.sessionListDrawerOverlayMounted)}</PaneViewportProvider>
-      </View>
+      </PaneBody>
     </ConversationTaskDrawerGesture>
-    {!threadRootId ? <Stack.Screen options={{ gestureEnabled: drawer.stackGestureEnabled && nativeBackMatchesHome }} /> : null}
+    {!threadRootId ? <Stack.Screen options={stackGestureOptions(drawer.stackGestureEnabled && nativeBackMatchesHome)} /> : null}
     <MessageHistoryOverlay enabled={false}>
       <SessionListDrawer currentSessionId="" currentDeviceId={deviceId || undefined} currentGroupId={groupId || undefined} persistent={persistent}
         open={(persistent && !paneLayout.sidebarCollapsed) || drawer.sessionListDrawerOpen}

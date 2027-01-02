@@ -29,6 +29,24 @@ describe('version handoff entry arguments', () => {
     const url = 'Cindy://session/Task-A?device=PC';
     expect(versionEntryArguments(['CINDY-MEDIA://x', url, '--url=Cindy://'])).toEqual([url]);
   });
+  it.runIf(process.platform === 'win32')(
+    'forwards a Windows drive or share root received with a trailing quote',
+    () => {
+      expect(versionEntryArguments(['--open-folder', 'D:"', 'cindy://session/test'])).toEqual([
+        '--open-folder',
+        'D:\\',
+        'cindy://session/test',
+      ]);
+      expect(versionEntryArguments(['--open-folder=D:"'])).toEqual(['--open-folder=D:\\']);
+      expect(versionEntryArguments(['--open-folder', '\\\\server\\share"'])).toEqual([
+        '--open-folder',
+        '\\\\server\\share\\',
+      ]);
+      expect(versionEntryArguments(['--open-folder', '%V', '--open-share-file', 'D:"'])).toEqual(
+        [],
+      );
+    },
+  );
   it('rejects unrecognized schemes and relative file paths', () => {
     expect(
       versionEntryArguments([

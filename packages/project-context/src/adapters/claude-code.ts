@@ -119,6 +119,7 @@ function runClaude(
     let stdout = '';
     let stderr = '';
     let killed = false;
+    let promptSent = false;
 
     const timer = setTimeout(() => {
       killed = true;
@@ -168,10 +169,22 @@ function runClaude(
         );
         return;
       }
-      resolve(stdout.trim());
+      if (!promptSent) {
+        reject(new Error('claude-code adapter: exited before reading the full prompt'));
+        return;
+      }
+      const output = stdout.trim();
+      if (!output) {
+        reject(new Error('claude-code adapter: no output'));
+        return;
+      }
+      resolve(output);
     });
 
-    child.stdin.write(stdin);
+    child.stdin.on('error', () => {});
+    child.stdin.write(stdin, (error) => {
+      promptSent = !error;
+    });
     child.stdin.end();
   });
 }

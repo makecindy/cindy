@@ -89,6 +89,7 @@ import {
   buildCollapsedPendingInteractionPresentation,
   canCollapsePendingInteraction,
   canStartInteractionResolve,
+  describePermissionAction,
   encodeMultiSelectAnswer,
   resolveInteractionResilient,
   isPendingInteractionCollapsed,
@@ -96,6 +97,7 @@ import {
   interactionKind,
   normalizeAskQuestions,
   pendingInteractionSummaryText,
+  permissionPreviewText,
   planReviewFilePath,
   planReviewPlan,
   readRequestId,
@@ -123,7 +125,8 @@ import {
   type InteractionTouchLayout,
 } from '@/session/interactionTouchLayout';
 import { remoteSessionStore, useRemoteDeviceIdentity, useSessionInputProjection, useSessionRunStatus } from '@/session/remoteSessionStore';
-import type { PendingInteraction } from '@/session/types';
+import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
+import type { PendingInteraction, RemoteMessage } from '@/session/types';
 import { fontWeight, iconStroke, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { iconSize, radius, spacing, typeScale } from '@/theme/tokens';
 import { contentToPreview } from '@/utils/contentPreview';
@@ -253,37 +256,62 @@ function InteractionPanelContent({
     setClosingAllAsync(true);
     onError(null);
     const decision = buildAskUserQuestionDecision({});
+    const batch = remoteSessionStore.beginInteractionBatchSource(sessionId, deviceId);
+    const isBatchCurrent = () => batch.isCurrent();
     try {
-      for (const entry of closeableAsyncAskItems) {
+      for (const original of closeableAsyncAskItems) {
+        if (!isBatchCurrent()) break;
+        let isCurrent = isBatchCurrent;
+        const entry = remoteSessionStore.findBulkDismissTarget(sessionId, deviceId, original);
+        if (!entry) continue;
         const reqId = readRequestId(entry);
         if (!reqId) continue;
         const isRetained = entry.retainedDraft === true;
         const isEntryStillVisible = () =>
-          remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(entry);
-        if (isRetained && !isEntryStillVisible()) continue;
+          remoteSessionStore.getVisiblePendingInteractions(sessionId, deviceId).includes(entry);
         const optimistic = !isRetained;
-        if (optimistic) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, reqId);
+        if (optimistic) isCurrent = remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, reqId);
         try {
+          let ordinaryAccepted = false;
           if (isRetained) {
+            let persistedAskRow: RemoteMessage | undefined;
             await asyncQuestionNeedsSupplement(
               () => maker.resolveInteraction(reqId, decision),
               async () => {
-                if (!isEntryStillVisible() || !entry.persistId) return undefined;
+                if (!isBatchCurrent() || !isEntryStillVisible() || !entry.persistId) return undefined;
                 const rows = await maker.aroundMessagesByClientId(sessionId, entry.persistId, { radius: 0 });
-                return rows.find((row) => row.clientId === entry.persistId && row.role === 'ask_user')?.content;
+                if (!isBatchCurrent()) return undefined;
+                const match = rows.find((row) => row.clientId === entry.persistId && row.role === 'ask_user');
+                persistedAskRow = match;
+                return match?.content;
               },
               reqId,
             );
+            if (!isBatchCurrent()) break;
             if (!isEntryStillVisible()) continue;
             remoteSessionStore.confirmProtectedQuestion(sessionId, reqId);
+            if (persistedAskRow) findRemoteHistoryView(deviceId, sessionId)?.invalidate();
           } else {
-            await resolveInteractionResilient(maker, sessionId, reqId, decision);
+            await resolveInteractionResilient(maker, sessionId, reqId, decision, {
+              isCurrent,
+              onAccepted: () => { ordinaryAccepted = true; },
+            });
+            if (!isBatchCurrent()) break;
+            if (!isCurrent()) continue;
           }
           remoteSessionStore.releaseProtectedQuestion(sessionId, reqId);
           clearAskUserDraft(reqId);
-          if (optimistic) remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'confirmed' });
+          if (optimistic) {
+            remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, {
+              kind: 'confirmed',
+              accepted: ordinaryAccepted ? { deviceId, item: entry, decision } : undefined,
+            });
+          }
         } catch (err) {
-          if (isRetained && !isEntryStillVisible()) continue;
+          if (!isBatchCurrent()) break;
+          if (optimistic) {
+            if (!isCurrent()) continue;
+          } else if (!isEntryStillVisible()) continue;
           if (optimistic) {
             remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'restore', item: entry });
           }
@@ -292,9 +320,10 @@ function InteractionPanelContent({
         }
       }
     } finally {
+      batch.close();
       setClosingAllAsync(false);
     }
-  }, [closeableAsyncAskItems, closingAllAsync, maker, onError, sessionId, t]);
+  }, [closeableAsyncAskItems, closingAllAsync, deviceId, maker, onError, sessionId, t]);
   const [localActiveRequestId, setLocalActiveRequestId] = useState<string | null>(null);
   const activeRequestId = controlledActiveRequestId !== undefined
     ? controlledActiveRequestId
@@ -715,24 +744,34 @@ function InteractionItem({
     onError(null);
     const itemSnapshot = item;
     const current = () => !item.retainedDraft || (
-      remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(item) &&
+      remoteSessionStore.getVisiblePendingInteractions(sessionId, deviceId).includes(item) &&
       (inputProjection.queuePaused || !remoteSessionStore.getInputProjection(sessionId).queuePaused)
     );
+    let active = current;
     if (optimisticDismiss) {
-      remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId, {
+      active = remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId, {
         item: itemSnapshot,
         decision,
       });
     }
     try {
       let retainedDraftUsedSupplement = false;
+      let retainedResolvedLocally = false;
+      let ordinaryResolvedLocally = false;
+      let retainedPersistedAskRow: RemoteMessage | undefined;
       if (item.retainedDraft) {
         const needsSupplement = await asyncQuestionNeedsSupplement(
-          () => maker.resolveInteraction(currentRequestId, decision),
+          async () => {
+            const receipt = await maker.resolveInteraction(currentRequestId, decision);
+            if (receipt && receipt.accepted === true) retainedResolvedLocally = true;
+            return receipt;
+          },
           async () => {
             if (!current() || !item.persistId) return undefined;
             const rows = await maker.aroundMessagesByClientId(sessionId, item.persistId, { radius: 0 });
-            return rows.find((row) => row.clientId === item.persistId && row.role === 'ask_user')?.content;
+            const match = rows.find((row) => row.clientId === item.persistId && row.role === 'ask_user');
+            retainedPersistedAskRow = match;
+            return match?.content;
           }, currentRequestId,
         );
         if (!current()) return;
@@ -750,9 +789,9 @@ function InteractionItem({
           queued.text = text;
           const steered = inputProjection.queuePaused ? false
             : await maker.input.steer(sessionId, queued, { touchUserSend: true });
+          if (!current()) return;
           if (steered !== true && steered !== false) throw new Error('Supplement receipt unavailable');
           if (!steered) {
-            if (!current()) return;
             let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
             if (!current()) return;
             if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
@@ -763,21 +802,35 @@ function InteractionItem({
           }
         }
       } else {
-        await resolveInteractionResilient(maker, sessionId, currentRequestId, decision);
+        await resolveInteractionResilient(maker, sessionId, currentRequestId, decision, {
+          isCurrent: active,
+          onAccepted: () => { ordinaryResolvedLocally = true; },
+        });
+        if (!active()) return;
       }
       if (item.retainedDraft) {
-        if (!retainedDraftUsedSupplement) {
-          remoteSessionStore.applyOptimisticInteractionResolution(sessionId, currentRequestId, itemSnapshot, decision);
+        const accepted = retainedResolvedLocally && !retainedDraftUsedSupplement && !retainedPersistedAskRow;
+        remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId, accepted ? { deviceId, decision } : undefined);
+        if (retainedPersistedAskRow) {
+          if (typeof retainedPersistedAskRow.createdAt === 'string') remoteSessionStore.mergeMessages(sessionId, [retainedPersistedAskRow]);
+          findRemoteHistoryView(deviceId, sessionId)?.invalidate();
         }
-        remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId);
       }
       remoteSessionStore.releaseProtectedQuestion(sessionId, currentRequestId);
       if (kind === 'ask_user_question') clearAskUserDraft(currentRequestId);
       if (kind === 'plan_review') clearPlanReviewDraft(currentRequestId);
       if (kind === 'issue_confirm') clearIssueConfirmDraft(currentRequestId);
-      if (kind === 'plugin_publish_confirm') clearPluginPublishDraft(currentRequestId);
-      if (optimisticDismiss) {
-        remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
+      if (kind === 'plugin_publish_confirm') {
+        clearPluginPublishDraft(currentRequestId);
+        remoteSessionStore.dismissInteraction(sessionId, currentRequestId);
+      }
+      if (optimisticDismiss || kind === 'plugin_publish_confirm') {
+        remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, {
+          kind: 'confirmed',
+          accepted: optimisticDismiss && ordinaryResolvedLocally
+            ? { deviceId, item: itemSnapshot, decision }
+            : undefined,
+        });
       } else if (options.resolvedRevision !== undefined) {
         remoteSessionStore.markInteractionRevisionResolved(
           sessionId,
@@ -786,7 +839,7 @@ function InteractionItem({
         );
       }
     } catch (err) {
-      if (item.retainedDraft && !current()) return;
+      if (!active()) return;
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, {
           kind: 'restore',
@@ -972,6 +1025,9 @@ function PermissionCard({
   const suggestions = sessionScopedPermissionSuggestions(item.request.suggestions);
   const requestId = readRequestId(item);
   const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | 'trust-share' | null>(null);
+  const avatar = item.request.toolName === 'cindy.group.avatar';
+  const preview = (item.request.input as { preview?: unknown } | undefined)?.preview;
+  const [loadedAvatar, setLoadedAvatar] = useState<string | null>(null);
   const isPluginInstall = item.request.toolName === 'cindy.plugin.install';
   const sharedProviderTrust = allowTrustShare && !isPluginInstall ? presentation.sharedProviderTrust ?? null : null;
   const installInput = isPluginInstall
@@ -1056,13 +1112,14 @@ function PermissionCard({
   const allowButton = (
     <ResolveButton
       key="allow"
-      disabled={installSourceUnverified && (isFirstInstall || !installSummary)}
+      disabled={(avatar && (!requestId || loadedAvatar !== requestId)) || (installSourceUnverified && (isFirstInstall || !installSummary))}
       accessibilityLabel={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnceAccessibility')}
       armed={armedDecision === 'allow-once'}
       busy={busy}
       confirmLabel={t('interaction.permission.allowOnceConfirm')}
       label={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnce')}
-      onPress={() => installSummary && !isFirstInstall ? setShowInstallDetails(true) : requestDecision('allow-once', buildPermissionDecision('allow'))}
+      onPress={() => installSummary && !isFirstInstall ? setShowInstallDetails(true) : requestDecision('allow-once',
+        buildPermissionDecision('allow', avatar ? { updatedInput: { groupAvatarPreview: requestId } } : undefined))}
       requestId={requestId}
       touchStyle={resolveButtonLayoutStyle(touchLayout, 'primary', companion)}
       testID="interaction.permission.allowOnceButton"
@@ -1090,13 +1147,24 @@ function PermissionCard({
         onPress={() => { void Linking.openURL(url).catch((error) => onError(formatRemoteError(error))); }}>
         {url}
       </Text> : null}
-      {installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
+      {avatar ? <>
+        {!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null}
+        {typeof preview === 'string' && preview.startsWith('data:image/jpeg;base64,') && (
+          <Image key={requestId} source={{ uri: preview }} accessibilityLabel={presentation.description ?? permissionState.title}
+            style={{ width: 112, height: 112, borderRadius: radius.pill }} onLoad={() => setLoadedAvatar(requestId)} />
+        )}
+      </> : installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
         input={displayRequest.input}
         armed={armedDecision === 'allow-once' || armedDecision === 'always-allow'}
         presentation={presentation}
         riskWarningText={permissionState.riskWarningText}
         touchLayout={touchLayout}
       />}
+      {!isPluginInstall && permissionState.canShowAlwaysAllow && presentation.sessionAllowScope ? (
+        <Text style={styles.body} testID="interaction.permission.sessionAllowScope">
+          {t('interaction.permission.sessionAllowScope', { scope: presentation.sessionAllowScope.join(t('interaction.permission.sessionAllowScopeSeparator')) })}
+        </Text>
+      ) : null}
       {installRepository ? <Text style={styles.body} testID="interaction.permission.installRepository">{installRepository}</Text> : null}
       {isPluginInstall && installInput?.originSourceChanged === true
         && (installInput.origin === 'market' || installInput.origin === 'custom-market') ? (
@@ -1196,7 +1264,16 @@ function PermissionEvidence({
   const fields = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const facts = useMemo(() => Object.entries(fields).filter((entry): entry is [string, string] =>
     typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0])), [input]);
-  const fullDetails = useMemo(() => (Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code), [input, presentation.code]);
+  const fullDetails = useMemo(() => {
+    if (!Object.keys(fields).length) return presentation.code;
+    const action = describePermissionAction(presentation.toolName, fields as Record<string, unknown>);
+    if (!action.files) return JSON.stringify(fields, null, 2);
+    const others = action.patch ? [] : Object.entries(fields).filter(([key, value]) => key !== 'changes' && value !== null);
+    return [
+      permissionPreviewText(action, { maxLength: Number.POSITIVE_INFINITY, localizer: mobilePresentationLocalizer }),
+      ...(others.length ? [JSON.stringify(Object.fromEntries(others), null, 2)] : []),
+    ].join('\n\n');
+  }, [input, presentation.code, presentation.toolName]);
   if (companion) {
     const primaryKey = ['command', 'url', 'file_path', 'path'].find((key) => facts.some(([name]) => name === key));
     const primary = facts.find(([name]) => name === primaryKey)?.[1] ?? null;

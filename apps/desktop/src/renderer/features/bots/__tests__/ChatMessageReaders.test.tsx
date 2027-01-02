@@ -142,6 +142,97 @@ describe('the read check', () => {
     expect(check().getAttribute('aria-label')).toMatch(/readersOfTotal.*"read":37.*"total":180/);
   });
 
+  it('shows relevant read and unread members in a large group when provided, and omits empty sections', async () => {
+    mocks.readers.mockResolvedValueOnce({
+      ok: true,
+      readers: {
+        messageId: 'm1',
+        eligibleCount: 180,
+        readCount: 37,
+        listed: false,
+        readers: [],
+        relevant: {
+          readers: [{ actorId: 'a', name: 'Ada', readAt: 1_700_000_000_000, formerMember: false }],
+          unread: [{ actorId: 'b', name: 'Bo', readAt: null, formerMember: false }],
+        },
+      },
+    });
+    mount();
+    fireEvent.click(check());
+    const mixed = await screen.findByRole('dialog');
+    expect(await within(mixed).findByText(/readersOfTotal.*"read":37.*"total":180/)).toBeTruthy();
+    expect(within(mixed).getByText('readersRelevantNote')).toBeTruthy();
+    expect(within(mixed).getByText('readersHeading')).toBeTruthy();
+    expect(within(mixed).getByText('readersUnreadHeading')).toBeTruthy();
+    expect(within(mixed).getAllByRole('listitem').map(item => item.querySelector('span.truncate')?.textContent)).toEqual(['Ada', 'Bo']);
+    expect(within(mixed).queryByText('readersTooLarge')).toBeNull();
+    cleanup();
+
+    mocks.readers.mockResolvedValueOnce({
+      ok: true,
+      readers: {
+        messageId: 'm1',
+        eligibleCount: 180,
+        readCount: 12,
+        listed: false,
+        readers: [],
+        relevant: {
+          readers: [],
+          unread: [{ actorId: 'b', name: 'Bo', readAt: null, formerMember: false }],
+        },
+      },
+    });
+    mount();
+    fireEvent.click(check());
+    const unreadOnly = await screen.findByRole('dialog');
+    expect(await within(unreadOnly).findByText('readersUnreadHeading')).toBeTruthy();
+    expect(within(unreadOnly).queryByText('readersHeading')).toBeNull();
+    expect(within(unreadOnly).getAllByRole('listitem')).toHaveLength(1);
+    cleanup();
+
+    mocks.readers.mockResolvedValueOnce({
+      ok: true,
+      readers: {
+        messageId: 'm1',
+        eligibleCount: 180,
+        readCount: 5,
+        listed: false,
+        readers: [],
+        relevant: { readers: [], unread: [] },
+      },
+    });
+    mount();
+    fireEvent.click(check());
+    const emptyRelevant = await screen.findByRole('dialog');
+    expect(await within(emptyRelevant).findByText('readersRelevantNote')).toBeTruthy();
+    expect(within(emptyRelevant).queryByText('readersHeading')).toBeNull();
+    expect(within(emptyRelevant).queryByText('readersUnreadHeading')).toBeNull();
+    expect(within(emptyRelevant).queryAllByRole('listitem')).toHaveLength(0);
+  });
+
+  it('uses server formerMember status rather than mislabelling synced or unlisted active members as former', async () => {
+    mocks.readers.mockResolvedValueOnce({
+      ok: true,
+      readers: {
+        messageId: 'm1',
+        eligibleCount: 2000,
+        readCount: 120,
+        listed: false,
+        readers: [],
+        relevant: {
+          readers: [{ actorId: 'newly-joined', name: 'Nora', readAt: 1_700_000_000_000, formerMember: false }],
+          unread: [{ actorId: 'departed', name: 'Owen', readAt: null, formerMember: true }],
+        },
+      },
+    });
+    mount();
+    fireEvent.click(check());
+    const popover = await screen.findByRole('dialog');
+    expect(await within(popover).findByText('Nora')).toBeTruthy();
+    expect(within(popover).queryByText(/reactorFormer.*Nora/)).toBeNull();
+    expect(within(popover).getByText(/reactorFormer.*Owen/)).toBeTruthy();
+  });
+
   it('says so when the list cannot be read or the group is too large', async () => {
     mocks.readers.mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_FAILED' });
     mount();

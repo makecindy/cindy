@@ -7,6 +7,12 @@ import {
   type RemoteClipboardContent,
 } from '@cindy/device-link';
 
+function concealedAsUnsupported(error: unknown): never {
+  if (error instanceof Error && error.message === 'CLIPBOARD_CONCEALED')
+    throw new Error('CLIPBOARD_UNSUPPORTED');
+  throw error;
+}
+
 export class ClipboardTransfer {
   private value: {
     id: string;
@@ -30,15 +36,22 @@ export class ClipboardTransfer {
     request: ClipboardContentRequest,
     isCurrent: () => boolean,
     transfer: (
-      action: 'copy' | 'paste',
+      action: 'copy' | 'paste' | 'clear',
       content: RemoteClipboardContent | undefined,
       isCurrent: () => boolean,
       options?: { sync?: boolean; version?: string },
     ) => Promise<RemoteClipboardContent | { version: string } | void>,
   ): Promise<unknown> {
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
-    if (this.value && ['copy', 'begin', 'paste'].includes(request.action))
+    if (this.value && ['copy', 'begin', 'paste', 'clear'].includes(request.action))
       throw new Error('DESKTOP_CLIPBOARD_BUSY');
+    if (request.action === 'clear') {
+      if (!request.sync || !request.version) throw new Error('INVALID_REQUEST');
+      this.reset();
+      const receipt = await transfer('clear', undefined, isCurrent, request);
+      if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      return receipt;
+    }
     if (request.action === 'paste') {
       if (!request.sync || !request.version || request.data.length > CLIPBOARD_CHUNK_CHARS)
         throw new Error('INVALID_REQUEST');
@@ -58,7 +71,10 @@ export class ClipboardTransfer {
         request.action === 'copy'
           ? JSON.stringify(
               await (request.sync
-                ? transfer('copy', undefined, isCurrent, request)
+                ? transfer('copy', undefined, isCurrent, {
+                    sync: true,
+                    version: request.version,
+                  }).catch(concealedAsUnsupported)
                 : transfer('copy', undefined, isCurrent)),
             )
           : '';

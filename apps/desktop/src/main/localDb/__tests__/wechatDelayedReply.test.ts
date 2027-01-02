@@ -898,3 +898,312 @@ it.each(['SEND_REJECTED', 'NETWORK_ERROR'] as const)('stops after eight %s failu
     vi.useRealTimers();
   }
 }, 60_000);
+
+it('serializes immediate and periodic outbox flushes so chunk 1 waits for chunk 0 confirmation and each chunk is claimed once', async () => {
+  vi.useFakeTimers();
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const key = Buffer.alloc(32, 3);
+  const bindingEpoch = 'epoch';
+  let now = 1_000_000;
+  const claims = new Map<string, number>();
+  const baseExec = vi.mocked(db.exec).getMockImplementation()!;
+  vi.mocked(db.exec).mockImplementation((async (query: string, params: unknown[] = []) => {
+    const res = await baseExec(query, params);
+    if (query.includes("SET status = 'sending'") && res.changes === 1) {
+      const id = String(params[1]);
+      claims.set(id, (claims.get(id) ?? 0) + 1);
+    }
+    return res;
+  }) as DbClient['exec']);
+  const store = new WechatTaskStore(db, key);
+  const credentials = { bindingEpoch, botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
+    baseUrl: 'https://example.invalid', boundAt: now };
+  const transport = blockingLiveTransport();
+  transport.getTypingTicket = vi.fn(async () => { throw new Error('unavailable'); });
+  const events: string[] = [];
+  let releaseChunk0!: () => void;
+  const chunk0Gate = new Promise<void>(resolve => { releaseChunk0 = resolve; });
+  let markChunk0Started!: () => void;
+  const chunk0Started = new Promise<void>(resolve => { markChunk0Started = resolve; });
+  let sendCount = 0;
+  transport.sendMessage = vi.fn(async input => {
+    const idx = sendCount;
+    sendCount += 1;
+    events.push(`start:${idx}`);
+    if (idx === 0) {
+      markChunk0Started();
+      await chunk0Gate;
+    }
+    events.push(`end:${idx}`);
+    return { clientId: input.clientId };
+  });
+  const im = new WechatIM(deps({ getDbClient: () => db, createTransport: () => transport, now: () => now,
+    host: host({ secretRead: name => name === 'wechat_data_key_v1' ? key.toString('base64')
+      : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null }) }));
+  const longReply = `${'甲'.repeat(1_900)}\n\n${'乙'.repeat(1_900)}`;
+  im.attachTurnRuntime({
+    runner: {
+      dispatchAgentTurn: vi.fn(async (input: { beforeProviderStart?: () => Promise<void> }) => {
+        await input.beforeProviderStart?.();
+        await im.commitFinal({ userId: 'owner', text: longReply, terminal: 'done' });
+        return { kind: 'accepted', terminal: Promise.resolve({ outcome: 'done' }) };
+      }),
+      disposeAllSessions: vi.fn(async () => undefined),
+      stopActiveTurn: vi.fn(async () => undefined),
+    },
+    repo: {},
+    config: {},
+    resetSessionToDefaults: vi.fn(),
+  } as never);
+  try {
+    await store.activateBindingEpoch({ bindingEpoch, expectedActiveEpoch: null, now });
+    await store.commitPollBatch({ bindingEpoch, expectedCursor: '', nextCursor: '1', now, messages: [{
+      id: 'task-race', platformMessageId: 'pm-race', platformSeq: 1, peerId: 'owner', sessionId: 'old-session',
+      receivedAt: now, platformCreatedAt: now, conversationEpoch: 0, contextToken: 'ctx-race',
+      payloadJson: JSON.stringify({ text: 'generate long text', attachments: [], unsupportedMedia: [] }),
+    }] });
+    await im.init();
+    await vi.advanceTimersByTimeAsync(500);
+    await chunk0Started;
+
+    const chunks = sql.prepare(
+      "SELECT id, chunk_index AS chunkIndex, status FROM wechat_outbox WHERE task_id='task-race' ORDER BY chunk_index ASC",
+    ).all() as Array<{ id: string; chunkIndex: number; status: string }>;
+    expect(chunks.map(c => c.chunkIndex)).toEqual([0, 1]);
+    expect(chunks[0]?.status).toBe('sending');
+    expect(chunks[1]?.status).toBe('pending');
+
+    for (let step = 0; step < 5; step += 1) {
+      now += 1_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(events).toEqual(['start:0']);
+    await expect(store.listDueOutbox(bindingEpoch, now)).resolves.toEqual([]);
+    await expect(store.claimOutbox(bindingEpoch, chunks[1]!.id, 0)).resolves.toBe(false);
+
+    releaseChunk0();
+    for (let step = 0; step < 3; step += 1) {
+      now += 1_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(events).toEqual(['start:0', 'end:0', 'start:1', 'end:1']);
+    expect(claims.get(chunks[0]!.id)).toBe(1);
+    expect(claims.get(chunks[1]!.id)).toBe(1);
+    expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='task-race'").pluck().get()).toBe('completed');
+  } finally {
+    releaseChunk0();
+    await im.dispose();
+    store.destroy();
+    sql.close();
+    vi.useRealTimers();
+  }
+}, 60_000);
+
+it('blocks later chunks while chunk 0 is in backoff, delivers another recipient, and reuses the original clientId on retry', async () => {
+  vi.useFakeTimers();
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const key = Buffer.alloc(32, 3);
+  const bindingEpoch = 'epoch';
+  let now = 1_000_000;
+  const store = new WechatTaskStore(db, key);
+  const credentials = { bindingEpoch, botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
+    baseUrl: 'https://example.invalid', boundAt: now };
+  const transport = blockingLiveTransport();
+  let peerAFailuresRemaining = 3;
+  const deliveredSends: Array<{ peerId: string; clientId: string; text: string }> = [];
+  const allSends: Array<{ peerId: string; clientId: string; text: string }> = [];
+  transport.sendMessage = vi.fn(async input => {
+    allSends.push({ peerId: input.peerId, clientId: input.clientId, text: input.text });
+    if (input.peerId === 'peer-a' && peerAFailuresRemaining > 0) {
+      peerAFailuresRemaining -= 1;
+      throw new WechatIlinkError('PROTOCOL_ERROR', 'transient failure', true);
+    }
+    deliveredSends.push({ peerId: input.peerId, clientId: input.clientId, text: input.text });
+    return { clientId: input.clientId };
+  });
+  const im = new WechatIM(deps({ getDbClient: () => db, createTransport: () => transport, now: () => now,
+    host: host({ secretRead: name => name === 'wechat_data_key_v1' ? key.toString('base64')
+      : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null }) }));
+  try {
+    await store.activateBindingEpoch({ bindingEpoch, expectedActiveEpoch: null, now });
+    await store.commitPollBatch({ bindingEpoch, expectedCursor: '', nextCursor: '1', now, messages: [
+      {
+        id: 'task-a', platformMessageId: 'pm-a', platformSeq: 1, peerId: 'peer-a', sessionId: 'old-session',
+        receivedAt: now, platformCreatedAt: now, conversationEpoch: 0, contextToken: 'ctx-a',
+        payloadJson: JSON.stringify({ text: 'q-a', attachments: [], unsupportedMedia: [] }),
+      },
+      {
+        id: 'task-b', platformMessageId: 'pm-b', platformSeq: 2, peerId: 'peer-b', sessionId: 'fresh-session',
+        receivedAt: now, platformCreatedAt: now, conversationEpoch: 0, contextToken: 'ctx-b',
+        payloadJson: JSON.stringify({ text: 'q-b', attachments: [], unsupportedMedia: [] }),
+      },
+    ] });
+    await store.leaseNextTask({ bindingEpoch, now });
+    await store.markAccepted(bindingEpoch, 'task-a');
+    await store.commitTerminal({ bindingEpoch, taskId: 'task-a', now, outbox: [
+      { id: 'a-0', clientId: 'a-client-0', kind: 'final', chunkIndex: 0, text: 'A-part-0' },
+      { id: 'a-1', clientId: 'a-client-1', kind: 'final', chunkIndex: 1, text: 'A-part-1' },
+    ] });
+    await store.leaseNextTask({ bindingEpoch, now });
+    await store.markAccepted(bindingEpoch, 'task-b');
+    await store.commitTerminal({ bindingEpoch, taskId: 'task-b', now, outbox: [
+      { id: 'b-0', clientId: 'b-client-0', kind: 'final', chunkIndex: 0, text: 'B-part-0' },
+    ] });
+
+    await im.init();
+    for (let step = 0; step < 3; step += 1) {
+      now += 1_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+
+    expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='task-b'").pluck().get()).toBe('completed');
+    expect(deliveredSends).toEqual([{ peerId: 'peer-b', clientId: 'b-client-0', text: 'B-part-0' }]);
+    const chunkA0 = sql.prepare("SELECT status, attempts, next_retry_at AS nextRetryAt FROM wechat_outbox WHERE id='a-0'")
+      .get() as { status: string; attempts: number; nextRetryAt: number };
+    const chunkA1 = sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE id='a-1'")
+      .get() as { status: string; attempts: number };
+    expect(chunkA0.status).toBe('pending');
+    expect(chunkA0.attempts).toBe(3);
+    expect(chunkA0.nextRetryAt).toBeGreaterThan(now);
+    expect(chunkA1).toEqual({ status: 'pending', attempts: 0 });
+    expect(allSends.some(s => s.clientId === 'a-client-1')).toBe(false);
+    await expect(store.listDueOutbox(bindingEpoch, now)).resolves.toEqual([]);
+
+    now = chunkA0.nextRetryAt + 1_000;
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='task-a'").pluck().get()).toBe('completed');
+    expect(deliveredSends).toEqual([
+      { peerId: 'peer-b', clientId: 'b-client-0', text: 'B-part-0' },
+      { peerId: 'peer-a', clientId: 'a-client-0', text: 'A-part-0' },
+      { peerId: 'peer-a', clientId: 'a-client-1', text: 'A-part-1' },
+    ]);
+    expect(allSends.filter(s => s.clientId === 'a-client-0')).toHaveLength(4);
+    expect(allSends.filter(s => s.clientId === 'a-client-1')).toHaveLength(1);
+  } finally {
+    await im.dispose();
+    store.destroy();
+    sql.close();
+    vi.useRealTimers();
+  }
+}, 60_000);
+
+it('holds later chunks across restart while chunk 0 waits for fresh context, settles terminal on exhaustion to unblock new tasks, and stops old bindings', async () => {
+  vi.useFakeTimers();
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const key = Buffer.alloc(32, 3);
+  const oldEpoch = 'epoch-old';
+  const newEpoch = 'epoch-new';
+  let now = 1_000_000;
+  const store = new WechatTaskStore(db, key);
+  const credsFor = (bindingEpoch: string) => ({
+    bindingEpoch, botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
+    baseUrl: 'https://example.invalid', boundAt: now,
+  });
+  const oldSent: string[] = [];
+  const oldTransport = blockingLiveTransport();
+  oldTransport.sendMessage = vi.fn(async input => {
+    oldSent.push(input.clientId);
+    throw new WechatIlinkError('SEND_REJECTED', 'context still failing', true);
+  });
+  const newSent: string[] = [];
+  const newTransport = blockingLiveTransport();
+  newTransport.sendMessage = vi.fn(async input => {
+    newSent.push(input.clientId);
+    return { clientId: input.clientId };
+  });
+  const createIM = (bindingEpoch: string, transport: WechatTransport) => new WechatIM(deps({
+    getDbClient: () => db,
+    createTransport: () => transport,
+    now: () => now,
+    host: host({
+      secretRead: name => name === 'wechat_data_key_v1'
+        ? key.toString('base64')
+        : name === `wechat_credentials_${bindingEpoch}`
+          ? JSON.stringify(credsFor(bindingEpoch))
+          : null,
+    }),
+  }));
+  let im = createIM(oldEpoch, oldTransport);
+  let imNew: WechatIM | null = null;
+  try {
+    await store.activateBindingEpoch({ bindingEpoch: oldEpoch, expectedActiveEpoch: null, now });
+    await store.commitPollBatch({ bindingEpoch: oldEpoch, expectedCursor: '', nextCursor: '1', now, messages: [
+      {
+        id: 't1', platformMessageId: 'pm-1', platformSeq: 1, peerId: 'peer-a', sessionId: 'old-session',
+        receivedAt: now, platformCreatedAt: now, conversationEpoch: 0, contextToken: 'ctx-old',
+        payloadJson: JSON.stringify({ text: 'q1', attachments: [], unsupportedMedia: [] }),
+      },
+      {
+        id: 't2', platformMessageId: 'pm-2', platformSeq: 2, peerId: 'peer-a', sessionId: 'old-session',
+        receivedAt: now + 1, platformCreatedAt: now + 1, conversationEpoch: 0, contextToken: 'ctx-old',
+        payloadJson: JSON.stringify({ text: 'q2', attachments: [], unsupportedMedia: [] }),
+      },
+    ] });
+    await store.leaseNextTask({ bindingEpoch: oldEpoch, now });
+    await store.markAccepted(oldEpoch, 't1');
+    await store.commitTerminal({ bindingEpoch: oldEpoch, taskId: 't1', now, outbox: [
+      { id: 't1-0', clientId: 't1-client-0', kind: 'final', chunkIndex: 0, text: 'T1-part-0' },
+      { id: 't1-1', clientId: 't1-client-1', kind: 'final', chunkIndex: 1, text: 'T1-part-1' },
+    ] });
+    sql.prepare("UPDATE wechat_outbox SET attempts=6, next_retry_at=? WHERE id='t1-0'").run(now + 60_000);
+
+    await im.init();
+    for (let step = 0; step < 5; step += 1) {
+      now += 1_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(oldSent).toEqual([]);
+    expect(sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE id='t1-1'").get())
+      .toEqual({ status: 'pending', attempts: 0 });
+    await expect(store.leaseNextTask({ bindingEpoch: oldEpoch, now })).resolves.toBeNull();
+
+    await store.refreshPendingOutboxContext({
+      bindingEpoch: oldEpoch, peerId: 'peer-a', contextToken: 'ctx-refreshed', now,
+    });
+    for (let step = 0; step < 5; step += 1) {
+      now += 1_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE id='t1-0'").get())
+      .toEqual({ status: 'failed_terminal', attempts: WECHAT_OUTBOX_ATTEMPT_LIMIT });
+    expect(sql.prepare("SELECT status, attempts FROM wechat_outbox WHERE id='t1-1'").get())
+      .toEqual({ status: 'failed_terminal', attempts: 0 });
+    expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='t1'").pluck().get()).toBe('failed_terminal');
+    expect(oldSent).toEqual(['t1-client-0', 't1-client-0']);
+
+    const nextTask = await store.leaseNextTask({ bindingEpoch: oldEpoch, now });
+    expect(nextTask?.id).toBe('t2');
+    await store.markAccepted(oldEpoch, 't2');
+    await store.commitTerminal({ bindingEpoch: oldEpoch, taskId: 't2', now, outbox: [
+      { id: 't2-0', clientId: 't2-client-0', kind: 'final', chunkIndex: 0, text: 'T2-part-0' },
+      { id: 't2-1', clientId: 't2-client-1', kind: 'final', chunkIndex: 1, text: 'T2-part-1' },
+    ] });
+    sql.prepare("UPDATE wechat_outbox SET next_retry_at=? WHERE task_id='t2'").run(now + 10_000);
+
+    await im.dispose();
+    await store.closeBindingEpoch(oldEpoch, now);
+    await store.activateBindingEpoch({ bindingEpoch: newEpoch, expectedActiveEpoch: null, now });
+    oldSent.length = 0;
+    imNew = createIM(newEpoch, newTransport);
+    await imNew.init();
+    now += 20_000;
+    for (let step = 0; step < 5; step += 1) {
+      now += 1_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(oldSent).toEqual([]);
+    expect(newSent).toEqual([]);
+    expect(sql.prepare("SELECT status FROM wechat_outbox WHERE id='t2-0'").pluck().get()).toBe('pending');
+    expect(sql.prepare("SELECT status FROM wechat_outbox WHERE id='t2-1'").pluck().get()).toBe('pending');
+  } finally {
+    await im.dispose();
+    if (imNew) await imNew.dispose();
+    store.destroy();
+    sql.close();
+    vi.useRealTimers();
+  }
+}, 60_000);

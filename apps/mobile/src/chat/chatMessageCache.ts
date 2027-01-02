@@ -66,6 +66,7 @@ const threadIndexMemory = new Map<string, CachedChatThreadIndex>();
 let revisions = new Map<string, number>();
 let persistedEntries = new Map<string, PersistedChatEntry>();
 let activeReads = new Map<string, number>();
+let inFlightReads = new Map<string, Promise<CachedChatPage | null>>();
 let activeWrites = new Map<string, number>();
 let revisionCounter = 0;
 let writeToken = 0;
@@ -182,6 +183,7 @@ function readRevision(key: string): number {
 }
 function bumpRevision(key: string): number {
   revisionCounter += 1;
+  inFlightReads.delete(key);
   revisions.delete(key);
   revisions.set(key, revisionCounter);
   pruneRevisions();
@@ -302,6 +304,7 @@ function own() {
     revisions = new Map();
     persistedEntries = new Map();
     activeReads = new Map();
+    inFlightReads = new Map();
     activeWrites = new Map();
     pendingWriteValues = new Map();
     revisionCounter = 0;
@@ -425,14 +428,17 @@ export function peekChatMessages(roomId: string, threadRootId?: string): CachedC
   }
   return readPendingChatPage(key);
 }
-export async function readChatMessages(roomId: string, threadRootId?: string): Promise<CachedChatPage | null> {
+export function readChatMessages(roomId: string, threadRootId?: string): Promise<CachedChatPage | null> {
   own();
   const key = keyFor(roomId, threadRootId);
   const immediate = peekChatMessages(roomId, threadRootId);
-  if (immediate) return immediate;
+  if (immediate) return Promise.resolve(immediate);
+  const existing = inFlightReads.get(key);
+  if (existing) return existing;
   const epoch = ownerEpoch;
+  const readsMap = inFlightReads;
   const endRead = beginActiveRead(key);
-  try {
+  const pending = (async () => {
     const revision = readRevision(key);
     const authority = historyDiskAuthority(device, key);
     const saved = await readConversationDiskWithResidency(authority, valid);
@@ -442,9 +448,18 @@ export async function readChatMessages(roomId: string, threadRootId?: string): P
       if (!queued.has(key) && !activeWrites.has(key)) persistedEntries.set(key, { revision, residency: saved.residency });
     }
     return peekChatMessages(roomId, threadRootId);
-  } finally {
+  })();
+  const tracked = pending.finally(() => {
+    if (readsMap.get(key) === tracked) readsMap.delete(key);
     endRead();
-  }
+  });
+  readsMap.set(key, tracked);
+  return tracked;
+}
+export function prefetchChatMessages(roomId: string, threadRootId?: string): void {
+  if (!roomId) return;
+  if (peekChatMessages(roomId, threadRootId)) return;
+  void readChatMessages(roomId, threadRootId).catch(() => undefined);
 }
 export async function cacheChatMessages(roomId: string, value: CachedChatPage, afterPaint = false): Promise<boolean> {
   own();
