@@ -37,7 +37,7 @@ import { runBoundedWorkdirOperation } from '../workdir-probe-host/index';
 import { getManagedWorktreeBranchCandidates, isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 
 
-import { refExists, restoreWorktreeFromPlan, type WorktreeRestoreResult } from './restoreMutation';
+import { recoverReservedProjectForSend, refExists, restoreWorktreeFromPlan, type WorktreeRestoreResult } from './restoreMutation';
 export type { WorktreeRestoreResult } from './restoreMutation';
 export type { WorktreeRestoreStatus } from './restorePlanCore';
 
@@ -427,6 +427,7 @@ export async function getManagedWorktreeReadinessForSession(
   sessionId: string,
   expectedWorkingDir: string,
 ): Promise<ManagedWorktreeReadiness> {
+  const owner = getActiveDataOwnerPushStamp();
   const expectedKey = pathKey(expectedWorkingDir);
   if (!expectedKey) return 'retry';
 
@@ -475,8 +476,14 @@ export async function getManagedWorktreeReadinessForSession(
   }
 
   const ready = await ensureOwnedWorktreeReady(ownerSessionId, worktreePath);
-  if (ready !== 'ready' || !(await pathIsDirectory(expectedWorkingDir))) return ready === 'ready' ? 'retry' : ready;
-  return 'ready';
+  if (ready !== 'ready' || await pathIsDirectory(expectedWorkingDir)) return ready;
+  if (ownerSessionId !== sessionId || expectedKey === worktreeKey) return 'retry';
+  const recovered = await withWorktreeResourceLock(worktreePath, async () => {
+    const current = await readSessionWorktreeBinding(sessionId);
+    if (pathKey(current?.workingDir) !== expectedKey || pathKey(current?.worktreePath) !== worktreeKey) return false;
+    return recoverReservedProjectForSend(sessionId, worktreePath, expectedWorkingDir, owner);
+  }).catch(() => false);
+  return recovered ? 'ready' : 'retry';
 }
 
 export type AttachedWorktreeReadiness =

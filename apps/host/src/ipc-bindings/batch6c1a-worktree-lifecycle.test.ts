@@ -39,6 +39,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { gitWorktreeIpcBindings } from './git-worktree.ts';
+import { matchesPhysicalProjectSuffix } from './worktree-lifecycle.ts';
 import { removeWorktreeDependencyPrep } from '../../../desktop/src/main/worktree/dependencyPrepCore.ts';
 import type { WorktreeDependencyStatus } from '../../../desktop/src/shared/worktreeDependencies.ts';
 import { parseReleasedRemoteWorktreeCreateResult } from '../../../desktop/src/renderer/features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser.ts';
@@ -359,6 +360,58 @@ test('Host keeps local recovery metadata out of replayed receipts and registry r
   assert.deepEqual(await f.read('get-for-session', request.sessionId), visible);
   assert.deepEqual(await f.read('list-all'), listed);
   assert.deepEqual(await f.read('create', request), created);
+});
+
+test('Host refuses a project alias before creating a worktree', { timeout: 30_000 }, async context => {
+  const fixtureData = await fixture(context);
+  const project = path.join(fixtureData.repo, 'group', 'app');
+  fs.mkdirSync(project, { recursive: true });
+  const alias = path.join(fixtureData.repo, 'alias');
+  fs.writeFileSync(path.join(project, 'entry.txt'), 'nested');
+  const git = (...args: string[]) => execFileSync('git', ['-C', fixtureData.repo, ...args]);
+  git('add', 'group/app');
+  git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'nested');
+  fs.symlinkSync(project, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const onDemand of [false, true]) {
+    const request = { ...creation(alias), agentKind: 'codex', onDemand };
+    const response = await fixtureData.invoke('worktree:create', [request]);
+    assert.equal(response.status, 403, fixtureData.explain(response));
+    assert.equal(fs.existsSync(path.join(fixtureData.repo, '.cindy-worktrees', request.name)), false);
+  }
+});
+
+test('matchesPhysicalProjectSuffix normalizes Windows casing while rejecting symlink aliases', () => {
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'C:/Repo/group/app', 'C:\\Repo\\Group\\App', 'win32'), true);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'c:\\repo\\group\\app\\', 'C:\\Repo\\Group\\App', 'win32'), true);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'C:/Repo', 'C:\\Repo', 'win32'), true);
+  assert.equal(matchesPhysicalProjectSuffix('\\\\server\\share\\Repo', '\\\\SERVER\\share\\repo\\group\\app', '\\\\server\\share\\Repo\\Group\\App', 'win32'), true);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'C:\\Repo\\alias', 'C:\\Repo\\Group\\App', 'win32'), false);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'C:\\Other\\link', 'C:\\Repo\\Group\\App', 'win32'), false);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'D:\\Link', 'C:\\Repo\\Group\\App', 'win32'), false);
+  assert.equal(matchesPhysicalProjectSuffix('/repo', '/repo/group/app', '/repo/group/app', 'linux'), true);
+  assert.equal(matchesPhysicalProjectSuffix('/repo', '/repo/group/app', '/repo/Group/App', 'linux'), false);
+  assert.equal(matchesPhysicalProjectSuffix('/repo', '/repo/group/app', '/repo/Group/App', 'darwin'), false);
+  assert.equal(matchesPhysicalProjectSuffix('/repo', '/repo/alias', '/repo/group/app', 'linux'), false);
+});
+
+test('Host preserves the selected subproject in a reservation without extending the wire result', { timeout: 30_000 }, async context => {
+  const fixtureData = await fixture(context);
+  const project = path.join(fixtureData.repo, 'Group', 'App');
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, 'entry.txt'), 'nested');
+  const git = (...args: string[]) => execFileSync('git', ['-C', fixtureData.repo, ...args]);
+  git('add', 'Group/App');
+  git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'nested');
+  const requested = process.platform === 'win32'
+    ? project.replace(/Group[\\/]App$/, 'group/app').replaceAll('\\', '/')
+    : project;
+  const request = { ...creation(requested), agentKind: 'codex', onDemand: true };
+  const created = await fixtureData.read('create', request);
+  assert.equal(created.ok, true);
+  assert.equal(created.meta.baseRepo, fixtureData.repo);
+  assert.equal('projectSubdir' in created.meta, false);
+  assert.deepEqual(fs.readdirSync(path.join(created.meta.path, 'Group', 'App')), []);
+  assert.deepEqual(await fixtureData.read('create', request), created);
 });
 
 test('Host creates one receipt and discards an unclaimed checkout by the original recovery key', { timeout: 30_000 }, async t => {

@@ -20,6 +20,17 @@ function formatIncompleteCheckoutError(error: WorktreeError): string {
   return `${INCOMPLETE_CHECKOUT_NOTICE}${formatWorktreeError(error)}`;
 }
 
+export function sameProjectWorkingDir(
+  workingDir: string,
+  worktreePath: string,
+  projectSubdir?: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const normalize = (value: string) => (platform === 'win32' ? value.toLowerCase() : value);
+  return normalize(pathApi.resolve(workingDir)) === normalize(pathApi.resolve(worktreePath, projectSubdir ?? ''));
+}
+
 export async function prepareProjectCheckout(
   id: string, opts: CreateSessionOptions, assertWritable: () => void, onCheckout?: (sessionId: string) => void,
 ): Promise<void> {
@@ -32,7 +43,7 @@ export async function prepareProjectCheckout(
     assertWritable();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
         captureOwnerStamp().dataOwnerId !== meta.ownerStamp?.dataOwnerId ||
-        meta.sessionId !== id || path.resolve(opts.workingDir) !== path.resolve(meta.path)) {
+        meta.sessionId !== id || !sameProjectWorkingDir(opts.workingDir, meta.path, meta.projectSubdir)) {
       throw new Error('Project snapshot ownership changed');
     }
   };
@@ -90,7 +101,7 @@ export async function prepareProjectCheckout(
       async read(operation, args) {
         guard();
         await checkReservation(meta);
-        const result = await readProjectSnapshot(meta.baseRepo, commit, operation, args);
+        const result = await readProjectSnapshot(meta.baseRepo, commit, operation, args, meta);
         guard();
         return result;
       },

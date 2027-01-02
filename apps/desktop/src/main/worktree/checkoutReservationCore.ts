@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { devNull } from 'node:os';
@@ -7,6 +7,61 @@ import { gitExec } from './gitExec.js';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js';
 import { physicalWorktreeKey } from './resourceLock.js';
 import type { WorktreeMeta } from './types.js';
+
+function projectSubdirParts(subdir: string): string[] {
+  const parts = subdir.split('/');
+  if (parts.some(part => !part || /[\\:\p{Cc}\p{Cf}]|[. ]$/u.test(part) || /^(?:\.git|git~1)$/i.test(part))) {
+    throw new Error('Invalid worktree project directory');
+  }
+  return parts;
+}
+
+function projectDirectories(root: string, subdir: string): string[] {
+  const directories: string[] = [];
+  for (const part of projectSubdirParts(subdir)) directories.push(path.join(directories.at(-1) ?? root, part));
+  return directories;
+}
+
+export async function checkProjectDirectory(root: string, subdir: string): Promise<void> {
+  for (const directory of projectDirectories(root, subdir)) {
+    if (!(await fs.lstat(directory, { bigint: true })).isDirectory()) throw new Error('The worktree project directory changed');
+  }
+}
+
+export async function resolveCanonicalProjectSubdir(
+  baseRepo: string,
+  projectDir: string,
+  deps: {
+    platform?: NodeJS.Platform;
+    realpath?: (target: string) => Promise<string>;
+    checkDirectory?: (root: string, subdir: string) => Promise<void>;
+  } = {},
+): Promise<string | undefined> {
+  const platform = deps.platform ?? process.platform;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const toSubdir = (root: string, target: string): string => {
+    const relative = pathApi.relative(root, target);
+    return relative ? relative.split(pathApi.sep).join('/') : '';
+  };
+  const requestedSubdir = toSubdir(baseRepo, projectDir);
+  if (!requestedSubdir) return undefined;
+  projectSubdirParts(requestedSubdir);
+  const checkDirectory = deps.checkDirectory ?? checkProjectDirectory;
+  await checkDirectory(baseRepo, requestedSubdir);
+  const realpathFn = deps.realpath ?? ((target: string) => fs.realpath(target));
+  const [physicalBase, physicalProject] = await Promise.all([
+    realpathFn(baseRepo),
+    realpathFn(projectDir),
+  ]);
+  const canonicalSubdir = toSubdir(physicalBase, physicalProject);
+  const normalize = (value: string) => (platform === 'win32' ? value.toLowerCase() : value);
+  if (!canonicalSubdir || normalize(canonicalSubdir) !== normalize(requestedSubdir)) {
+    throw new Error('The worktree project directory changed');
+  }
+  projectSubdirParts(canonicalSubdir);
+  await checkDirectory(physicalBase, canonicalSubdir);
+  return canonicalSubdir;
+}
 
 function marker(meta: WorktreeMeta): string {
   if (!meta.generation || !/^[0-9a-f-]{36}$/.test(meta.generation) ||
@@ -62,7 +117,9 @@ export async function reserveCheckout(meta: WorktreeMeta, guard: () => void): Pr
   const value = marker(meta);
   await checkPath(meta);
   guard();
+  const directories = meta.projectSubdir ? projectDirectories(meta.path, meta.projectSubdir) : [];
   await fs.mkdir(meta.path, { mode: 0o700 });
+  const made: string[] = [];
   let created = false;
   try {
     await checkPath(meta);
@@ -76,9 +133,16 @@ export async function reserveCheckout(meta: WorktreeMeta, guard: () => void): Pr
       created = true;
     }
     guard();
+    for (const directory of directories) {
+      guard();
+      await fs.mkdir(directory, { mode: 0o700 });
+      made.push(directory);
+    }
+    guard();
     await fs.writeFile(path.join(meta.path, '.git'), value, { flag: 'wx', mode: 0o600 });
   } catch (error) {
     if (created) await forgetReservationRef(meta, guard).catch(() => undefined);
+    for (const directory of made.reverse()) await fs.rmdir(directory).catch(() => undefined);
     await fs.rmdir(meta.path).catch(() => undefined);
     throw error;
   }
@@ -87,6 +151,7 @@ export async function reserveCheckout(meta: WorktreeMeta, guard: () => void): Pr
 export async function checkReservation(meta: WorktreeMeta): Promise<void> {
   await checkPath(meta);
   const file = path.join(meta.path, '.git');
+  if (meta.projectSubdir) await checkProjectDirectory(meta.path, meta.projectSubdir);
   const stat = await fs.lstat(file, { bigint: true });
   if (!(await fs.lstat(meta.path, { bigint: true })).isDirectory() || !stat.isFile() || stat.size > 100n ||
       await fs.readFile(file, 'utf8') !== marker(meta) || !(await reservationRef(meta)).present) {
@@ -119,7 +184,77 @@ async function isAppleDoubleMarkerSidecar(directory: string): Promise<boolean> {
   }
 }
 
+type ReservedDirectory = { directory: string; identity: BigIntStats };
+
+async function checkDirectoryChain(meta: WorktreeMeta, pending: ReservedDirectory[]): Promise<void> {
+  await checkPath(meta);
+  for (const { directory, identity } of pending) {
+    const current = await fs.lstat(directory, { bigint: true });
+    if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) {
+      throw new Error('The worktree project directory changed');
+    }
+  }
+}
+
+export async function recoverCheckoutReservation(meta: WorktreeMeta, guard: () => void): Promise<boolean> {
+  const subdir = meta.activatingBranch && meta.projectSubdir;
+  const root = subdir ? { ...meta, projectSubdir: undefined } : meta;
+  if (!(await checkReservation(root).then(() => true, () => false))) return false;
+  if (!subdir) return true;
+
+  const chain = [{ directory: meta.path, identity: await fs.lstat(meta.path, { bigint: true }) }];
+  for (const directory of projectDirectories(meta.path, subdir)) {
+    await checkDirectoryChain(meta, chain);
+    const existing = await fs.lstat(directory, { bigint: true }).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (!existing) {
+      await checkReservation(root);
+      await checkDirectoryChain(meta, chain);
+      guard();
+      await fs.mkdir(directory, { mode: 0o700 });
+    }
+    const identity = existing ?? await fs.lstat(directory, { bigint: true });
+    if (!identity.isDirectory()) throw new Error('The worktree project directory changed');
+    chain.push({ directory, identity });
+  }
+  return true;
+}
+
 export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Promise<void> {
+  if (!meta.projectSubdir) return releaseRoot(meta, guard);
+  await checkReservation(meta);
+  const directories = [meta.path, ...projectDirectories(meta.path, meta.projectSubdir)];
+  const pending = await Promise.all(directories.map(async directory => ({
+    directory, identity: await fs.lstat(directory, { bigint: true }),
+  })));
+  const checkRemaining = () => checkDirectoryChain(meta, pending);
+  const removed: string[] = [];
+  try {
+    while (pending.length > 1) {
+      await checkRemaining();
+      const { directory } = pending[pending.length - 1];
+      guard();
+      await fs.rmdir(directory);
+      pending.pop();
+      removed.push(directory);
+    }
+    await checkRemaining();
+    await releaseRoot({ ...meta, projectSubdir: undefined }, guard);
+  } catch (error) {
+    for (const directory of removed.reverse()) {
+      await checkRemaining();
+      await fs.mkdir(directory, { mode: 0o700 });
+      pending.push({ directory, identity: await fs.lstat(directory, { bigint: true }) });
+    }
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOTEMPTY' || code === 'EEXIST') throw new ReservationConflictError();
+    throw error;
+  }
+}
+
+async function releaseRoot(meta: WorktreeMeta, guard: () => void): Promise<void> {
   const reserved = await fs.lstat(meta.path, { bigint: true });
   const checkDirectory = async () => {
     await checkPath(meta);

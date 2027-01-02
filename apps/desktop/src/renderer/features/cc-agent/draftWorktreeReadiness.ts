@@ -104,6 +104,18 @@ function defaultReadBranchPreference(baseRepo: string, deviceId?: string | null)
   return window.electronAPI.getNewMakerWorktreeBranchPreference(baseRepo);
 }
 
+export function draftProjectSuffix(baseRepo: string, cwd: string): string {
+  const windows = /^(?:[A-Za-z]:|\\)/.test(baseRepo);
+  const normalize = (value: string) => (windows ? value.replaceAll('\\', '/') : value).replace(/\/+$/, '');
+  const root = normalize(baseRepo);
+  const directory = normalize(cwd);
+  const key = (value: string) => windows ? value.toLowerCase() : value;
+  if (!key(directory).startsWith(key(root) + '/')) return '';
+  const suffix = directory.slice(root.length);
+  if (suffix.slice(1).split('/').some(part => !part || part === '.' || part === '..')) return '';
+  return windows ? suffix.replaceAll('/', '\\') : suffix;
+}
+
 function deriveDefaultSourceBranch(
   res: ListBranchesResp,
   detectedCurrentBranch?: string,
@@ -236,7 +248,9 @@ export async function resolveDraftWorktreeBeforeSend({
               : { ok: false, sourceBranch: '' },
           ),
         listBranches(baseRepo, normalizedDeviceId)
-          .then((res) => deriveDefaultSourceBranch(res, detectData.currentBranch))
+          .then((res) => !normalizedDeviceId && draftProjectSuffix(baseRepo, workingDir)
+            ? res.current || detectData.currentBranch || 'HEAD'
+            : deriveDefaultSourceBranch(res, detectData.currentBranch))
           .catch(() => ''),
       ]).then(([branchPref, defaultBranch]) => {
         const sourceBranch = branchPref.sourceBranch || defaultBranch;

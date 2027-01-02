@@ -354,6 +354,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
             };
           },
           assertCurrent,
+          !dirExists && ownerSessionId === sessionId && expectedKey !== worktreeKey ? workingDir : undefined,
         );
         if (!result.ok || result.snapshotApplied === false) {
           if (result.reason === 'gone') {

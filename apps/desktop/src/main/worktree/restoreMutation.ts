@@ -17,6 +17,9 @@ import {
 import { applyWorktreeSparseProfile, requireWorktreeSparseProfile, type ResolvedWorktreeSparseProfile } from './sparseProfiles';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { applyWorktreeIncludeFile } from './includePatternsEngine';
+import path from 'node:path';
+import { isAppSessionBoundaryPending, getActiveDataOwnerPushStamp } from '../appSessionState';
+import { recoverCheckoutReservation, checkReservation } from './checkoutReservationCore';
 import { pathKey } from './liveSessionRefs';
 import { copyClaudeSiviDirs } from './WorktreeManager';
 import { clearBackgroundCheckoutFailure } from './backgroundCheckoutFailure';
@@ -226,6 +229,30 @@ async function finishRestoredWorktree(
   });
   assertWritable();
   await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras), assertWritable);
+}
+
+export async function recoverReservedProjectForSend(
+  sessionId: string, worktreePath: string, workingDir: string,
+  owner: { dataOwnerId?: string | null; ownerGeneration?: number },
+  assertWritable?: () => void,
+): Promise<boolean> {
+  const meta = store.getForRead(sessionId);
+  if (!meta?.pendingCommit || !meta.activatingBranch || !meta.projectSubdir || !meta.generation ||
+      meta.sessionId !== sessionId || !owner.dataOwnerId || meta.ownerStamp?.dataOwnerId !== owner.dataOwnerId ||
+      pathKey(meta.path) !== pathKey(worktreePath) ||
+      pathKey(path.join(meta.path, meta.projectSubdir)) !== pathKey(workingDir)) return false;
+
+  const guard = () => {
+    assertWritable?.();
+    const active = getActiveDataOwnerPushStamp();
+    if (isAppSessionBoundaryPending() || active.dataOwnerId !== owner.dataOwnerId ||
+        active.ownerGeneration !== owner.ownerGeneration) throw new Error('Project snapshot ownership changed');
+  };
+  guard();
+  if (!(await recoverCheckoutReservation(meta, guard))) return false;
+  await checkReservation(meta);
+  guard();
+  return true;
 }
 
 export async function restoreWorktreeFromPlan(

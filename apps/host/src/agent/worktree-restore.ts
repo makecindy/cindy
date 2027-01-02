@@ -8,7 +8,8 @@ import { readBoundedFileNoFollow } from '../../../desktop/src/main/utils/readBou
 import { withStableOwnerBoundaryMutation } from '../../../desktop/src/main/authBoundaryQuarantine.js';
 import * as archiveIO from '../../../desktop/src/main/worktree/recoveryArchiveIO.js';
 import { restoreRecordedWorktreeWith } from '../../../desktop/src/main/worktree/restoreRecoveryCore.js';
-import { restoreWorktreeFromPlan, type WorktreeRestoreResult } from '../../../desktop/src/main/worktree/restoreMutation.js';
+import { recoverReservedProjectForSend, restoreWorktreeFromPlan, type WorktreeRestoreResult } from '../../../desktop/src/main/worktree/restoreMutation.js';
+import { pathKey } from '../../../desktop/src/main/worktree/liveSessionRefs.js';
 import { withWorktreeResourceLock } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { withWorktreeRestoreMutation } from '../../../desktop/src/main/worktree/restoreLock.js';
 import { createCredentialStore } from '../credentials/store.mjs';
@@ -70,13 +71,14 @@ export async function withWindowsWorktreeGuard<T>(profile: string, current: () =
 export async function restoreHostWorktree(
   profile: string, sessionId: string, ownerId: string, scopeForRequest: () => Promise<ReadScope>,
   assertCurrent: () => void,
+  missingWorkingDir?: string,
 ): Promise<WorktreeRestoreResult> {
   const readPlan = async () => {
     if (path.relative(profile, getUserDataDir()) !== '') throw new Error('Worktree profile changed');
     const input = await scopeForRequest();
     const plan = await readHostWorktreeRestorePlan(profile, sessionId, input, 'write');
     assertCurrent();
-    return plan;
+    return { plan, input };
   };
   const archiveDir = path.join(profile, 'worktree-recycle');
   async function withKey(archive: archiveIO.WorktreeRecoveryArchive, task: (key: Buffer) => Promise<void>) {
@@ -99,19 +101,26 @@ export async function restoreHostWorktree(
     },
   });
   return withWorktreeRestoreMutation(sessionId, async () => {
-    const first = await readPlan();
+    const { plan: first } = await readPlan();
     if (first.status.state === 'no-worktree' || first.status.state === 'gone') {
       return { ok: false, reason: first.status.state };
     }
     const checkout = first.status.worktreePath;
     return withWorktreeResourceLock(checkout, () => withStableOwnerBoundaryMutation(ownerId, async () => {
-      const plan = await readPlan();
+      const { plan, input } = await readPlan();
       if (!('worktreePath' in plan.status) || plan.status.worktreePath !== checkout) {
         return { ok: false, reason: 'no-worktree' };
       }
       await mkdir(path.join(profile, '.dev-instances'), { recursive: true });
       assertCurrent();
-      return restoreWorktreeFromPlan(sessionId, plan, restoreRecord, ownerId, assertCurrent);
+      const result = await restoreWorktreeFromPlan(sessionId, plan, restoreRecord, ownerId, assertCurrent);
+      if (missingWorkingDir && result.ok && result.snapshotApplied !== false && plan.status.state === 'present') {
+        const row = input.scope.sessions.get(sessionId);
+        if (pathKey(row?.workingDir) === pathKey(missingWorkingDir) && pathKey(row?.worktreePath) === pathKey(checkout)) {
+          await recoverReservedProjectForSend(sessionId, checkout, missingWorkingDir, input.owner, assertCurrent);
+        }
+      }
+      return result;
     }));
   });
 }

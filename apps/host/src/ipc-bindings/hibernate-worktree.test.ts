@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { eq } from 'drizzle-orm';
+import { checkReservation, reserveCheckout } from '../../../desktop/src/main/worktree/checkoutReservationCore.js';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
@@ -154,6 +156,31 @@ async function createHostFixture(
 
   return { root, profile, repo, worktreePath, branch, sqlite, db, client, lifecycle, git };
 }
+
+test('Host repairs an interrupted subproject reservation before sending', async t => {
+  const f = await createHostFixture(t);
+  const sessionId = 'caller-host';
+  const meta: WorktreeMeta = {
+    sessionId, name: 'nested', path: path.join(f.repo, '.cindy-worktrees', 'nested'),
+    baseRepo: f.repo, branch: 'cindy/nested', sourceBranch: 'main', createdAt: new Date().toISOString(),
+    generation: randomUUID(), ownerStamp: { dataOwnerId: OWNER },
+    pendingCommit: f.git(f.repo, 'rev-parse', 'HEAD'), projectSubdir: 'group/app',
+  };
+  const workingDir = path.join(meta.path, 'group', 'app');
+  await f.db.update(schema.sessions).set({ workingDir, worktreePath: meta.path }).where(eq(schema.sessions.id, sessionId));
+  await reserveCheckout(meta, () => {});
+  await store.set(sessionId, meta, undefined, { syncDb: false });
+  await fsp.rmdir(workingDir);
+  const admission = {
+    owner: getActiveDataOwnerPushStamp(), client: getCurrentDbClientSnapshot(),
+    assertWritable() {}, profileHoldGeneration: () => 0,
+  };
+  assert.equal(await f.lifecycle.ensureReadyForSend(sessionId, workingDir, admission), 'retry');
+  assert.equal(fs.existsSync(workingDir), false);
+  await store.set(sessionId, { ...meta, activatingBranch: true }, undefined, { syncDb: false });
+  assert.equal(await f.lifecycle.ensureReadyForSend(sessionId, workingDir, admission), 'ready');
+  await checkReservation(meta);
+});
 
 test('Node Host hibernates managed worktree, blocks under profileHold, and auto-restores on send, scheduled pre-run hook, and scheduled script', async (t) => {
   const f = await createHostFixture(t);

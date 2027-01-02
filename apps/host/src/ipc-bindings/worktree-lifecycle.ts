@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 import { gitWorktreeRepositoryAccess } from './git-worktree.js';
@@ -47,6 +48,7 @@ function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): HostCreatedWorktreeMet
     activatingBranch: _activatingBranch,
     longPathRecovery: _longPathRecovery,
     checkoutTimeoutRecovery: _checkoutTimeoutRecovery,
+    projectSubdir: _projectSubdir,
     baseStale: _baseStale,
     ...wire
   } = meta;
@@ -78,8 +80,19 @@ export const WORKTREE_LIFECYCLE_RESULT_FIELDS = {
 
 const PROGRESS_INTERVAL_MS = 500;
 
+export function matchesPhysicalProjectSuffix(
+  repoRoot: string,
+  requestedPath: string,
+  physicalPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const normalize = (value: string) => (platform === 'win32' ? value.toLowerCase() : value);
+  return normalize(pathApi.relative(repoRoot, requestedPath)) === normalize(pathApi.relative(repoRoot, physicalPath));
+}
+
 export function hostPrimaryRepository<T>(ports: HostWorktreeWritePorts, request: CreateWorktreeReq, ctx: HostIpcHandlerContext,
-  run: (root: string) => Promise<T>): Promise<T> {
+  run: (root: string, physical: string) => Promise<T>): Promise<T> {
   const { withRepository, authorizeGitDir } = gitWorktreeRepositoryAccess({
     getWorktree: () => ports.getLifecycle(),
     assertWritable: () => ports.assertWritable(),
@@ -90,7 +103,7 @@ export function hostPrimaryRepository<T>(ports: HostWorktreeWritePorts, request:
       dir === repo.gitDir && authorizeGitDir(input.scope)(dir)))) {
       throwIpcError('PERMISSION_DENIED', 'The primary repository could not be verified');
     }
-    return run(repo.root);
+    return run(repo.root, repo.physical);
   }, { allowRegisteredProjects: true });
 }
 
@@ -140,7 +153,10 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         throwIpcError('INVALID_PARAMS', 'Invalid worktree creation parameters');
       }
       const lifecycle = ports.getLifecycle();
-      return hostPrimaryRepository(ports, request, ctx, async root => {
+      return hostPrimaryRepository(ports, request, ctx, async (root, physical) => {
+        if (!matchesPhysicalProjectSuffix(root, request.baseRepo, physical)) {
+          throwIpcError('PERMISSION_DENIED', 'Select the physical project directory to create a worktree');
+        }
         scope.assertWriteAllowed();
         const document = ctx.callerDocument;
         const publish = ports.publishProgress;
@@ -148,6 +164,7 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         const result = await lifecycle.createWorktree({ ...request, baseRepo: root }, {
           awaitFullCheckout: true,
           refreshDefaultSource: true,
+          projectDir: physical,
           signal: ctx.signal,
           assertWriteAllowed: scope.assertWriteAllowed,
           ...(document && publish ? { onProgress(progress: WorktreeProvisioningProgress) {

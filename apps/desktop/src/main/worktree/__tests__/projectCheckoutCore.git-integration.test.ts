@@ -12,6 +12,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { withProjectCheckout } from '../../../../../../packages/maker-core/src/agents/shared/project-checkout';
@@ -30,13 +31,14 @@ import { sessionCreateToRow } from '../../localDb/mapper';
 import { createScopedDesktopRecycler } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
-import { checkReservation } from '../checkoutReservationCore';
+import { checkReservation, resolveCanonicalProjectSubdir } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
-import { prepareProjectCheckout } from '../projectCheckoutCore';
+import { prepareProjectCheckout, sameProjectWorkingDir } from '../projectCheckoutCore';
 import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { GitExecError } from '../gitExec';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { getForRead, set as registerWorktree } from '../worktreeStore';
+import { getManagedWorktreeReadinessForSession } from '../restore';
 import { readRecycleRecord } from '../recycleJournal';
 
 vi.mock('../liveSessionRefs', async (load) => ({
@@ -1751,4 +1753,281 @@ it('clears remote Worker identity after an owned Worker is archived and detached
     expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(false);
     expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(false);
   });
+}, 30_000);
+
+it.each([false, true])('refuses a missing subproject before publishing a worktree (onDemand=%s)', async onDemand => {
+  const { repo, id } = await initProject();
+  const project = path.join(repo, 'untracked');
+  await fs.mkdir(project);
+  const response = await createWorktree({
+    sessionId: id, baseRepo: project, name: 'missing-app', sourceBranch: 'main', onDemand, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true, assertWriteAllowed: guard });
+  expect(response.ok).toBe(false);
+  expect(getForRead(id)).toBeFalsy();
+  expect(git(repo, 'branch', '--list', 'cindy/missing-app')).toBe('');
+  expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
+  expect(await fs.readdir(project)).toEqual([]);
+}, 30_000);
+
+async function createNestedCheckout(onDemand: boolean) {
+  const { id, repo } = await initProject();
+  const project = path.join(repo, 'group', 'app');
+  await fs.mkdir(project, { recursive: true });
+  const file = path.join(project, 'entry.txt');
+  await fs.writeFile(file, 'original entry');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'nested project');
+  const commit = git(repo, 'rev-parse', 'HEAD');
+  await fs.writeFile(file, 'local change');
+  const response = await createWorktree({
+    sessionId: id, baseRepo: project, name: 'nested-app', sourceBranch: 'main', onDemand, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true, assertWriteAllowed: guard });
+  if (!response.ok) throw new Error(response.error.message);
+  const { meta } = response;
+  const workingDir = path.join(meta.path, 'group', 'app');
+  expect(meta.baseRepo).toBe(repo);
+  expect(meta).toMatchObject({ projectSubdir: 'group/app' });
+  return { id, meta, workingDir, commit, file, project };
+}
+
+it.each(['leaf', 'chain', 'cleanup', 'link'])('recovers interrupted subproject release (%s)', async scenario => {
+  const { id, meta, workingDir, commit } = await createNestedCheckout(true);
+  const group = path.dirname(workingDir);
+  await registerWorktree(id, { ...meta, activatingBranch: true }, guard, { syncDb: false, expectedGeneration: meta.generation });
+  await fs.rmdir(workingDir);
+  if (scenario !== 'leaf') await fs.rmdir(group);
+  const preflight = () => withOwnedWorkerReceiver(async (_, sqlite) => {
+    await drizzle(sqlite, { schema }).insert(schema.sessions).values({
+      id, title: 'nested', agentKind: 'codex', workingDir, worktreePath: meta.path,
+      status: 'active', source: 'desktop', createdAt: Date.now(), updatedAt: Date.now(),
+    });
+    return getManagedWorktreeReadinessForSession(id, workingDir);
+  });
+  if (scenario === 'link') {
+    const outside = path.join(meta.baseRepo, 'outside');
+    await fs.mkdir(outside);
+    await fs.symlink(outside, group, 'junction');
+    expect(await preflight()).toBe('retry');
+    await expect(restoreReservation(meta, guard)).rejects.toThrow('project directory changed');
+    expect(await fs.readdir(outside)).toEqual([]);
+    expect(getForRead(id)?.activatingBranch).toBe(true);
+    return;
+  }
+  if (scenario === 'cleanup') {
+    await removeWorktreeForSession(id, { canRemove: async () => true });
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(getForRead(id)).toBeNull();
+    return;
+  }
+  expect(await preflight()).toBe('ready');
+  await checkReservation(meta);
+  const opts = { workingDir, agentKind: 'codex' } as CreateSessionOptions;
+  await prepareProjectCheckout(id, opts, guard);
+  expect(getForRead(id)?.activatingBranch).toBeUndefined();
+  await checkReservation(meta);
+  const snapshot = opts.imProjectQuery!.snapshot!;
+  expect(JSON.parse(await snapshot.read('snapshot_read', { path: 'entry.txt' })).items[0].text).toBe('original entry');
+  await snapshot.activate(new AbortController().signal);
+  expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(commit);
+}, 30_000);
+
+it.each([false, true])('preserves the selected subproject across checkout (onDemand=%s)', async onDemand => {
+  const { id, meta, workingDir, commit, file, project } = await createNestedCheckout(onDemand);
+  if (onDemand) {
+    const opts = { workingDir, agentKind: 'codex' } as CreateSessionOptions;
+    await prepareProjectCheckout(id, opts, guard);
+    const snapshot = opts.imProjectQuery!.snapshot!;
+    expect(await fs.readdir(workingDir)).toEqual([]);
+    const listing = JSON.parse(await snapshot.read('snapshot_list', {}));
+    expect(listing).toMatchObject({ commit, sourceBranch: 'main', projectSubdir: 'group/app', includesUncommittedChanges: false });
+    expect(listing.items).toEqual([{ path: 'entry.txt', kind: 'file' }]);
+    expect(JSON.parse(await snapshot.read('snapshot_search', { query: 'original' })).items)
+      .toEqual([{ path: 'entry.txt', line: 1, text: 'original entry' }]);
+    expect(JSON.parse(await snapshot.read('snapshot_read', { path: 'entry.txt' })).items[0].text).toBe('original entry');
+    await expect(snapshot.read('snapshot_read', { path: '../project.txt' })).rejects.toThrow();
+    await expect(snapshot.read('snapshot_read', { path: 'project.txt' })).rejects.toThrow();
+    await expect(snapshot.activate(AbortSignal.abort())).rejects.toThrow();
+    await checkReservation(meta);
+    const extra = path.join(workingDir, 'keep.txt');
+    await fs.writeFile(extra, 'keep');
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow();
+    expect(await fs.readFile(extra, 'utf8')).toBe('keep');
+    await fs.unlink(extra);
+    const parked = workingDir + '-parked';
+    await fs.rename(workingDir, parked);
+    await fs.symlink(project, workingDir, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(snapshot.read('snapshot_list', {})).rejects.toThrow();
+    await expect(snapshot.activate(new AbortController().signal)).rejects.toThrow();
+    await fs.unlink(workingDir);
+    await fs.rename(parked, workingDir);
+    await checkReservation(meta);
+    await snapshot.activate(new AbortController().signal);
+  }
+  expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(commit);
+  expect(git(workingDir, 'branch', '--show-current')).toBe(meta.branch);
+  expect(await fs.readFile(path.join(workingDir, 'entry.txt'), 'utf8')).toBe('original entry');
+  expect(await fs.readFile(file, 'utf8')).toBe('local change');
+}, 30_000);
+
+it('hydrates promised trees for immediate subproject checkout while keeping deferred snapshots no-fetch', async () => {
+  const { repo: origin } = await initProject();
+  git(origin, 'config', 'uploadpack.allowfilter', 'true');
+  const originProject = path.join(origin, 'group', 'app');
+  await fs.mkdir(originProject, { recursive: true });
+  await fs.writeFile(path.join(originProject, 'entry.txt'), 'main entry');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-qm', 'main subproject');
+  git(origin, 'checkout', '-qb', 'feature');
+  await fs.writeFile(path.join(originProject, 'entry.txt'), 'feature entry');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-qm', 'feature subproject');
+  const featureCommit = git(origin, 'rev-parse', 'HEAD');
+  git(origin, 'checkout', '-qb', 'deferred-feature', 'main');
+  await fs.writeFile(path.join(originProject, 'entry.txt'), 'deferred entry');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-qm', 'deferred subproject');
+  git(origin, 'checkout', '-q', 'main');
+
+  const clone = path.join(root, 'partial-' + randomUUID());
+  execFileSync('git', ['clone', '-q', '--filter=tree:0', pathToFileURL(origin).href, clone], { encoding: 'utf8' });
+  const subproject = path.join(clone, 'group', 'app');
+
+  const deferredId = randomUUID();
+  const deferred = await createWorktree({
+    sessionId: deferredId, baseRepo: subproject, name: 'partial-deferred', sourceBranch: 'origin/deferred-feature',
+    onDemand: true, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true });
+  expect(deferred.ok).toBe(false);
+  expect(getForRead(deferredId)).toBeFalsy();
+
+  const immediateId = randomUUID();
+  const immediate = await createWorktree({
+    sessionId: immediateId, baseRepo: subproject, name: 'partial-immediate', sourceBranch: 'origin/feature',
+    onDemand: false, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true });
+  if (!immediate.ok) throw new Error(immediate.error.message);
+  const workingDir = path.join(immediate.meta.path, 'group', 'app');
+  expect(immediate.meta).toMatchObject({ baseRepo: clone, projectSubdir: 'group/app' });
+  expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(featureCommit);
+  expect(await fs.readFile(path.join(workingDir, 'entry.txt'), 'utf8')).toBe('feature entry');
+}, 30_000);
+
+it('matches subproject working directories case-insensitively on Windows only', () => {
+  expect(sameProjectWorkingDir(
+    'C:\\Repo\\.cindy-worktrees\\task\\group\\app',
+    'C:\\Repo\\.cindy-worktrees\\task',
+    'Group/App',
+    'win32',
+  )).toBe(true);
+  expect(sameProjectWorkingDir(
+    'c:/repo/.cindy-worktrees/task/group/app/',
+    'C:\\Repo\\.cindy-worktrees\\task',
+    'Group/App',
+    'win32',
+  )).toBe(true);
+  expect(sameProjectWorkingDir(
+    'C:\\Repo\\.cindy-worktrees\\task\\other',
+    'C:\\Repo\\.cindy-worktrees\\task',
+    'Group/App',
+    'win32',
+  )).toBe(false);
+  expect(sameProjectWorkingDir(
+    '/repo/.cindy-worktrees/task/group/app',
+    '/repo/.cindy-worktrees/task',
+    'Group/App',
+    'linux',
+  )).toBe(false);
+  expect(sameProjectWorkingDir(
+    '/repo/.cindy-worktrees/task/Group/App',
+    '/repo/.cindy-worktrees/task',
+    'Group/App',
+    'linux',
+  )).toBe(true);
+});
+
+it('canonicalizes Windows subproject casing while rejecting symlink aliases and POSIX case drift', async () => {
+  const allowDir = async () => {};
+  const winMap = new Map<string, string>([
+    ['C:\\Repo', 'C:\\Repo'],
+    ['C:/Repo/group/app', 'C:\\Repo\\Group\\App'],
+    ['c:\\repo\\group\\app\\', 'C:\\Repo\\Group\\App'],
+    ['C:\\Repo\\alias', 'C:\\Repo\\Group\\App'],
+    ['\\\\server\\share\\Repo', '\\\\server\\share\\Repo'],
+    ['\\\\SERVER\\share\\repo\\group\\app', '\\\\server\\share\\Repo\\Group\\App'],
+  ]);
+  const winRealpath = async (target: string) => winMap.get(target) ?? target;
+
+  expect(await resolveCanonicalProjectSubdir('C:\\Repo', 'c:/repo/', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).toBeUndefined();
+  expect(await resolveCanonicalProjectSubdir('C:\\Repo', 'C:/Repo/group/app', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).toBe('Group/App');
+  expect(await resolveCanonicalProjectSubdir('C:\\Repo', 'c:\\repo\\group\\app\\', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).toBe('Group/App');
+  expect(await resolveCanonicalProjectSubdir('\\\\server\\share\\Repo', '\\\\SERVER\\share\\repo\\group\\app', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).toBe('Group/App');
+  await expect(resolveCanonicalProjectSubdir('C:\\Repo', 'C:\\Repo\\alias', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('The worktree project directory changed');
+  await expect(resolveCanonicalProjectSubdir('C:\\Repo', 'C:\\Other\\link', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('Invalid worktree project directory');
+  await expect(resolveCanonicalProjectSubdir('C:\\Repo', 'D:\\Link', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('Invalid worktree project directory');
+
+  const posixRealpath = async (target: string) => (target === '/repo/group/app' ? '/repo/Group/App' : target);
+  await expect(resolveCanonicalProjectSubdir('/repo', '/repo/group/app', {
+    platform: 'linux', realpath: posixRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('The worktree project directory changed');
+  await expect(resolveCanonicalProjectSubdir('/repo', '/repo/group/app', {
+    platform: 'darwin', realpath: posixRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('The worktree project directory changed');
+  expect(await resolveCanonicalProjectSubdir('/repo', '/repo/Group/App', {
+    platform: 'linux', realpath: posixRealpath, checkDirectory: allowDir,
+  })).toBe('Group/App');
+});
+
+it('rejects embedded symlinked subproject aliases and canonicalizes Windows subproject casing end to end', async () => {
+  const { id, repo } = await initProject();
+  const project = path.join(repo, 'Group', 'App');
+  await fs.mkdir(project, { recursive: true });
+  await fs.writeFile(path.join(project, 'entry.txt'), 'canonical entry');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'mixed case project');
+
+  const alias = path.join(repo, 'alias');
+  await fs.symlink(project, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const rejected = await createWorktree({
+    sessionId: randomUUID(), baseRepo: alias, name: 'alias-rejected', sourceBranch: 'main', onDemand: false, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true, assertWriteAllowed: guard });
+  expect(rejected.ok).toBe(false);
+
+  const requested = process.platform === 'win32'
+    ? project.replace(/Group[\\/]App$/, 'group/app').replaceAll('\\', '/')
+    : project;
+  for (const onDemand of [false, true]) {
+    const sessionId = onDemand ? id : randomUUID();
+    const response = await createWorktree({
+      sessionId, baseRepo: requested, name: onDemand ? 'mixed-case-deferred' : 'mixed-case-immediate',
+      sourceBranch: 'main', onDemand, agentKind: 'codex',
+    }, { refreshDefaultSource: true, deferDbSync: true, assertWriteAllowed: guard });
+    if (!response.ok) throw new Error(response.error.message);
+    expect(response.meta).toMatchObject({ baseRepo: repo, projectSubdir: 'Group/App' });
+    const workingDir = process.platform === 'win32'
+      ? path.join(response.meta.path, 'group', 'app')
+      : path.join(response.meta.path, 'Group', 'App');
+    if (onDemand) {
+      const opts = { workingDir, agentKind: 'codex' } as CreateSessionOptions;
+      await prepareProjectCheckout(sessionId, opts, guard);
+      const snapshot = opts.imProjectQuery!.snapshot!;
+      const listing = JSON.parse(await snapshot.read('snapshot_list', {}));
+      expect(listing).toMatchObject({ projectSubdir: 'Group/App', items: [{ path: 'entry.txt', kind: 'file' }] });
+      await snapshot.activate(new AbortController().signal);
+    }
+    expect(await fs.readFile(path.join(workingDir, 'entry.txt'), 'utf8')).toBe('canonical entry');
+  }
 }, 30_000);
