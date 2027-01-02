@@ -94,7 +94,7 @@ export interface UseFileContentReturn {
 
 export interface VideoStreamActions {
   downloadInstead: () => void;
-  fetchCopy: () => Promise<string | null>;
+  fetchCopy: () => Promise<{ cachePath: string; stale?: boolean } | null>;
 }
 
 export interface FileContentState {
@@ -729,12 +729,12 @@ export function useFileContent(
     setRefreshTick((t) => t + 1);
   }, [workdir, relPath, sourceKey, streamIdentity]);
 
-  const fetchCopy = useCallback(async (): Promise<string | null> => {
+  const fetchCopy = useCallback<VideoStreamActions['fetchCopy']>(async () => {
     const displayed = getVisibleFileContentState(stateRef.current, workdir, relPath, sourceKey);
     if (displayed.kind !== 'stream') return null;
     const { size, mtimeMs } = displayed.stat;
     const copy = await fetchRemotePreview({ relPath: displayed.stat.relPath, size, mtimeMs }, displayed);
-    return copy.kind === 'cached' ? copy.cachePath : null;
+    return copy.kind === 'cached' ? { cachePath: copy.cachePath, stale: copy.stale } : null;
   }, [workdir, relPath, sourceKey, fetchRemotePreview]);
 
   const videoStream = useMemo(() => ({ downloadInstead, fetchCopy }), [downloadInstead, fetchCopy]);

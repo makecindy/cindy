@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -193,6 +193,7 @@ it('fetches a copy for the system app while the video keeps playing', async () =
   copy.resolve({ ok: true, cachePath: '/cache/trailer.mp4' });
   await settle();
   expect(openPath).toHaveBeenCalledExactlyOnceWith('/cache/trailer.mp4');
+  expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(player()).toBe(video);
 });
@@ -217,11 +218,27 @@ it('does not treat the time spent fetching a copy for the system app as a failed
   expect(player()?.getAttribute('src')).toContain(encodeURIComponent('/cache/trailer.mp4'));
 });
 
-it('opens a stale copy for the system app when the other computer cannot be reached', async () => {
-  fetchRemote.mockResolvedValue({ ok: true, cachePath: '/cache/old.mp4', stale: true });
-  await openVideo();
+it('warns before opening an outdated copy in the system app', async () => {
+  fetchRemote.mockResolvedValueOnce({ ok: true, cachePath: '/cache/old.mp4' });
+  const file = await openVideo();
+  const openKey = 'ccAgent.workdirBrowse.unrenderable.openInSystem';
+  fireEvent.click(button(openKey));
+  await settle();
+  expect(openPath).toHaveBeenCalledExactlyOnceWith('/cache/old.mp4');
+  openPath.mockClear();
+
+  mtimeMs++;
+  await file.change();
+  expect(player()?.getAttribute('src')).toBe(file.url());
   fireEvent.loadedData(player()!);
-  fireEvent.click(button('ccAgent.workdirBrowse.unrenderable.openInSystem'));
+  online = false;
+  fetchRemote.mockResolvedValue({ ok: true, cachePath: '/cache/old.mp4', stale: true });
+  fireEvent.click(button(openKey));
+  await settle();
+  const dialog = within(screen.getByRole('alertdialog'));
+  expect(dialog.getByText(i18n.t('ccAgent.workdirBrowse.fileBody.cachedStaleNotice'))).toBeTruthy();
+  expect(openPath).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole('button', { name: i18n.t(openKey) }));
   await settle();
   expect(openPath).toHaveBeenCalledExactlyOnceWith('/cache/old.mp4');
   expect(player()).not.toBeNull();

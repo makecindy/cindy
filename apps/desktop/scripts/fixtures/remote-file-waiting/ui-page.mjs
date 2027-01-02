@@ -15,7 +15,7 @@ export default {
     default: { about: 'A remote archive being fetched: file icon, percent, size, speed and time left' },
     video: { about: 'A remote video that has to be downloaded first, shown with its cover and progress' },
     opening: { about: 'A remote video waiting for its first frame, shown with its cover instead of an empty panel' },
-    files: { about: 'The file browser opens a remote video on its cover, then plays it in place without a download' },
+    files: { about: 'The file browser streams a video and warns before opening an older local copy' },
     sidebar: { about: 'A remote video in the sidebar viewer that could not start playing and is downloaded instead' },
     narrow: { about: 'The video download in a small window', viewport: { width: 640, height: 520 } },
   },
@@ -48,6 +48,9 @@ export default {
       const video = page.locator('aside video');
       assert(await video.evaluate((el) => el.readyState >= 2 && el.videoWidth > 0 && getComputedStyle(el).opacity === '1'));
       await ui.capture('playing');
+      await page.locator('aside').getByRole('button').first().click();
+      await page.getByRole('alertdialog').waitFor();
+      await ui.capture('stale-copy');
       return;
     }
     const text = await waiting.innerText();

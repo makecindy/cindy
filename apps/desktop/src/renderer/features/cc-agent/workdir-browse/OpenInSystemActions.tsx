@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { isCindyPackageFilePath } from '../../../../shared/cindyFile';
 import { shouldShowOpenPathError } from '../../../../shared/openPathResult';
@@ -9,9 +10,10 @@ import { useState, type MouseEvent } from 'react';
 
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import type { VideoStreamActions } from './hooks/useFileContent';
 
 export interface OpenInSystemActionsProps {
-  absPath: string | (() => Promise<string | null>);
+  absPath: string | VideoStreamActions['fetchCopy'];
   fileName?: string;
   className?: string;
   systemPreview?: boolean;
@@ -56,21 +58,31 @@ export function OpenInSystemActions({
   const { t } = useTranslation();
   const isCindyPackage = isCindyPackageFilePath(fileName ?? (typeof absPath === 'string' ? absPath : ''));
   const [fetching, setFetching] = useState(false);
+  const [pendingOpen, setPendingOpen] = useState<{ path: string; button: HTMLButtonElement } | null>(null);
+  const openLabel = t(isCindyPackage ? 'cindyFiles.installInCindy' : 'ccAgent.workdirBrowse.unrenderable.openInSystem');
 
   const withLocalPath = async (
     event: MouseEvent<HTMLButtonElement>,
     action: (path: string, button: HTMLButtonElement) => Promise<void>,
+    confirmStale = false,
   ) => {
     const button = event.currentTarget;
     if (typeof absPath === 'string') return action(absPath, button);
     setFetching(true);
     onFetchingChange?.(true);
-    const path = await absPath().catch(() => null);
+    const copy = await absPath().catch(() => null);
     setFetching(false);
     onFetchingChange?.(false);
     if (!button.isConnected) return;
-    if (path) await action(path, button);
-    else toast.error(t('ccAgent.common.openFailed'));
+    if (!copy) {
+      toast.error(t('ccAgent.common.openFailed'));
+      return;
+    }
+    if (confirmStale && copy.stale) {
+      setPendingOpen({ path: copy.cachePath, button });
+      return;
+    }
+    await action(copy.cachePath, button);
   };
 
   const openFile = async (path: string, button: HTMLButtonElement) => {
@@ -102,10 +114,23 @@ export function OpenInSystemActions({
       )}
       {canOpen && (
         <Button variant="cta" size="md" compact type="button" disabled={fetching}
-          onClick={(event) => void withLocalPath(event, openFile)}>
+          onClick={(event) => void withLocalPath(event, openFile, true)}>
           {isCindyPackage ? <Package size={14} /> : <ExternalLink size={14} />}
-          {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'ccAgent.workdirBrowse.unrenderable.openInSystem')}
+          {openLabel}
         </Button>
+      )}
+      {pendingOpen && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => { if (!open) setPendingOpen(null); }}
+          title={openLabel}
+          description={t('ccAgent.workdirBrowse.fileBody.cachedStaleNotice')}
+          confirmText={openLabel}
+          onConfirm={() => {
+            setPendingOpen(null);
+            if (pendingOpen.button.isConnected) void openFile(pendingOpen.path, pendingOpen.button);
+          }}
+        />
       )}
       {!primaryOnly && (
         <Button variant="secondary" size="md" compact type="button" disabled={fetching}

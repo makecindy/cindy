@@ -94,7 +94,10 @@ mountPage({
                 relPath={name}
                 deviceId="device-1"
                 content={{ kind: 'stream', stat: { relPath: name, type: 'file', size: TOTAL, mtimeMs: Date.UTC(2026, 0, 5, 4) } }}
-                videoStream={{ downloadInstead: () => {}, fetchCopy: async () => null }}
+                videoStream={{
+                  downloadInstead: () => {},
+                  fetchCopy: async () => ({ cachePath: '/fixture/cache/game-trailer-1080p.mp4', stale: true }),
+                }}
               />
             ) : (
               <MediaPreviewTabBody
