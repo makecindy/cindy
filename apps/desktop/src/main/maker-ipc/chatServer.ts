@@ -46,7 +46,7 @@ import { currentCompanionRequestGuard, withoutCompanionRequestGuard, type Compan
 import { isTransientGetTransportReset, performChatHttpRequest } from './chatServerTransport.js';
 import { ChatOfflineError, isRetryableProbeTransportError } from './chatTransportRecovery.js';
 import { migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
-import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, isSlowmodeLimitedError, missingGroupCode, rateLimitDeadline, retryableResponse } from './chatServerErrors.js';
+import { CHAT_AUTH_RETRY_MS, CHAT_REFRESHABLE_ERROR_CODES, ChatResponseError, LOCAL_FILE_REFUSALS, chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, detailsDiagnostic, isSlowmodeLimitedError, missingGroupCode, rateLimitDeadline, readSlowmodeRetryInfo, retryableResponse } from './chatServerErrors.js';
 import { chatInviteShareBase, createChatInviteShare, notifyChatInviteRevoked, resolveChatInviteShare } from './chatInviteShares.js';
 import { createChatMedia } from './chatServerMedia.js';
 import { chatServerAutoContinueRooms, chatServerWorkspaces } from './chatServerWorkspaces.js';
@@ -3783,6 +3783,9 @@ function createChatServer(
   const result = async <T>(fn: () => Promise<T>) => {
     try { return { ok: true as const, ...await fn() }; }
     catch (error) {
+      if (isSlowmodeLimitedError(error)) {
+        return { ok: false as const, errorCode: 'SLOWMODE_LIMITED' as const, ...readSlowmodeRetryInfo(error) };
+      }
       const retryAt = error instanceof WorkRequestDeferred ? error.retryAt
         : rateLimitDeadline(error, SNAPSHOT_RATE_LIMIT_FALLBACK_MS);
       return {

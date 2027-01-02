@@ -11779,6 +11779,41 @@ describe('Chat Server result delivery and refresh', () => {
       });
       expect(lockedReply).toMatchObject({ ok: false, errorCode: 'TOPIC_LOCKED' });
     });
+
+    it('preserves body retryAt for 429 SLOWMODE_LIMITED without a Retry-After header', async () => {
+      const members = [makeMember(selfId, 'human', 'MemberSelf', 'member')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic', slowmode_seconds: 30, topic_post_slowmode_seconds: 300 };
+      const retryAt = Date.now() + 90_000;
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupSlowmode: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [], cursor: '0' } };
+        if (route.endsWith('/members')) return { body: members };
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+          return {
+            status: 429,
+            body: { error: { code: 'SLOWMODE_LIMITED', details: { retryAt, retryAfterMs: 90_000, scope: 'topic_post' } } },
+          };
+        }
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      await service.getGroup(roomId);
+
+      const res = await service.sendMessage({
+        groupId: roomId,
+        text: 'Too fast without header',
+        mentions: { all: false, botIds: [] },
+        clientId: 'client-slowmode-no-header',
+      });
+      expect(res).toMatchObject({
+        ok: false,
+        errorCode: 'SLOWMODE_LIMITED',
+        retryAt,
+        retryAfterMs: 90_000,
+        slowmodeScope: 'topic_post',
+      });
+    });
   });
 });
 

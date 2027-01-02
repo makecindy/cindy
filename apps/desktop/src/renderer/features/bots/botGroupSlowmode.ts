@@ -110,13 +110,21 @@ export function useBotGroupSlowmodeCooldown(input: {
       return;
     }
     if (current.knownIntervalSeconds !== undefined && interval < current.knownIntervalSeconds && current.serverRetryAt !== undefined) {
-      const capped = Math.min(current.serverRetryAt, Date.now() + interval * 1_000);
-      buckets.set(key, { ...current, serverRetryAt: capped, knownIntervalSeconds: interval });
+      const currentNow = Date.now();
+      const shortened = Math.min(
+        current.serverRetryAt - (current.knownIntervalSeconds - interval) * 1_000,
+        currentNow + interval * 1_000,
+      );
+      buckets.set(key, {
+        ...current,
+        serverRetryAt: shortened > currentNow ? shortened : undefined,
+        knownIntervalSeconds: interval,
+      });
       notify();
     } else if (current.knownIntervalSeconds !== interval) {
       buckets.set(key, { ...current, knownIntervalSeconds: interval });
     }
-  }, [key, interval]);
+  }, [key, interval, version]);
 
   const bucket = buckets.get(key);
   const lastSentAt = Math.max(

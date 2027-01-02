@@ -366,6 +366,7 @@ export function createChatGroupSend(ports: {
     const deferred = ports.deferredAt?.(error);
     if (deferred !== undefined) return { ...failure, retryAt: deferred };
     if (!(error instanceof ChatResponseError) || error.status !== 429) return failure;
+    if (failure.errorCode === 'SLOWMODE_LIMITED') return failure;
     const now = Date.now();
     return { ...failure, retryAt: Math.max(now + 1_000, error.retryAt ?? now + CHAT_SEND_RATE_LIMIT_FALLBACK_MS),
       ...(error instanceof MessagePostRateLimited ? { postRateLimited: true } : {}) };

@@ -88,3 +88,20 @@ it('does not alias owner and group IDs that contain separators', () => {
   setDataOwnerGeneration('account');
   expect(observe('a:shared', 'message').result.current.active).toBe(false);
 });
+
+it('recomputes serverRetryAt when slowmode interval is shortened after a 429 limit creates the bucket', () => {
+  const hook = renderHook(
+    ({ intervalSeconds }: { intervalSeconds: number }) =>
+      useBotGroupSlowmodeCooldown({ groupId: 'room-shorten', scope: 'message', intervalSeconds }),
+    { initialProps: { intervalSeconds: 60 } },
+  );
+  act(() => recordBotGroupSlowmodeLimit('room-shorten', 'message', Date.now() + 60_000));
+  expect(hook.result.current.remainingSeconds).toBe(60);
+
+  act(() => { vi.advanceTimersByTime(20_000); });
+  expect(hook.result.current.remainingSeconds).toBe(40);
+
+  hook.rerender({ intervalSeconds: 10 });
+  expect(hook.result.current.active).toBe(false);
+  expect(hook.result.current.remainingSeconds).toBe(0);
+});
