@@ -46,7 +46,7 @@ vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
   save: (value: Record<string, unknown>) => { assistantStore.value = structuredClone(value); },
 }) }));
 beforeEach(() => { workspaceSettings.clear(); taskCardStore.value = {}; privateTaskOpeners.value = {}; pendingTaskCards.value = {}; assistantStore.value = {}; });
-const migration = vi.hoisted(() => ({ read: vi.fn<(_groupId: string) => { roomId: string; sequence: number; version: 2 } | null>(() => null), save: vi.fn() }));
+const migration = vi.hoisted(() => ({ read: vi.fn<(_groupId: string) => { roomId: string; sequence: number; version?: 2 } | null>(() => null), save: vi.fn() }));
 const sendJournal = vi.hoisted(() => ({ enabled: false, rows: new Map<string, { intent?: unknown; receipt?: string }>() }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({
   read: (key: string) => sendJournal.enabled ? sendJournal.rows.get(key) ?? null : null,
@@ -56,7 +56,13 @@ vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({
 }) }));
 beforeEach(() => { sendJournal.enabled = false; sendJournal.rows.clear(); });
 vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn() }) }));
-vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: migration.read, save: migration.save }) }));
+vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({
+  read: migration.read, save: migration.save,
+  inspect(id: string) {
+    const value = migration.read(id);
+    return value ? { source: 'primary', value } : { source: 'missing' };
+  },
+}) }));
 vi.mock('electron', () => ({ net: { fetch: videoPut }, app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) } }));
 const fsFault = vi.hoisted(() => ({ lstat: null as Error | null, output: undefined as { file: string; size: number } | undefined }));
@@ -291,6 +297,59 @@ describe('Chat Server result delivery and refresh', () => {
     expect(result.group.forwardCursor).toBe('105');
   });
 
+  it.each([false, true])('keeps a cloud group distinct from a same-name import target (receipt: %s)', async hasReceipt => {
+    const target = '10000000-0000-4000-8000-000000000088';
+    const legacy = '10000000-0000-4000-8000-000000000089';
+    const groups = [roomId, legacy].map(id => ({ id, name: 'Room', members: [] }));
+    service.dispose();
+    service = withChatServer({ listGroups: async () => ({ ok: true, groups }), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    const db = await import('../../localDb/client/current.js');
+    const emptyRows = () => Object.assign(Promise.resolve([]), { limit: async () => [], orderBy: () => ({ limit: async () => [] }) });
+    const mockDb = vi.spyOn(db, 'getDbClient').mockReturnValue({
+      drizzle: { select: () => ({ from: () => ({ where: emptyRows }) }) },
+    } as unknown as ReturnType<typeof db.getDbClient>);
+    onTestFinished(() => { mockDb.mockRestore(); });
+    migration.read.mockImplementation(id => id === legacy || hasReceipt ? { roomId: target, sequence: 0, version: 2 } : null);
+    const firstPage = Array.from({ length: 99 }, (_, i) => room(`20000000-0000-4000-8000-${String(i).padStart(12, '0')}`));
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/conversations?limit=100') return { body: [...firstPage, room(target)] };
+      if (route === `/conversations?limit=100&after=${target}`) return { body: [room(roomId)] };
+      if (route === '/conversations' && method === 'POST') return { body: { id: target } };
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { id: roomId } });
+    expect(await service.agentTools!.getGroup({ groupId: roomId })).toMatchObject({ ok: true, group_id: roomId });
+    expect(await service.agentTools!.readMessages({ groupId: roomId, limit: 1 })).toMatchObject({ ok: true, group_id: roomId });
+    expect(await service.getGroup(target)).toMatchObject({ ok: true, group: { id: target } });
+    expect(await service.getGroup(legacy)).toMatchObject({ ok: true, group: { id: target } });
+    expect(fixture.handle).not.toHaveBeenCalledWith('/conversations', 'POST', expect.anything());
+    expect(fixture.handle.mock.calls.some(([path]) => path.startsWith(`/conversations/${roomId}/import`))).toBe(false);
+    expect(migration.save).not.toHaveBeenCalled();
+  });
+
+  it('finishes a same-id plan checkpoint after restart even when the workspace already exists', async () => {
+    service.dispose();
+    workspaceSettings.set(roomId, { projectDir: null, plans: {} });
+    migration.read.mockReturnValue({ roomId, sequence: 135 });
+    const db = await import('../../localDb/client/current.js');
+    const emptyRows = () => Object.assign(Promise.resolve([]), { limit: async () => [], orderBy: () => ({ limit: async () => [] }) });
+    const mockDb = vi.spyOn(db, 'getDbClient').mockReturnValue({
+      drizzle: { select: () => ({ from: () => ({ where: emptyRows }) }) },
+    } as unknown as ReturnType<typeof db.getDbClient>);
+    onTestFinished(() => { mockDb.mockRestore(); });
+    const plans = await import('../chatGroupImportPlans.js');
+    const finish = vi.spyOn(plans, 'importGroupPlans').mockResolvedValue(undefined);
+    onTestFinished(() => { finish.mockRestore(); });
+    fixture.handle.mockImplementation(route => route === '/conversations?limit=100' ? { body: [room(roomId)] } : response(route));
+    service = withChatServer({ listGroups: async () => ({ ok: true, groups: [{ id: roomId, name: 'Room', members: [] }] }),
+      dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(finish).toHaveBeenCalledExactlyOnceWith(roomId, roomId, expect.anything());
+    expect(migration.save).toHaveBeenCalledExactlyOnceWith(roomId, { roomId, sequence: 135, version: 2 });
+    expect(fixture.handle).not.toHaveBeenCalledWith('/conversations', 'POST', expect.anything());
+  });
+
   it.each([
     [404, 'CONVERSATION_NOT_FOUND'],
     [409, 'CONVERSATION_ARCHIVED'],
@@ -300,8 +359,13 @@ describe('Chat Server result delivery and refresh', () => {
     service = withChatServer({ listGroups: async () => ({ ok: true, groups: [{ id: source, name: 'Old group', members: [] }] }),
       dispose: vi.fn() } as unknown as BotGroupChatService, deps);
     const progress = `/conversations/${roomId}/import?sourceId=${source}`;
+    const cloud = new Set<string>();
     fixture.handle.mockImplementation((route, method) => {
-      if (route === '/conversations' && method === 'POST') return { body: { id: roomId } };
+      if (route === '/conversations?limit=100') return { body: [...cloud].map(room) };
+      if (route === '/conversations' && method === 'POST') {
+        cloud.add(roomId);
+        return { body: { id: roomId } };
+      }
       if (route === progress) return { status, body: { error: { code } } };
       return response(route);
     });
@@ -325,8 +389,13 @@ describe('Chat Server result delivery and refresh', () => {
     let available = false;
     let unarchived = false;
     migration.read.mockImplementation(source => migration.save.mock.calls.findLast(([id]) => id === source)?.[1] ?? null);
+    const cloud = new Set<string>();
     fixture.handle.mockImplementation((route, method, body) => {
-      if (route === '/conversations' && method === 'POST') return { body: { id: body.sourceId } };
+      if (route === '/conversations?limit=100') return { body: [...cloud].map(id => ({ ...room(id), archived: id === archived && !unarchived })) };
+      if (route === '/conversations' && method === 'POST') {
+        cloud.add(body.sourceId);
+        return { body: { id: body.sourceId } };
+      }
       if (route === `/conversations/${archived}` && method === 'PATCH' && body.archived === false) unarchived = true;
       if (route === `/conversations/${archived}/snapshot`) return { body: {
         room: { ...room(archived), archived: !unarchived },
@@ -349,8 +418,10 @@ describe('Chat Server result delivery and refresh', () => {
     const mockDb = vi.spyOn(db, 'getDbClient').mockReturnValue({
       drizzle: { select: () => ({ from: () => ({ where: emptyRows }) }) },
     } as unknown as ReturnType<typeof db.getDbClient>);
-    const requests = () => fixture.handle.mock.calls.filter(([route, method]) => route === '/conversations' && method === 'POST')
+    const creations = () => fixture.handle.mock.calls.filter(([route, method]) => route === '/conversations' && method === 'POST')
       .map(([, , body]) => body.sourceId);
+    const requests = () => fixture.handle.mock.calls.filter(([route]) => route.includes('/import?sourceId='))
+      .map(([route]) => route.split('sourceId=')[1]);
     try {
       await vi.advanceTimersByTimeAsync(2000);
       expect(requests()).toEqual([archived, recoverable]);
@@ -363,7 +434,9 @@ describe('Chat Server result delivery and refresh', () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(requests()).toEqual([archived, ...Array<string>(index + 2).fill(recoverable)]);
       }
-      expect(migration.save).toHaveBeenCalledExactlyOnceWith(recoverable, { roomId: recoverable, sequence: 0, version: 2 });
+      expect(migration.save.mock.calls.filter(([, value]) => value.version === 2)).toEqual([
+        [recoverable, { roomId: recoverable, sequence: 0, version: 2 }],
+      ]);
       await vi.advanceTimersByTimeAsync(300_000);
       expect(requests()).toHaveLength(delays.length + 2);
       if (unarchiveLocation === 'locally') {
@@ -376,6 +449,8 @@ describe('Chat Server result delivery and refresh', () => {
       }
       await vi.advanceTimersByTimeAsync(2000);
       expect(migration.save).toHaveBeenLastCalledWith(archived, { roomId: archived, sequence: 0, version: 2 });
+      expect(creations()).toEqual([archived, recoverable]);
+      expect(requests().at(-1)).toBe(archived);
     } finally {
       mockDb.mockRestore();
     }

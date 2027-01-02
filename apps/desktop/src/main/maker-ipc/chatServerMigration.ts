@@ -9,6 +9,8 @@ export interface LocalChatUpgrade {
   selfId: string;
   current: () => boolean;
   groups: () => Promise<BotGroupSummary[]>;
+  readCloudPage?: (after?: string) => Promise<readonly { id: string }[]>;
+  hasPendingImport?: (groupId: string) => Promise<boolean>;
   messages: (groupId: string, after: number) => Promise<BotGroupMessageView[]>;
   plan?: (groupId: string, planId: string) => Promise<BotGroupPlanView | null>;
   bot: (id: string, name: string) => Promise<string>;
@@ -22,25 +24,57 @@ export interface LocalChatUpgrade {
   };
 }
 
+export async function listedCloudGroupIds(
+  candidates: BotGroupSummary[],
+  readPage: (after?: string) => Promise<readonly { id: string }[]>,
+): Promise<Set<string>> {
+  const remaining = new Set(candidates.map(group => group.id));
+  const listed = new Set<string>();
+  const cursors = new Set<string>();
+  let after: string | undefined;
+  while (remaining.size) {
+    const page = await readPage(after);
+    for (const room of page) if (remaining.delete(room.id)) listed.add(room.id);
+    if (page.length < 100) break;
+    after = page.at(-1)?.id;
+    if (!after || cursors.has(after)) throw new Error('INVALID_CHAT_RESPONSE');
+    cursors.add(after);
+  }
+  return listed;
+}
+
 export async function migrateLocalGroups(deps: LocalChatUpgrade): Promise<Map<string, string>> {
   const migrated = new Map<string, string>();
   const check = () => { if (!deps.current()) throw new Error('OWNER_CHANGED'); };
-  for (const group of await deps.groups()) {
+  const groups = await deps.groups();
+  const listed = deps.readCloudPage ? await listedCloudGroupIds(groups, deps.readCloudPage) : new Set<string>();
+  for (const group of groups) {
     try {
       check();
-      const receipt = deps.receipts?.read(group.id);
+      const existing = listed.has(group.id);
+      const saved = deps.receipts?.read(group.id);
+      const receipt = existing && saved?.roomId !== group.id ? undefined : saved;
+      if (existing && !receipt) {
+        const pending = deps.hasPendingImport
+          ? await deps.hasPendingImport(group.id)
+          : (await deps.messages(group.id, 0)).length > 0;
+        if (!pending) continue;
+      }
       if (receipt && !(await deps.messages(group.id, receipt.sequence)).length) {
         check();
         migrated.set(group.id, receipt.roomId);
         deps.onRoom?.(group.id, receipt.roomId);
         if (receipt.version !== 2) {
           await deps.afterMessages?.(group.id, receipt.roomId);
+          check();
           deps.receipts?.save(group.id, { ...receipt, version: 2 });
         }
         continue;
       }
+      check();
       const participants = await Promise.all(group.members.map(m => deps.bot(m.botId, m.name)));
-      const room = await deps.api<{ id: string }>('/conversations', 'POST', {
+      check();
+      const room = existing ? group : await deps.api<{ id: string }>('/conversations', 'POST', {
         operationId: randomUUID(), sourceId: group.id, kind: 'group', name: group.name,
         participants, responseMode: group.replyMode, speakingMode: group.speakingMode, history: 'shared',
       });
@@ -115,7 +149,9 @@ export async function migrateLocalGroups(deps: LocalChatUpgrade): Promise<Map<st
         await flush();
       }
       check();
+      if (room.id === group.id && deps.afterMessages) deps.receipts?.save(group.id, { roomId: room.id, sequence: after });
       await deps.afterMessages?.(group.id, room.id);
+      check();
       deps.receipts?.save(group.id, { roomId: room.id, sequence: after, version: 2 });
       migrated.set(group.id, room.id);
     } catch (error) {

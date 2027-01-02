@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { migrateLocalGroups, type LocalChatUpgrade } from '../chatServerMigration.js';
+import { listedCloudGroupIds, migrateLocalGroups, type LocalChatUpgrade } from '../chatServerMigration.js';
 import type { BotGroupMessageView, BotGroupSummary } from '../../../shared/botGroupChat.js';
 
 const groupId = '10000000-0000-4000-8000-000000000001';
@@ -28,6 +28,22 @@ function fixture() {
   return { deps, rows, committed, offline: () => { online = false; } };
 }
 describe('local groups upgrade', () => {
+  it('only reads cloud pages while there are unresolved local group ids', async () => {
+    const groups = await fixture().deps.groups();
+    const page = vi.fn(async () => Array.from({ length: 100 }, (_, i) => ({ id: i ? String(i) : groupId })));
+    expect(await listedCloudGroupIds([], page)).toEqual(new Set());
+    expect(page).not.toHaveBeenCalled();
+    expect(await listedCloudGroupIds(groups, page)).toEqual(new Set([groupId]));
+    expect(page).toHaveBeenCalledOnce();
+  });
+
+  it('does not import unverified groups when the cloud list cursor repeats', async () => {
+    const groups = await fixture().deps.groups();
+    const page = vi.fn(async () => Array.from({ length: 100 }, (_, i) => ({ id: String(i) })));
+    await expect(listedCloudGroupIds(groups, page)).rejects.toThrow('INVALID_CHAT_RESPONSE');
+    expect(page).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['stored', 'projected'])('imports %s runtime notices as safe metadata rather than marker text', async shape => {
     const f = fixture(); f.rows.splice(1);
     Object.assign(f.rows[0], { kind: 'notice', authorKind: 'system', authorName: 'Bot', noticeCode: 'member-failed',
@@ -71,6 +87,68 @@ describe('local groups upgrade', () => {
     expect(f.committed.size).toBe(135);
     expect(vi.mocked(f.deps.messages).mock.calls.some(([, after]) => after === 50)).toBe(true);
   });
+  it.each(['restart', 'unarchive'])('resumes a listed same-id room after a lost batch acknowledgement and %s', async recovery => {
+    const f = fixture(), original = f.deps.api;
+    const cloud = new Set<string>();
+    const created: string[] = [];
+    const uploaded: string[] = [];
+    let archived = false;
+    const save = vi.fn();
+    const afterMessages = vi.fn(async () => {});
+    const restart = () => migrateLocalGroups({
+      ...f.deps, afterMessages, receipts: { read: () => null, save },
+      readCloudPage: async () => [...cloud].map(id => ({ id, archived })),
+      api: async <T>(...args: Parameters<LocalChatUpgrade['api']>) => {
+        if (args[0] === '/conversations') {
+          created.push(groupId);
+          cloud.add(groupId);
+          return { id: groupId } as T;
+        }
+        if (archived && args[0].includes('/import?')) throw new Error('CONVERSATION_ARCHIVED');
+        const result = await original<T>(...args);
+        if (args[0].endsWith('/import')) {
+          const batch = args[2] as { messages: { sourceId: string }[] };
+          uploaded.push(...batch.messages.map(row => row.sourceId));
+          if (uploaded.length === 50) throw new Error('ECONNRESET');
+        }
+        return result;
+      },
+    });
+    await expect(restart()).rejects.toThrow('ECONNRESET');
+    expect(f.committed.size).toBe(50);
+    expect(save).not.toHaveBeenCalled();
+    expect(afterMessages).not.toHaveBeenCalled();
+    if (recovery === 'unarchive') {
+      archived = true;
+      await expect(restart()).rejects.toThrow('CONVERSATION_ARCHIVED');
+      expect(save).not.toHaveBeenCalled();
+      archived = false;
+    }
+    expect((await restart()).get(groupId)).toBe(groupId);
+    expect(created).toEqual([groupId]);
+    expect(uploaded).toHaveLength(135);
+    expect(f.committed.size).toBe(135);
+    expect(afterMessages).toHaveBeenCalledExactlyOnceWith(groupId, groupId);
+    expect(save).toHaveBeenLastCalledWith(groupId, { roomId: groupId, sequence: 135, version: 2 });
+  });
+
+  it('retries plans without replaying messages or trusting a different target for a listed room', async () => {
+    const f = fixture();
+    f.rows.splice(0);
+    let receipt: { roomId: string; sequence: number; version?: 2 } = { roomId, sequence: 0, version: 2 };
+    f.deps.receipts = { read: () => receipt, save: (_id, value) => { receipt = value; } };
+    f.deps.readCloudPage = async () => [{ id: groupId }];
+    f.deps.hasPendingImport = async () => true;
+    f.deps.afterMessages = vi.fn().mockRejectedValueOnce(new Error('PLAN_RETRY')).mockResolvedValue(undefined);
+    await expect(migrateLocalGroups(f.deps)).rejects.toThrow('PLAN_RETRY');
+    expect(receipt).toEqual({ roomId: groupId, sequence: 0 });
+    delete f.deps.hasPendingImport;
+    expect((await migrateLocalGroups(f.deps)).get(groupId)).toBe(groupId);
+    expect(receipt).toEqual({ roomId: groupId, sequence: 0, version: 2 });
+    expect(f.deps.afterMessages).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(f.deps.api).mock.calls.map(([route]) => route)).toEqual([`/conversations/${groupId}/import?sourceId=${groupId}`]);
+  });
+
   it('does not reopen or manage a completed group after its owner has left or transferred it', async () => {
     const f = fixture();
     let receipt: { roomId: string; sequence: number } | null = null;
