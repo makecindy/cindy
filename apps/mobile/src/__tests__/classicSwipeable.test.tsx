@@ -101,6 +101,60 @@ describe('shared classic swipe recognition boundary', () => {
     expect(closed).toHaveBeenCalledWith('left', swipe);
   });
 
+  it.each([[-190, 'right'], [190, 'left']] as const)(
+    'discards an Android drag of %s across a tablet split resize but accepts the next %s swipe',
+    (translationX, direction) => {
+      Platform.OS = 'android';
+      const { swipe, pan, willOpen, opened, closed } = row();
+      const layout = (width: number) => {
+        pan.children.props.onLayout({ nativeEvent: { layout: { width } } });
+        swipe.setState({ rightOffset: width - 80 });
+      };
+      const change = (oldState: number, state: number) => pan.onHandlerStateChange({
+        nativeEvent: { oldState, state, translationX, translationY: 0, velocityX: 0 },
+      });
+      layout(840);
+      change(State.BEGAN, State.ACTIVE);
+      layout(320);
+      change(State.ACTIVE, State.END);
+      expect(willOpen).not.toHaveBeenCalled();
+      expect(opened).not.toHaveBeenCalled();
+      expect(closed).toHaveBeenCalledWith(direction, swipe);
+      expect(swipe.state.rowState).toBe(0);
+      change(State.BEGAN, State.ACTIVE);
+      layout(320);
+      change(State.ACTIVE, State.END);
+      expect(willOpen).toHaveBeenCalledExactlyOnceWith(direction);
+      expect(opened).toHaveBeenCalledExactlyOnceWith(direction, swipe);
+    },
+  );
+
+  it('does not re-arm an interrupted drag when the Android pane returns to its old width', () => {
+    Platform.OS = 'android';
+    const { swipe, pan, opened, willOpen, closed } = row();
+    swipe.setState({ rowState: 1 });
+    const movement = { translationX: 180, translationY: 0, velocityX: 300 };
+    pan.onHandlerStateChange({ nativeEvent: { ...movement, oldState: State.BEGAN, state: State.ACTIVE } });
+    for (const width of [900, 400]) pan.children.props.onLayout({ nativeEvent: { layout: { width } } });
+    pan.onHandlerStateChange({ nativeEvent: { ...movement, oldState: State.ACTIVE, state: State.END } });
+    expect(willOpen).not.toHaveBeenCalled();
+    expect(opened).not.toHaveBeenCalled();
+    expect(closed).toHaveBeenCalledWith('left', swipe);
+  });
+
+  it.each([['android', 400.5], ['ios', 320]] as const)(
+    'preserves normal release for %s at width %s',
+    (platform, width) => {
+      Platform.OS = platform;
+      const { swipe, pan, opened } = row();
+      const movement = { translationX: 60, translationY: 0, velocityX: 0 };
+      pan.onHandlerStateChange({ nativeEvent: { ...movement, oldState: State.BEGAN, state: State.ACTIVE } });
+      pan.children.props.onLayout({ nativeEvent: { layout: { width } } });
+      pan.onHandlerStateChange({ nativeEvent: { ...movement, oldState: State.ACTIVE, state: State.END } });
+      expect(opened).toHaveBeenCalledExactlyOnceWith('left', swipe);
+    },
+  );
+
   it('preserves iOS defaults and explicit caller gesture overrides', () => {
     Platform.OS = 'ios';
     expect(row().pan.activeOffsetX).toEqual([-10, 10]);
