@@ -1591,4 +1591,133 @@ describe('remote path input autocomplete', () => {
       vi.useRealTimers();
     }
   });
+
+  it('preserves trailing space when manually typing a slashed path under restricted SSH root, pressing Enter, and adding', async () => {
+    vi.useFakeTimers();
+    try {
+      const listRemoteDir = vi.fn(async (_hostId: string, dirPath: string) => ({
+        resolvedPath: dirPath,
+        entries: [],
+      }));
+      const statRemotePath = vi.fn(async (_hostId: string, targetPath: string) => ({
+        kind: 'dir' as const,
+        resolvedPath: targetPath,
+      }));
+      vi.stubGlobal('electronAPI', {
+        hostClientMode: true,
+        remoteSsh: {
+          list: async () => ({
+            hosts: [{ status: 'ready', config: { id: 'audit', user: 'test', hostname: 'example.test' } }],
+          }),
+          listRemoteDir,
+          statRemotePath,
+          mkdirPRemote: vi.fn(),
+        },
+      });
+      mocks.sessions = [
+        { remoteHostId: 'audit', workspaceKind: 'project', workingDir: '/saved' },
+      ];
+      const onProjectAdded = vi.fn();
+
+      render(<AddRemoteProjectDialog open initialMode="browse" onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const savedBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button[title]'))
+        .find((el) => el.getAttribute('title') === '/saved');
+      expect(savedBtn).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(savedBtn!);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.tabBrowse' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const input = screen.getByRole('textbox') as HTMLInputElement;
+      fireEvent.change(input, { target: { value: '/saved/project /' } });
+      await act(async () => {
+        fireEvent.keyDown(input, { key: 'Enter' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(input.value).toBe('/saved/project ');
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(statRemotePath).toHaveBeenLastCalledWith('audit', '/saved/project ');
+      expect(onProjectAdded).toHaveBeenCalledWith({
+        kind: 'ssh',
+        hostId: 'audit',
+        path: '/saved/project ',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents an older in-flight refreshList from overwriting newer autocomplete cache while focused', async () => {
+    vi.useFakeTimers();
+    try {
+      stubReadySshHost();
+      let resolveOldRefresh!: (value: BrowseListResult) => void;
+      let srvCalls = 0;
+      mocks.listDir.mockImplementation(async (dirPath = '~'): Promise<BrowseListResult> => {
+        if (dirPath === '/srv') {
+          srvCalls += 1;
+          if (srvCalls === 1) {
+            return new Promise<BrowseListResult>((resolve) => {
+              resolveOldRefresh = resolve;
+            });
+          }
+          return {
+            resolvedPath: '/srv',
+            parent: '/',
+            entries: [{ name: 'newer-app', kind: 'dir', childPath: '/srv/newer-app' }],
+          };
+        }
+        return { resolvedPath: '/home/alice', parent: '/home', entries: [] };
+      });
+
+      render(<AddRemoteProjectDialog open initialMode="browse" onOpenChange={vi.fn()} onProjectAdded={vi.fn()} />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const input = screen.getByRole('textbox') as HTMLInputElement;
+      mocks.listDir.mockClear();
+
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: '/srv' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(srvCalls).toBe(1);
+
+      fireEvent.change(input, { target: { value: '/srv/' } });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180);
+      });
+      expect(srvCalls).toBe(2);
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['newer-app']);
+
+      await act(async () => {
+        resolveOldRefresh({
+          resolvedPath: '/srv',
+          parent: '/',
+          entries: [{ name: 'older-app', kind: 'dir', childPath: '/srv/older-app' }],
+        });
+        await Promise.resolve();
+      });
+
+      fireEvent.change(input, { target: { value: '/srv/n' } });
+      expect(within(screen.getByRole('listbox')).getAllByRole('option').map((el) => el.textContent)).toEqual(['newer-app']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
