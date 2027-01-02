@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
-import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { PluginEngineView } from '../../../../shared/pluginEngines';
 
@@ -527,6 +527,24 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     rerender(banner);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('explains an unknown Codex outcome without any resend control (attachments=%s)', attachments => {
+    const props = { agentKind: 'codex' as const, errorReason: TURN_OUTCOME_UNKNOWN_REASON, failedInputHasAttachments: attachments };
+    const copy = attachments ? 'chat.errorBanner.turnOutcomeUnknownWithAttachments' : 'chat.errorBanner.turnOutcomeUnknown';
+    const resend = vi.fn();
+    const live = render(<ErrorBanner {...props} error={TURN_OUTCOME_UNKNOWN_MESSAGE} retryText="original"
+      onRetry={resend} onContinueAfterError={resend} onCancel={vi.fn()} />);
+    expect(screen.getByText(copy)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /retry|continue/i })).toBeNull();
+    live.unmount();
+    const restored = render(<ErrorTailErrorBanner {...props} errorText={TURN_OUTCOME_UNKNOWN_MESSAGE}
+      onContinue={resend} onDismiss={vi.fn()} />);
+    expect(screen.getByText(copy)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /retry|continue/i })).toBeNull();
+    restored.unmount();
+    render(<MemoryRouter><ErrorMessageCard message={TURN_OUTCOME_UNKNOWN_MESSAGE} reason={TURN_OUTCOME_UNKNOWN_REASON} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.turnOutcomeUnknown')).toBeTruthy();
   });
 
   it('shows Retry for enterprise BYOK model revocation and calls onRetry once', () => {

@@ -33,6 +33,7 @@ import {
   isRemoteCompactEncryptedContentError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON,
+  TURN_OUTCOME_UNKNOWN_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
@@ -90,6 +91,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
     'chat.errorBanner.claudeSubscriptionOpusPlanMismatch',
   [GATEWAY_PROXY_TOKEN_INVALID_REASON]: 'chat.errorBanner.gatewayProxyTokenInvalidNoRetry',
   [PROVIDER_SAFETY_REFUSAL_REASON]: 'chat.errorBanner.providerSafetyRefusal',
+  [TURN_OUTCOME_UNKNOWN_REASON]: 'chat.errorBanner.turnOutcomeUnknown',
 };
 
 export function localizeSafetyRefusal(t: TFunction, message: string, provider?: string | null): string {

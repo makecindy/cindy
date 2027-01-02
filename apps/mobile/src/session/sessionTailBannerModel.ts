@@ -15,8 +15,10 @@ import {
 import type { InputProjection, QueuedRemoteMessage, RemoteMessage, RemoteSession } from '@/session/types';
 import {
   describeNonRetryableAgentError,
+  hasInputAttachments,
   isTransientRetryableAgentError,
   localizeAgentError,
+  localizeTurnOutcomeUnknown,
   requiresAgentErrorConfigurationChange,
   localizeUnclassifiedAgentError,
   unclassifiedAgentErrorI18nKey,
@@ -93,7 +95,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
     return {
       kind: 'error-tail',
       clientId: tail.clientId,
-      text: nonRetryableGuidance ?? agentErrorGuidance ?? localizeUnclassifiedAgentError(tail.text, input.session?.source),
+      text: localizeTurnOutcomeUnknown(tail.reason, hasFailedInputAttachments(input.messages)) ?? nonRetryableGuidance ?? agentErrorGuidance ?? localizeUnclassifiedAgentError(tail.text, input.session?.source),
       rawError: tail.text,
       reason: tail.reason,
       ...(tail.actionRequired ? { actionRequired: tail.actionRequired } : {}),
@@ -123,6 +125,11 @@ interface ErrorTailMessage {
 
 export function findErrorTailClientId(messages: readonly RemoteMessage[]): string | null {
   return findErrorTailMessage(messages)?.clientId ?? null;
+}
+
+function hasFailedInputAttachments(messages: readonly RemoteMessage[]): boolean {
+  const input = sortMessagesByCreatedAt(messages).findLast((message) => message.role === 'user');
+  return hasInputAttachments(input && parseRecord(input.content));
 }
 
 function findErrorTailMessage(messages: readonly RemoteMessage[]): ErrorTailMessage | null {

@@ -4,7 +4,7 @@ import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.t
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
-import { TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
+import { TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnOutcomeUnknownError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.ts';
 import { modelGroupCandidateAccountId } from '../../../desktop/src/shared/modelGroups.ts';
@@ -54,7 +54,7 @@ import { persistAndHydrateSessionProvider } from '../../../desktop/src/main/make
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { eq } from 'drizzle-orm';
-import { ACP_ACTION_REQUIRED_REASON, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, redactSensitiveText, TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { isStartupRecoveryRetry } from './wave4/providerGroup/groupSendCore.ts';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
@@ -107,6 +107,8 @@ export function publishAgentEvent(hub, sessionId, event, fields) {
   const clientEvent = redactEventForRenderer(event);
   hub.publish({ ...clientEvent, sessionId, event: clientEvent, ...fields });
 }
+
+const unknownOutcomeReason = message => (message === TURN_OUTCOME_UNKNOWN_MESSAGE ? { reason: TURN_OUTCOME_UNKNOWN_REASON } : {});
 
 export function createTurnExecutor(deps) {
   const turns = new Map();
@@ -1753,7 +1755,8 @@ export function createTurnExecutor(deps) {
       || error instanceof TurnPermissionPolicyUnsupportedError
       || isUndispatchedRemoteInput(error);
     if (turns.get(sessionId) !== turn || (turn.terminal && !turn.interruptedByShutdown)
-      || !(turn.markerWritten || turn.carriesUnclosedUndispatchedMarker) || !confirmedUndispatched
+      || !(turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
+      || !(confirmedUndispatched || error instanceof TurnOutcomeUnknownError)
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
     const isShutdown = () => deps.isStoppingRuntime() || turn.interruptedByShutdown;
     const needsErrorRowOnShutdownOrHold = turn.userMessagePersisted && !turn.userAbortSettled && !turn.shutdownFailurePersisted;
@@ -1770,7 +1773,7 @@ export function createTurnExecutor(deps) {
       const row = {
         clientId: `shutdown-send-error:${turn.clientId || randomUUID()}`,
         role: 'error',
-        content: { message, occurredAtMs: Date.now(), ...(providerId ? { providerId } : {}) },
+        content: { message, ...unknownOutcomeReason(message), occurredAtMs: Date.now(), ...(providerId ? { providerId } : {}) },
         agentKind: turn.dbKind,
       };
       try {
@@ -2202,7 +2205,8 @@ export function createTurnExecutor(deps) {
       const history = historyFor(id);
       const data = actionRequired
         ? { message, reason: ACP_ACTION_REQUIRED_REASON, actionRequired }
-        : { message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}) };
+        : { message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
+            ...unknownOutcomeReason(message) };
       const persistId = history.reserveTurnErrorPersistId(id, data);
       const errorInstanceId = persistId ? errorReceipts.observe(history) : undefined;
       if (persistId && errorInstanceId) history.onTurnErrorEvent(id, { ...data, errorInstanceId }, null, persistId);

@@ -1,3 +1,4 @@
+import { TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 
@@ -749,6 +750,20 @@ describe('desktop message error state boundaries', () => {
       error: 'Fresh error after clear',
       errorPersistId: null,
     });
+  });
+
+  it.each([
+    { reason: 'provider-error', message: 'ordinary failure', retryText: 'original request' },
+    { reason: TURN_OUTCOME_UNKNOWN_REASON, message: TURN_OUTCOME_UNKNOWN_MESSAGE, retryText: null },
+  ])('lets a late $reason event keep the earlier retry text only when retrying is safe', ({ reason, message, retryText }) => {
+    onInputProjection?.(emptyProjection(SESSION_ID, { error: 'earlier failure', errorRetryText: 'original request' }));
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorRetryText).toBe('original request');
+    onEvent?.({
+      sessionId: SESSION_ID,
+      persistId: 'persisted-late-failure',
+      event: { type: 'error', source: 'codex', data: { isTerminal: true, reason, message } },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ error: message, errorReason: reason, errorRetryText: retryText });
   });
 
   it('preserves sanitized acp-policy-refusal message verbatim without retry or usage-limit recovery state', () => {

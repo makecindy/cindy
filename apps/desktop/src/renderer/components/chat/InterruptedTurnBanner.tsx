@@ -81,6 +81,7 @@ export function ErrorTailErrorBanner({
   providerGroupSwitch,
   errorText,
   savedInterruptedReply,
+  failedInputHasAttachments,
   onContinue,
   onCompactAndRecover,
   onDismiss,
@@ -123,6 +124,7 @@ export function ErrorTailErrorBanner({
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
   savedInterruptedReply?: boolean;
+  failedInputHasAttachments?: boolean;
   onChooseComputer?: () => void;
   modelGroupSwitch?: ErrorRecoverySwitchOffer | null;
   providerGroupSwitch?: ErrorRecoverySwitchOffer | null;
@@ -192,6 +194,7 @@ export function ErrorTailErrorBanner({
       failureId={failureId}
       pendingModelSwitch={pendingModelSwitch}
       savedInterruptedReply={savedInterruptedReply}
+      failedInputHasAttachments={failedInputHasAttachments}
       retryAsContinuation
       errorReason={errorReason}
       reconnectHandoff={reconnectHandoff}

@@ -10,7 +10,7 @@ import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { hostRemoteTargetErrorI18nKey } from '../../shared/hostRemoteTargets';
 import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
-import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, TURN_OUTCOME_UNKNOWN_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordSingleIndexReplacement } from './streamingArrayLineage';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
@@ -8328,7 +8328,7 @@ export function handleStreamEvent(
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (outputLimit ?? null),
         recoverableError: null,
         hiddenFailure: undefined,
-        errorRetryText: reason === ACP_POLICY_REFUSAL_REASON ? null : (derivedRetryText ?? preservedRetryText),
+        errorRetryText: reason === ACP_POLICY_REFUSAL_REASON || reason === TURN_OUTCOME_UNKNOWN_REASON ? null : (derivedRetryText ?? preservedRetryText),
         ...(eventVersion ? { hostProjectionVersion: previousVersion?.host === eventVersion.host && previousVersion.sequence > eventVersion.sequence
           ? previousVersion : eventVersion } : {}),
         ...(hostErrorReceiptRequired(event.sessionId) ? {

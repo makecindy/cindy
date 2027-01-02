@@ -13,7 +13,7 @@ import {
 } from './protocol.js';
 import { isCodexResponseTimingLine, parseCodexResponseTiming, type CodexResponseTiming } from './response-timing.js';
 import { normalizeRustTracingLine, parseRustTracingEvent, readRustTracingField, type RustTracingEvent } from './rust-tracing.js';
-import type { BoundedLineReader, Transport } from './transport.js';
+import type { BoundedLineReader, RequestDelivery, Transport } from './transport.js';
 
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
 const OVERSIZED_ENVELOPE_PEEK_CHARS = 4_096;
@@ -421,6 +421,7 @@ interface PendingRequest {
   method: string;
   credentialGeneration?: string | null;
   timeoutId: ReturnType<typeof setTimeout> | null;
+  delivery?: RequestDelivery;
 }
 
 export class AppServerClient {
@@ -555,7 +556,7 @@ export class AppServerClient {
   request<R = unknown>(
     method: string,
     params?: unknown,
-    opts?: { timeoutMs?: number; extendWhileProgress?: RequestProgressDeadline },
+    opts?: { timeoutMs?: number; extendWhileProgress?: RequestProgressDeadline; delivery?: RequestDelivery },
   ): Promise<R> {
     if (this.closed) {
       return Promise.reject(new Error(`AppServerClient.request(${method}) after close()`));
@@ -597,6 +598,7 @@ export class AppServerClient {
         method,
         credentialGeneration,
         timeoutId: null,
+        delivery: opts?.delivery,
       };
       this.pending.set(id, pending);
       if (timeoutMs !== undefined) {
@@ -640,7 +642,7 @@ export class AppServerClient {
         pending.timeoutId = setTimeout(expire, timeoutMs);
         pending.timeoutId.unref?.();
       }
-      transport.writeLine(payload).then(undefined, (err: Error) => {
+      transport.writeLine(payload, opts?.delivery).then(undefined, (err: Error) => {
         if (this.pending.get(id) !== pending) return;
         this.pending.delete(id);
         if (pending.timeoutId) clearTimeout(pending.timeoutId);
@@ -807,6 +809,7 @@ export class AppServerClient {
       return;
     }
     this.pending.delete(id);
+    if (pending.delivery) pending.delivery.awaitingReply = false;
     if (pending.timeoutId) clearTimeout(pending.timeoutId);
     if (error) {
       this.notifyAuthInvalidated(error, pending.method, pending.credentialGeneration);

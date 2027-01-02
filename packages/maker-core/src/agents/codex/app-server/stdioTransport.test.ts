@@ -62,6 +62,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('marks a request as awaiting a reply only between the write and its answer', async () => {
+  const child = makeChild();
+  mocks.spawn.mockReturnValue(child);
+  const transport = createStdioTransport({ binaryPath: 'codex' });
+  const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } } as Logger;
+  const client = new AppServerClient({ createTransport: () => transport, logger });
+  client.start();
+  const answered = { awaitingReply: false };
+  const first = client.request('turn/start', {}, { delivery: answered });
+  expect(answered.awaitingReply).toBe(true);
+  const id = JSON.parse(child.stdin.write.mock.calls[0]![0] as string).id;
+  child.stdout.write(JSON.stringify({ id, error: { code: -32600, message: 'rejected' } }) + '\n');
+  await expect(first).rejects.toThrow('rejected');
+  expect(answered.awaitingReply).toBe(false);
+
+  const unencodable = { awaitingReply: false };
+  await expect(client.request('turn/start', { value: 1n }, { delivery: unencodable })).rejects.toThrow();
+  expect(unencodable.awaitingReply).toBe(false);
+
+  child.emit('exit', 0, null);
+  const unsent = { awaitingReply: false };
+  await expect(transport.writeLine('{}', unsent)).rejects.toThrow('after close');
+  expect(unsent.awaitingReply).toBe(false);
+});
+
 describe('Codex app-server stdout framing', () => {
   function setup() {
     const child = makeChild();

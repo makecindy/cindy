@@ -821,6 +821,8 @@
     "retry": "再试",
     "dismissNotice": "阖提示",
     "ignore": "略之",
+    "turnOutcomeUnknown": "此讯或已行之。请先察有无更动；若须再行，可复其原文而重遣。",
+    "turnOutcomeUnknownWithAttachments": "此讯或已行之。请先察有无更动；若须再行，可复其原文而重遣。附件须重添。",
     "executionResultUnavailable": "未能取得行之结果，已停自动接续。可请助手察既有之结果。",
     "codexUnrecoverableToolCall": "模型所返之工具调用无可恢复。续行前宜核已有之结果，勿重复执行先前已交付之工具调用。",
     "worktreeReservationConflict": "另有文件或目录，故未能检出，内容皆已保全。惟此任务之预留工作区尚未检出，方可于执行之电脑察看隐藏项，保留 .git，仅移出确属多余者，再试之。",
