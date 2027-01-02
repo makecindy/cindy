@@ -702,6 +702,9 @@ function RemoteBotSettingsContent({ bot, beforeCloseRef, onDeleted, initialPage 
             .map((item) =>
               item.entries.length ? (
                 <div key={item.id}>
+                  {item.id === 'projects' && item.text.trim() ? (
+                    <p className="mb-2 text-12 leading-[1.667] text-[var(--text-secondary)]">{item.text}</p>
+                  ) : null}
                   {item.entries.map((entry) =>
                     row(entry.id, label(entry.title), () => void open(null, entry.resourceId)),
                   )}
