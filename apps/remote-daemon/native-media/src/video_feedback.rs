@@ -245,12 +245,27 @@ impl VideoFeedback {
         self.state().target = Some(target);
     }
 
+    pub fn reset_path(&self) {
+        let mut state = self.state();
+        state.packets.clear();
+        state.delivery.reset();
+        state.loss = LossWindow::default();
+        state.repairs.clear();
+        drop(state);
+        self.updates.notify_waiters();
+    }
+
     pub fn limit(&self, now: Instant) -> Option<u32> {
         self.state().delivery.limit(now)
     }
 
     pub fn permits_boost(&self, now: Instant) -> bool {
-        self.state().delivery.permits_boost(now)
+        let state = self.state();
+        state
+            .target
+            .as_ref()
+            .is_none_or(|target| target.load(Ordering::Relaxed) >= 2_000_000)
+            && state.delivery.permits_boost(now)
     }
 
     pub fn budget(&self, now: Instant) -> (Option<u32>, Duration, Burst) {
@@ -571,6 +586,25 @@ mod tests {
             })],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_new_path_ignores_old_feedback_and_waits_for_capacity_before_boosting() {
+        let feedback = VideoFeedback::default();
+        let flight = VideoFlight::default();
+        let rate = Arc::new(AtomicU32::new(1_200_000));
+        feedback.enable_pacing(rate.clone());
+        let now = Instant::now();
+        feedback.state().sent(5, 1000, now, None);
+        feedback.reset_path();
+        feedback.observe(&received(5), now, &flight, false);
+        assert_eq!(feedback.stats()["received"], 0);
+        assert!(!feedback.permits_boost(now));
+        rate.store(4_000_000, Ordering::Relaxed);
+        assert!(feedback.permits_boost(now));
+        feedback.state().sent(6, 1000, now, None);
+        feedback.observe(&received(6), now, &flight, false);
+        assert_eq!(feedback.stats()["received"], 1);
     }
 
     #[test]

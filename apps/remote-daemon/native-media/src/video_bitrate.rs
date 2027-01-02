@@ -31,6 +31,7 @@ pub struct VideoBitrate {
     next_brake: Instant,
     target: Arc<AtomicU32>,
     initial: u32,
+    automatic: bool,
     floor: u32,
     ceiling: u32,
     estimate: Option<(u32, Instant)>,
@@ -76,6 +77,7 @@ impl VideoBitrate {
             next_brake: now,
             target: Arc::new(AtomicU32::new(initial)),
             initial,
+            automatic: settings.quality == "auto",
             floor,
             ceiling,
             estimate: None,
@@ -91,6 +93,22 @@ impl VideoBitrate {
 
     pub fn target(&self) -> Arc<AtomicU32> {
         Arc::clone(&self.target)
+    }
+
+    pub fn reset_path(&mut self, now: Instant) {
+        self.flight.reset();
+        self.window = None;
+        self.estimate = None;
+        self.baseline_rtt_ms = None;
+        self.clean_peak = None;
+        self.last_queue_cut = None;
+        self.pending_delay = None;
+        self.next_probe = now + PROBE_INTERVAL;
+        self.next_brake = now;
+        self.constrained_until = now;
+        if self.automatic {
+            self.target.fetch_min(self.initial, Ordering::Relaxed);
+        }
     }
 
     pub fn observe(&mut self, packet: &dyn Packet, now: Instant, background: bool) {
@@ -250,6 +268,13 @@ impl VideoBitrate {
                     return;
                 }
             } else {
+                if self.automatic && constrained && packets < 8 && elapsed <= FEEDBACK_EXPIRY {
+                    if jitter_ms >= 25 || queued_ms >= 45 {
+                        self.next_probe = now + RECOVERY_DELAY;
+                        self.window = Some(fresh);
+                    }
+                    return;
+                }
                 self.window = Some(fresh);
                 if elapsed > FEEDBACK_EXPIRY || !constrained || packets < 8 {
                     return;
@@ -276,7 +301,21 @@ impl VideoBitrate {
                 self.clean_peak = Some((current, now));
             }
             let recovering = current < recent && now >= self.constrained_until;
-            let (cap, interval, step) = if recovering {
+            let restoring_auto = self.automatic
+                && current < self.initial
+                && packets >= 32
+                && elapsed <= Duration::from_millis(1500)
+                && missing == 0
+                && jitter_ms < 15
+                && queued_ms < 25
+                && !self.flight.draining(now);
+            let (cap, interval, step) = if restoring_auto {
+                (
+                    self.initial.min(self.receiver_limit(now)),
+                    PROBE_INTERVAL / 2,
+                    current / 2,
+                )
+            } else if recovering {
                 (recent, PROBE_INTERVAL / 2, current / 2)
             } else {
                 (self.receiver_limit(now), PROBE_INTERVAL, current / 3)
@@ -699,6 +738,59 @@ mod tests {
             c.observe(&rr(30, lost, 0), at(age + 153), false);
             assert_eq!(c.target.load(Ordering::Relaxed), 5_000_000);
         }
+    }
+
+    #[test]
+    fn auto_recovers_on_dense_or_sparse_clean_reports_but_not_silence() {
+        let start = Instant::now();
+        for (packets, after_four, after_ten) in [
+            (0, 1_200_000, 1_200_000),
+            (4, 2_100_000, 4_000_000),
+            (100, 4_000_000, 12_000_000),
+        ] {
+            let mut c = controller(start, "auto", 30, 2560);
+            c.on_queue_growth(1_600_000, start);
+            for second in 0..=10 {
+                let at = start + Duration::from_secs(u64::from(second));
+                c.observe(&rr(100 + packets * second, 0, 0), at, false);
+                if second == 4 {
+                    assert_eq!(c.target().load(Ordering::Relaxed), after_four);
+                }
+            }
+            assert_eq!(c.target().load(Ordering::Relaxed), after_ten);
+        }
+    }
+
+    #[test]
+    fn automatic_recovery_respects_a_receiver_cap_and_relearns_rtt_after_network_change() {
+        let start = Instant::now();
+        let mut c = controller(start, "auto", 30, 2560);
+        c.on_queue_growth(1_600_000, start);
+        c.estimate = Some((1_500_000, start));
+        let target = c.target();
+        for second in 0..=3u32 {
+            let at = start + Duration::from_secs(u64::from(second));
+            c.report(&rr(100 + second * 100, 0, 0).reports[0], at, Some(12));
+        }
+        assert_eq!(target.load(Ordering::Relaxed), 1_500_000);
+        let switched = start + Duration::from_secs(4);
+        c.reset_path(switched);
+        assert!(c.estimate.is_none());
+        assert_eq!(target.load(Ordering::Relaxed), 1_500_000);
+        c.report(&rr(600, 0, 0).reports[0], switched, Some(150));
+        c.report(
+            &rr(700, 0, 0).reports[0],
+            switched + PROBE_INTERVAL,
+            Some(151),
+        );
+        assert_eq!(c.baseline_rtt_ms, Some(150));
+        assert!(target.load(Ordering::Relaxed) > 1_500_000);
+        c.report(
+            &rr(800, 10, 0).reports[0],
+            switched + PROBE_INTERVAL * 2,
+            Some(300),
+        );
+        assert!(target.load(Ordering::Relaxed) < 1_500_000);
     }
 
     #[test]
