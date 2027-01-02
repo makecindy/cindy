@@ -1963,16 +1963,23 @@ export function MessageRenderer(incomingProps: {
       let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
-      if (pending.nativeMissedFrames !== undefined && Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      const nativeAligned = Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+      const listAligned = Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+      if (pending.source === 'turn-top' && (!historyActiveRef.current || readingOlderRef.current || isUserControllingScroll()
+        || inlineEditorCountRef.current > 0 || processViewport.inspecting.current)) {
+        reopeningAnchorRef.current = null;
+        releaseYieldingHome();
+        return;
+      }
+      if (pending.nativeMissedFrames !== undefined && (nativeAligned || listAligned)) {
         pending.nativeMissedFrames++;
         if (pending.nativeMissedFrames < MOBILE_NATIVE_MISS_SETTLED_FRAMES) {
           reopeningFrameRef.current = requestAnimationFrame(step);
           return;
         }
         pending.nativeMissedFrames = undefined;
-        if (!historyActiveRef.current || readingOlderRef.current || isUserControllingScroll()
-          || inlineEditorCountRef.current > 0 || processViewport.inspecting.current
-          || Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        if (nativeAligned) {
+          reopeningAnchorRef.current = null;
           releaseYieldingHome();
           return;
         }
@@ -1981,6 +1988,12 @@ export function MessageRenderer(incomingProps: {
         listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
         return;
       }
+      if (!listAligned && pending.queuedTarget !== undefined && programmaticScrollInFlightRef.current
+        && Math.abs(pending.queuedTarget - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        pending.settle = undefined;
+        return;
+      }
+      pending.queuedTarget = undefined;
       if (focusing) {
         const metrics = scrollMetricsRef.current;
         const settle = stepMobileFocusSettle(pending.settle, {
@@ -2002,13 +2015,6 @@ export function MessageRenderer(incomingProps: {
         if (!settle.scroll) return;
         target = settle.sample.target;
       } else if (entering) {
-        const believed = Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
-        if (!believed && pending.queuedTarget !== undefined && programmaticScrollInFlightRef.current
-          && Math.abs(pending.queuedTarget - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-          pending.settle = undefined;
-          return;
-        }
-        pending.queuedTarget = undefined;
         const settle = stepMobileFocusSettle(pending.settle, {
           anchorOffset: target,
           nativeOffset: scrollMetricsRef.current.offsetY,
@@ -2024,21 +2030,22 @@ export function MessageRenderer(incomingProps: {
           releaseYieldingHome();
           return;
         }
-        if (settle.sample.stableFrames === 0 ? believed : !settle.scroll) return;
-        if (believed) {
+        if (settle.sample.stableFrames === 0 ? listAligned : !settle.scroll) return;
+        if (listAligned) {
           pending.corrections++;
           markProgrammaticScroll(false);
           listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
           return;
         }
-      } else if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) releaseYieldingHome();
+      } else if (listAligned) {
+        if (nativeAligned) releaseYieldingHome();
         return;
       }
       pending.corrections++;
       markProgrammaticScroll(false);
       listRef.current?.scrollToOffset({ offset: target, animated: false });
-      if (entering && Math.abs((listRef.current?.getState().scroll ?? target) - target) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      if (pending.source === 'turn-top'
+        || (entering && Math.abs((listRef.current?.getState().scroll ?? target) - target) > MOBILE_ANCHOR_VERIFY_TOLERANCE)) {
         pending.queuedTarget = target;
       }
     };
@@ -3719,7 +3726,11 @@ export function MessageRenderer(incomingProps: {
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
       if (target !== null && Math.abs(metrics.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
-        if (reopening.source !== 'focus') {
+        const initialTurnTopEcho = reopening.source === 'turn-top' && reopening.corrections === 0;
+        if (initialTurnTopEcho) {
+          reopening.nativeMissedFrames ??= 0;
+          reconcileReopeningAnchor();
+        } else if (reopening.source !== 'focus') {
           reopeningAnchorRef.current = null;
         }
         revealPositionedHistory();
