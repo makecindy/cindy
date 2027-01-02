@@ -24,9 +24,14 @@ export interface DmTopicPinControls {
   onTogglePin: (sessionId: string, pinned: boolean) => void;
 }
 
-export function BotDmTopicRename<T extends { sessionId: string; title: string }>({ topics: listed, deviceId, children }: {
+export function BotDmTopicRename<T extends { sessionId: string; title: string }>({ topics: listed, deviceId, archive, children }: {
   topics: readonly T[];
   deviceId?: string;
+  archive?: {
+    disabled: (topic: T) => boolean;
+    isArchived: (topic: T) => boolean;
+    setArchived: (topic: T, archived: boolean) => boolean;
+  };
   children: (topics: readonly T[], pinControls: DmTopicPinControls) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -85,6 +90,20 @@ export function BotDmTopicRename<T extends { sessionId: string; title: string }>
             <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={writeBlocked} onSelect={() => setRenaming(true)}>
               {t('ccAgent.sidebar.sessionMenu.rename')}
             </DropdownMenuItem>
+            {archive && selected && (
+              <DropdownMenuItem
+                className={MENU_ITEM_CLASS}
+                disabled={writeBlocked || archive.disabled(selected)}
+                onSelect={() => {
+                  const restore = archive.isArchived(selected);
+                  if (!archive.setArchived(selected, !restore)) {
+                    toast.error(t(restore ? 'ccAgent.sidebar.unarchiveFailed' : 'ccAgent.sidebar.archiveFailed'));
+                  }
+                }}
+              >
+                {t(archive.isArchived(selected) ? 'ccAgent.sidebar.sessionMenu.unarchive' : 'ccAgent.sidebar.sessionMenu.archived')}
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       )}

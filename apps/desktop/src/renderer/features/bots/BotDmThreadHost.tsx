@@ -335,6 +335,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         </div>
         {historyAvailable && indexOpen ? (
           <BotDmThreadIndexPanel
+            botId={bot.id}
             rows={indexRows}
             status={detail === undefined ? 'loading' : detail === null ? 'failed' : 'ready'}
             resize={threadResize}

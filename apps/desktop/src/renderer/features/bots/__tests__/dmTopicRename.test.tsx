@@ -57,6 +57,7 @@ import { _resetStore, ensureHydrated, getBucket, patchTabState, subscribe as sub
 import type { Session } from '@/lib/ccAgent.types';
 import { BotDmThreadHost } from '../BotDmThreadHost';
 import { useBotDmThreads } from '../botDmThreadsContext';
+import { BotDmThreadIndexPanel } from '../BotDmThreadIndexPanel';
 import { BotDmThreadIndexRows } from '../BotDmThreadIndexRows';
 import { BotDmTopicRename } from '../BotDmTopicRename';
 import type { DmThreadTabState } from '../botGroupSidebarSession';
@@ -139,6 +140,75 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe('personal topic archive', () => {
+  function panel({ botId = 'bot', deviceId, unreadCount = 0, lastMessageAt = 100 }:
+    { botId?: string; deviceId?: string; unreadCount?: number; lastMessageAt?: number } = {}) {
+    return <BotDmThreadIndexPanel
+      botId={botId} deviceId={deviceId} status="ready" resize={undefined as never} onOpen={h.openTab} onClose={vi.fn()}
+      rows={[{ sessionId: 'topic', title: 'Budget', rootSessionId: 'chat', rootClientId: 'root', updatedAt: 200, lastMessageAt, unreadCount }]}
+    />;
+  }
+
+  async function menuItem(action = 'archived') {
+    fireEvent.contextMenu(screen.getByText('Budget'), { clientX: 20, clientY: 20 });
+    return screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.' + action });
+  }
+
+  it('persists a collapsed archive and restores without changing the session or opening the topic', async () => {
+    const first = render(panel());
+    fireEvent.click(await menuItem());
+    first.unmount();
+    const second = render(panel());
+    const section = screen.getByText('Budget').closest('details')!;
+    expect(section.open).toBe(false);
+    fireEvent.click(screen.getByText('bots.archived'));
+    fireEvent.click(await menuItem('unarchive'));
+    second.unmount();
+    render(panel());
+    expect(screen.getByText('Budget').closest('details')).toBeNull();
+    expect(h.update).not.toHaveBeenCalled();
+    expect(h.openTab).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unread count visible and returns a topic on new activity even after reading it elsewhere', async () => {
+    const view = render(panel());
+    fireEvent.click(await menuItem());
+    view.rerender(panel({ unreadCount: 2 }));
+    expect(screen.getByText('Budget').closest('details')).toBeNull();
+    expect(document.querySelector('[data-topic-unread]')?.textContent).toBe('2');
+    expect((await menuItem()).hasAttribute('data-disabled')).toBe(true);
+    view.rerender(panel({ lastMessageAt: 101 }));
+    expect(screen.getByText('Budget').closest('details')).toBeNull();
+  });
+
+  it('isolates the same topic id across accounts, companions and devices', async () => {
+    const view = render(panel());
+    fireEvent.click(await menuItem());
+    for (const other of [{ botId: 'other' }, { deviceId: 'remote' }]) {
+      view.rerender(panel(other));
+      expect(screen.queryByText('bots.archived')).toBeNull();
+    }
+    act(() => setDataOwnerGeneration('other'));
+    view.rerender(panel());
+    expect(screen.queryByText('bots.archived')).toBeNull();
+    act(() => setDataOwnerGeneration(`topic-owner-${owner}`));
+    expect(screen.getByText('bots.archived')).toBeTruthy();
+  });
+
+  it('leaves the row in place when storage is unavailable', async () => {
+    render(panel());
+    const item = await menuItem();
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full'); });
+    try {
+      fireEvent.click(item);
+      expect(h.toastError).toHaveBeenCalledWith('ccAgent.sidebar.archiveFailed');
+      expect(screen.getByText('Budget').closest('details')).toBeNull();
+    } finally {
+      write.mockRestore();
+    }
+  });
 });
 
 describe('renaming a companion topic from its row', () => {

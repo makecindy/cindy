@@ -39,6 +39,7 @@ export default {
   cases: {
     default: { about: 'Topic replies reach the companion row, the topic button and the topic list; reading one topic clears only that topic', timeout: 60000 },
     upgrade: { about: 'Old topics do not keep the avatar dot lit after reading the private chat. A new reply lights it until read.' },
+    archive: { about: 'Archive a read topic, restore it, and bring it back automatically on a new reply', data: { route: '/bots/writer/session/writer-main' } },
     many: { about: 'More than 99 unread replies in one topic', data: { route: '/bots/writer/session/writer-main' } },
     'long-title': { about: 'A long topic title gives way to the unread count and the time', data: { route: '/bots/writer/session/writer-main' } },
     'narrow-sidebar': { about: 'Narrowest sidebar keeps the time and the unread count of the row', data: { sidebarWidth: 180 } },
@@ -90,6 +91,33 @@ export default {
       await row(page, 'translate').getByText(await ui.t('bots.avatarStatus.awaiting')).waitFor();
       assert.equal(await count(row(page, 'translate')), '1', 'waiting for the user does not hide the unread count');
       await ui.capture('sidebar');
+      return;
+    }
+    if (ui.case === 'archive') {
+      await button.click();
+      const ideas = topic(page, 'topic-ideas');
+      const action = async key => page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.' + key), exact: true });
+      await ideas.click({ button: 'right' });
+      await (await action('rename')).waitFor();
+      await ui.capture('menu');
+      if (ui.role === 'before') return;
+      await (await action('archived')).click();
+      await ideas.waitFor({ state: 'hidden' });
+      const summary = page.locator('summary').filter({ hasText: await ui.t('bots.archived') });
+      await summary.click();
+      await ideas.click({ button: 'right' });
+      await (await action('unarchive')).waitFor();
+      await ui.capture('restore');
+      await (await action('unarchive')).click();
+      await summary.waitFor({ state: 'detached' });
+      await ideas.click({ button: 'right' });
+      await (await action('archived')).click();
+      await ideas.waitFor({ state: 'hidden' });
+      await ui.capture('archived');
+      companionHost(page).reply('topic-ideas', '又补了一个：把旧文章改成问答');
+      await ideas.waitFor();
+      await settle(() => ideas.locator('[data-topic-unread]').innerText(), '1', 'a new reply returns the archived topic');
+      await summary.waitFor({ state: 'detached' });
       return;
     }
     if (ui.case !== 'default') {

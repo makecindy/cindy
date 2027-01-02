@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { BotDmThreadIndexRows, type IndexedTopic } from './BotDmThreadIndexRows';
 import { BotDmTopicRename } from './BotDmTopicRename';
+import { canArchiveTopic, useDmTopicArchive } from './dmTopicArchive';
 import { ThreadPanel } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 
@@ -43,7 +44,8 @@ class SteadyRows extends Component<{ rows: readonly BotDmThreadIndexRow[]; child
   }
 }
 
-export function BotDmThreadIndexPanel({ deviceId, rows, status, resize, openingSessionId, onOpen, onRetryOpen, onRetry, onClose }: {
+export function BotDmThreadIndexPanel({ botId, deviceId, rows, status, resize, openingSessionId, onOpen, onRetryOpen, onRetry, onClose }: {
+  botId: string;
   deviceId?: string;
   rows: readonly BotDmThreadIndexRow[];
   status: 'loading' | 'failed' | 'ready';
@@ -55,13 +57,33 @@ export function BotDmThreadIndexPanel({ deviceId, rows, status, resize, openingS
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const archive = useDmTopicArchive(botId, deviceId);
   return (
     <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={resize} onClose={onClose}>
       <SteadyRows rows={rows}>
-        <BotDmTopicRename topics={rows} deviceId={deviceId}>
-          {(topics, pinControls) => (
-            <BotDmThreadIndexRows {...pinControls} topics={topics} openingSessionId={openingSessionId} onOpen={onOpen} />
-          )}
+        <BotDmTopicRename
+          key={JSON.stringify([archive.key, archive.owner.generation])}
+          topics={rows}
+          deviceId={deviceId}
+          archive={{ ...archive, disabled: (topic) => !archive.owner.dataOwnerId || !canArchiveTopic(topic) }}
+        >
+          {(topics, pinControls) => {
+            const active: BotDmThreadIndexRow[] = [];
+            const archived: BotDmThreadIndexRow[] = [];
+            for (const topic of topics) (archive.isArchived(topic) ? archived : active).push(topic);
+            const controls = { ...pinControls, openingSessionId, onOpen };
+            return <>
+              <BotDmThreadIndexRows {...controls} topics={active} />
+              {archived.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer rounded-lg px-2.5 py-2 text-13 text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]">
+                    {t('bots.archived')} <span className="tabular-nums">{archived.length}</span>
+                  </summary>
+                  <BotDmThreadIndexRows {...controls} topics={archived} />
+                </details>
+              )}
+            </>;
+          }}
         </BotDmTopicRename>
         {rows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
           {status === 'loading' ? t('bots.groupChat.server.thread.syncingHistory')

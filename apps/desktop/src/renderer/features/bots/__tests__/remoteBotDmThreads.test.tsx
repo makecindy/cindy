@@ -2197,7 +2197,7 @@ describe('remote companion topic list', () => {
       const showRows = (scrollTop: number) => {
         placeRows();
         const panel = (ids: string[]) => (
-          <BotDmThreadIndexPanel status="ready" resize={undefined as never} onOpen={vi.fn()} onClose={vi.fn()}
+          <BotDmThreadIndexPanel botId="bot" status="ready" resize={undefined as never} onOpen={vi.fn()} onClose={vi.fn()}
             rows={ids.map((id, index) => ({ sessionId: id, title: id, updatedAt: 1_000 - index, unreadCount: 0,
               rootSessionId: 'root', rootClientId: id }) as BotDmThreadIndexRow)} />
         );

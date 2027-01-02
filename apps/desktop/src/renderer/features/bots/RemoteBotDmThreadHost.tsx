@@ -340,6 +340,7 @@ export function RemoteBotDmThreadHost({
         </div>
         {showIndex ? (
           <BotDmThreadIndexPanel
+            botId={bot.id}
             deviceId={deviceId}
             rows={index.rows}
             status={index.status}
