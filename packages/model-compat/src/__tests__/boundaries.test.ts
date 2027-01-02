@@ -2,6 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { resolveProviderCompatibilityProfile } from '../profiles';
 import { createCodexResponsesCompatibilityAdapter, prepareResponsesCompatibility, normalizeProviderRequest, chatCompatibilityCapabilities, sanitizeXaiTools } from '../index';
 
+it('maps Bailian DeepSeek V4.1 Flash 1214 to its native Chat effort names', () => {
+  const route = { harness: 'codex', protocol: 'openai-chat', model: 'deepseek-v4.1-flash-1214',
+    upstreamBase: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' } as const;
+  expect(chatCompatibilityCapabilities(route)).toMatchObject({ reasoningField: 'reasoning_effort' });
+  for (const [selected, wire] of [['low', 'high'], ['medium', 'high'], ['high', 'high'], ['max', 'max']]) {
+    expect(normalizeProviderRequest({ reasoning_effort: selected }, route)).toEqual({ reasoning_effort: wire });
+  }
+  expect(normalizeProviderRequest({}, route)).toEqual({});
+  expect(normalizeProviderRequest({ reasoning_effort: 'medium' }, {
+    ...route, upstreamBase: 'https://relay.example/v1',
+  })).toEqual({ reasoning_effort: 'medium' });
+});
+
 describe('protocol data boundaries', () => {
   it('does not rewrite custom-shaped literals in schemas, metadata or tool output', () => {
     const literal = { type: 'custom', name: 'run', description: 'literal value' };

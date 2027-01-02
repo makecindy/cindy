@@ -5,6 +5,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
+import { collectUnsentWork } from '@/lib/unsentWork';
 import { discardDraft } from '@/lib/composerDraftStore';
 import type { BotGroupAssistantDeviceWait, BotGroupMemberView, BotGroupMessageView, BotGroupSpeaker } from '../../../../shared/botGroupChat';
 import { formatBotGroupSelectionQuotes } from '../../../../shared/botGroupChat';
@@ -215,6 +216,19 @@ afterEach(() => {
 });
 
 describe('BotGroupMessageEdit', () => {
+  it('edits only the caption and allows clearing it while retaining the plugin', async () => {
+    const pluginCard = { type: 'card', namespace: 'cindy.plugin', schemaRevision: 1,
+      data: { pluginId: 'c' + 'g'.repeat(24), scope: 'public' }, fallback: '[插件] GitHub' } as const;
+    render(<Harness messages={[makeMessage({ content: 'Check this\n' + pluginCard.fallback, pluginCard })]} />);
+    mocks.editMessage.mockResolvedValueOnce({ ok: true, revision: 2 });
+    fireEvent.click(screen.getByTestId('trigger-edit-' + MSG_ID));
+    const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    expect(input.value).toBe('Check this');
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
+    await waitFor(() => expect(mocks.editMessage).toHaveBeenCalledWith(expect.objectContaining({ text: '' })));
+  });
+
   it('keeps a quoted fragment quoted and its names silent when the reply under it is edited', async () => {
     const quotes = [{ authorName: 'Ann', text: '@Mia please, or @' }];
     render(<Harness messages={[makeMessage({ content: formatBotGroupSelectionQuotes(quotes, 'first answer') })]} />);
@@ -477,6 +491,72 @@ describe('BotGroupMessageEdit', () => {
     expect(screen.getByTestId('bot-group-bubble').className).not.toContain('chat-own-bubble');
   });
 
+  it('reserves inline read-receipt space inside attachments without an extra trailing row unless edited', () => {
+    const attachment = {
+      id: 'att-img-1',
+      name: 'shot.png',
+      category: 'image' as const,
+      mimeType: 'image/png',
+      size: 1024,
+      url: 'cindy-media://blobs/shot.png',
+      path: null,
+    };
+    const withAttachment = makeMessage({
+      id: '50000000-0000-4000-8000-000000000031',
+      content: 'Caption above the screenshot',
+      attachments: [attachment],
+      readByOthers: true,
+    });
+    const editedWithAttachment = makeMessage({
+      id: '50000000-0000-4000-8000-000000000032',
+      content: 'Edited caption',
+      attachments: [attachment],
+      edited: true,
+      revision: 2,
+      readByOthers: true,
+    });
+    const { container } = render(
+      <>
+        <BotGroupTimelineItem
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          message={withAttachment}
+          continued={false}
+          authorName="Me"
+          members={MEMBERS}
+          mentionLabels={[]}
+          locale="en"
+          shareScope={DRAFT_KEY}
+          sharing={false}
+          reactionGroupId={GROUP_ID}
+          onChanged={() => {}}
+        />
+        <BotGroupTimelineItem
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          message={editedWithAttachment}
+          continued={false}
+          authorName="Me"
+          members={MEMBERS}
+          mentionLabels={[]}
+          locale="en"
+          shareScope={DRAFT_KEY}
+          sharing={false}
+          reactionGroupId={GROUP_ID}
+          onChanged={() => {}}
+        />
+      </>,
+    );
+
+    const plainBubble = container.querySelector(`[data-bot-group-message-id="${withAttachment.id}"] [data-testid="bot-group-self-bubble"]`)!;
+    const plainAttachments = plainBubble.querySelector('[data-testid="bot-group-message-attachments"]')!;
+    expect(plainAttachments.querySelectorAll('[data-read-tail]')).toHaveLength(1);
+    expect(plainBubble.querySelector(':scope > div[aria-hidden="true"]')).toBeNull();
+
+    const editedBubble = container.querySelector(`[data-bot-group-message-id="${editedWithAttachment.id}"] [data-testid="bot-group-self-bubble"]`)!;
+    const editedAttachments = editedBubble.querySelector('[data-testid="bot-group-message-attachments"]')!;
+    expect(editedAttachments.querySelectorAll('[data-read-tail]')).toHaveLength(0);
+    expect(editedBubble.querySelector('[data-testid="bot-group-edited-mark"]')).not.toBeNull();
+  });
+
   it('respects explicit ownBubble=false on projected user bubbles', () => {
     const projected = makeMessage({
       id: '50000000-0000-4000-8000-000000000003',
@@ -665,10 +745,13 @@ describe('BotGroupMessageEdit', () => {
     const { rerender } = render(<VirtualizedHarness mounted />);
     fireEvent.click(screen.getByTestId('start-virtual-edit'));
     const input = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;
+    expect(await collectUnsentWork()).toEqual([]);
     fireEvent.change(input, { target: { value: 'Unsaved thread draft' } });
+    expect(await collectUnsentWork()).toEqual(['message-edit']);
 
     rerender(<VirtualizedHarness mounted={false} />);
     expect(screen.queryByTestId('bot-group-edit-input')).toBeNull();
+    expect(await collectUnsentWork()).toEqual(['message-edit']);
 
     rerender(<VirtualizedHarness mounted />);
     const remountedInput = await screen.findByTestId('bot-group-edit-input') as HTMLTextAreaElement;

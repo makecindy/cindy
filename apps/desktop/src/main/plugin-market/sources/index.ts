@@ -25,9 +25,13 @@ import {
   MarketGitError,
   cloneMarketplace,
   currentRevision,
+  defaultExecutor,
+  describeGitFailure,
   isCleanMarketCheckout,
   fetchMarketplace,
+  fullGitVersion,
   hasBranchConditionalConfig,
+  locateGit,
   resolveFetchUrl,
   type GitExecutor,
 } from './git.js';
@@ -114,7 +118,8 @@ export class MarketSourceManager {
   }
 
   private incomingDir(slot: string): string {
-    return path.join(slot, 'incoming', crypto.randomUUID());
+    const nonce = process.platform === 'win32' ? crypto.randomBytes(12).toString('hex') : crypto.randomUUID();
+    return path.join(slot, 'incoming', nonce);
   }
 
   private resolveCurrentVersionSync(
@@ -406,6 +411,16 @@ export class MarketSourceManager {
     return { ok: true };
   }
 
+  private async gitDiagnostics(versionOutput: string) {
+    const gitDir = this.deps.gitExecutor ? undefined : process.env.GIT_DIR;
+    return {
+      gitVersion: fullGitVersion(versionOutput),
+      ...(await locateGit().catch(() => ({ gitLocation: 'unknown', gitPathBytes: null }))),
+      gitDirSet: this.deps.gitExecutor ? null : gitDir !== undefined,
+      gitDirBytes: gitDir === undefined ? null : Buffer.byteLength(gitDir),
+    };
+  }
+
   async refreshSource(name: string): Promise<MarketSourceSummary> {
     const config = this.deps.store.get(name);
     if (!config) {
@@ -426,8 +441,26 @@ export class MarketSourceManager {
       return this.toSummary({ ...config, lastSyncedAt: syncedAt }, discovered.marketplace);
     }
 
-    const preflight = await checkGitPreflightImpl(this.deps.gitExecutor);
+    let versionOutput = '';
+    let versionFailure: ReturnType<typeof describeGitFailure> | undefined;
+    const preflight = await checkGitPreflightImpl(async (args, options) => {
+      try {
+        const result = await (this.deps.gitExecutor ?? defaultExecutor)(args, options);
+        versionOutput = result.stdout;
+        return result;
+      } catch (error) {
+        versionFailure = describeGitFailure(error, args, options.cwd);
+        throw error;
+      }
+    });
     if (!preflight.ok) {
+      if (process.platform === 'win32') {
+        this.log.warn('marketplace refresh git preflight failed', {
+          code: 'MARKET_GIT_UNAVAILABLE',
+          ...(await this.gitDiagnostics(versionOutput)),
+          ...versionFailure,
+        });
+      }
       throwIpcError('MARKET_GIT_UNAVAILABLE', preflight.version ?? 'git not found');
     }
     const slot = this.cacheSlot(config);
@@ -445,12 +478,15 @@ export class MarketSourceManager {
       const current = this.acquireCurrentVersion(config);
       let revision = '';
       let stagedDir = fastForwardDir;
+      let fallbackReason = 'no-current-version';
       let discovered: Extract<Awaited<ReturnType<typeof discoverMarketplace>>, { ok: true }>;
       try {
         let fastForwarded = false;
         if (current) {
           try {
+            fallbackReason = 'copy-cache';
             await fs.promises.cp(current, fastForwardDir, { recursive: true });
+            fallbackReason = 'verify-fetch-identity';
             const sourceKey = marketSourceKey(gitSource);
             const before = await resolveFetchUrl('origin', this.deps.gitExecutor, fastForwardDir);
             this.deps.assertCurrent?.();
@@ -458,12 +494,14 @@ export class MarketSourceManager {
             if (fetchedSourceId(before, sourceKey, this.deps.sourceIdOf) !== this.currentKeySourceId(await readFetchIdentity(current))) {
               throw new Error('The fetch address changed since the cached version');
             }
+            fallbackReason = 'update-checkout';
             revision = await fetchMarketplace(
               current,
               gitSource.ref,
               this.deps.gitExecutor,
               fastForwardDir,
             );
+            fallbackReason = 'record-fetch-identity';
             const after = await resolveFetchUrl('origin', this.deps.gitExecutor, fastForwardDir);
             await writeFetchIdentity(fastForwardDir, {
               resolved: before && before === after ? before : null,
@@ -472,8 +510,8 @@ export class MarketSourceManager {
               sourceIdOf: this.deps.sourceIdOf,
             });
             fastForwarded = true;
-          } catch {
-            fastForwarded = false;
+          } catch (error) {
+            if (error instanceof MarketGitError) fallbackReason = `${fallbackReason}:${error.code}`;
           }
         }
         if (!fastForwarded) {
@@ -481,7 +519,17 @@ export class MarketSourceManager {
           try {
             revision = await this.cloneWithFetchIdentity(gitSource, cloneDir);
           } catch (error) {
-            if (error instanceof MarketGitError) throwIpcError(error.code, error.message);
+            if (error instanceof MarketGitError) {
+              if (process.platform === 'win32') {
+                this.log.warn('marketplace refresh clone failed', {
+                  fallbackReason,
+                  code: error.code,
+                  ...(await this.gitDiagnostics(versionOutput)),
+                  ...error.diagnostics,
+                });
+              }
+              throwIpcError(error.code, error.message);
+            }
             throw error;
           }
         }

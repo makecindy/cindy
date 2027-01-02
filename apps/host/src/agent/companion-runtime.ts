@@ -128,6 +128,7 @@ export function startHostCompanionRuntime(ports: {
   accountChangesResumed(missed: boolean): void;
   wakeQueued?(): void;
   removeRetired?(botId: string, disposition: CompanionDeletionDisposition, assertRetired: () => void): Promise<void>;
+  hasResidualIm?(botId: string): boolean;
   log: CompanionLog;
 }) {
   const shutdown = new AbortController();
@@ -724,7 +725,7 @@ export function startHostCompanionRuntime(ports: {
             return api<T>(path, method, body, actorId);
           };
           assertCurrent();
-          await ports.syncProfile!(actor!, guardedApi, assertCurrent, settle);
+          await ports.syncProfile!(actor!, guardedApi, assertCurrent, settle, registry?.supportsLiveBlackCat);
         }),
         media,
         deleteDisposition: () => registry?.companionDeleteDisposition === true,
@@ -746,6 +747,16 @@ export function startHostCompanionRuntime(ports: {
         const settledRead = cloudSyncReads;
         await raceWithAbort(runtime.reconcile(localProfiles), attempt.signal);
         if (attempt.signal.aborted || !current() || version !== revision) return;
+        if (ports.removeRetired && ports.hasResidualIm) {
+          const localIds = new Set(localProfiles.map(profile => profile.id));
+          for (const actor of next.registeredActors) {
+            if (actor.kind !== 'bot' || !actor.disabled || actor.homeDeviceId !== null || localIds.has(actor.externalId)) continue;
+            if (!retiredSnapshot(actor) || !ports.hasResidualIm(actor.externalId)) continue;
+            if (!retirements.has(actor.id) && Date.now() >= (retirementRetryAt.get(actor.id) ?? 0)) {
+              void removeRetiredCopy(actor).catch(() => undefined);
+            }
+          }
+        }
         refreshed = true;
         publish();
         if (cloudSyncReads === settledRead && !cloudSyncSettling) {
@@ -1040,6 +1051,11 @@ export function startHostCompanionRuntime(ports: {
       return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []),
         botId => runtime?.arrivalNotices(botId) ?? []);
     },
+    async retire(botId: string, options: { keepLocalProject: boolean }): Promise<void> {
+      if (!current() || identityBlocked) return;
+      if (runtime) await runtime.retire(botId, options);
+      else ports.host.deferRetirement?.(botId, options);
+    },
     async deleteHere(
       botId: string,
       expectedActorId: string,
@@ -1190,6 +1206,14 @@ export function startHostCompanionRuntime(ports: {
       }
     },
     ready: () => current() && registryFresh() && registry?.enabled === true && runtime !== null,
+    async isConfirmedDeleted(botId: string): Promise<boolean> {
+      if (!current() || identityBlocked || !registry?.isFresh()) return false;
+      const matching = registry.registeredActors.filter(candidate => candidate.kind === 'bot' && candidate.externalId === botId);
+      const actor = matching.length === 1 ? matching[0] : undefined;
+      if (!actor || !retiredSnapshot(actor)) return false;
+      const marker = await readCompanionDeletionMarker(api, actor.id, actor.deleteDisposition).catch(() => null);
+      return Boolean(marker && current() && !identityBlocked && retiredSnapshot(actor));
+    },
     dispose(keepAttachments = false) {
       shutdown.abort();
       const abort = refreshAbort;

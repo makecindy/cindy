@@ -46,7 +46,7 @@ export function createScheduledModelBaselineStore({ broadcastSessionRuntimeProje
         profileRevision: row.botId ? JSON.stringify([row.botId, row.profileVersion]) : null, profile: {
         agentKind: dbToMakerEngineKind(row.agentKind), model: row.model, providerId: row.providerId,
         agentDeviceId: row.agentDeviceId,
-        effort: row.effort, fastMode: row.agentKind === 'acp' ? false : row.fastMode,
+        effort: row.effort, fastMode: row.fastMode,
         ...(isScheduledBaselinePermissionMode(row.permissionMode) ? { permissionMode: row.permissionMode } : {}),
       } } : null;
     },
@@ -77,7 +77,7 @@ export function createScheduledModelBaselineStore({ broadcastSessionRuntimeProje
             effort: isPluginEngineKind(saved.agentKind) && saved.effort === null
               ? ('' as typeof sessions.$inferInsert['effort'])
               : (saved.effort ?? undefined),
-            fastMode: isPluginEngineKind(saved.agentKind) ? false : saved.fastMode,
+            fastMode: saved.fastMode,
             ...(saved.permissionMode ? { permissionMode: saved.permissionMode } : {}),
           } : {}),
         })

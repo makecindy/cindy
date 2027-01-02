@@ -7,6 +7,11 @@ import { expect, it, vi } from 'vitest';
 import { buildUserProvider } from '@cindy/model-providers';
 import { CodexAgent } from '../../../../../../packages/maker-core/src/agents/codex/index.js';
 import type { Logger } from '../../../../../../packages/maker-core/src/interfaces/logger.js';
+import { extractUsageLimitRecoveryHint } from '../../../shared/usageLimitRecovery.js';
+import { resolveSessionUsageReset } from '../../maker-ipc/sessionUsageReset.js';
+import { readTerminalTurnErrorSignals } from '../../maker-ipc/terminalTurnErrorSignals.js';
+import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-ipc/usageLimitAutoResume.js';
+import { subscriptionFamilyOf } from '../../usage/accountUsageLimit.js';
 
 const fixture = vi.hoisted(() => ({ root: '' }));
 vi.mock('electron', () => ({ app: {
@@ -27,16 +32,36 @@ it.skipIf(!binary).each([
   { routeKind: 'namespaced', truncationOnly: false },
   { routeKind: 'hosted', truncationOnly: false },
   { routeKind: 'namespaced', truncationOnly: true },
-])('diagnoses Responses lifecycle on $routeKind (output-limit=$truncationOnly, failures=$failures)', async ({ routeKind, truncationOnly, failures }) => {
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute_zero' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute_crossing' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'same_minute_absolute' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'message' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'current_minute' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_in_seconds_zero' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_at' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'resets_at_priority' },
+  { routeKind: 'ordinary', truncationOnly: false, quotaHint: 'none' },
+])('diagnoses Responses lifecycle on $routeKind (output-limit=$truncationOnly, failures=$failures, quota-hint=$quotaHint)', async ({ routeKind, truncationOnly, failures, quotaHint }) => {
   fixture.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4509-'));
   const home = path.join(fixture.root, 'home');
   const codex = path.join(fixture.root, 'codex');
   const work = path.join(fixture.root, 'work');
   for (const dir of [home, codex, work]) fs.mkdirSync(dir);
   const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(home);
-  const cases = failures ? ['server-error', 'retry-success', 'early-close', 'unknown-code'] : truncationOnly ? ['incomplete', 'incomplete-partial', 'incomplete-reasoning'] : routeKind === 'hosted'
+  const cases = quotaHint ? ['quota-limit'] : failures ? ['server-error', 'retry-success', 'early-close', 'unknown-code'] : truncationOnly ? ['incomplete', 'incomplete-partial', 'incomplete-reasoning'] : routeKind === 'hosted'
     ? ['orphan']
     : ['orphan', 'valid', 'done-only', 'missing-done', 'empty', 'incomplete'];
+  const sameMinute = quotaHint?.startsWith('same_minute');
+  const absolutePriority = quotaHint === 'resets_at_priority' || quotaHint === 'same_minute_absolute';
+  const recoveryNow = sameMinute ? Math.floor(Date.now() / 60_000) * 60_000 + 4_000 : Date.now();
+  const resetDelay = quotaHint === 'current_minute' ? 0 : sameMinute ? 15_000 : 15 * 60_000;
+  const resetTime = new Date(recoveryNow + resetDelay);
+  if (!sameMinute) resetTime.setSeconds(0, 0);
+  const resetClock = resetTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+  const absoluteResetTime = new Date(resetTime.getTime() + 7 * 60_000);
+  absoluteResetTime.setSeconds(0, 0);
   let testCase = '';
   const requests: string[] = [];
   const server = createServer(async (req, res) => {
@@ -46,6 +71,23 @@ it.skipIf(!binary).each([
       return;
     }
     requests.push(testCase);
+    if (testCase === 'quota-limit') {
+      const withTextHint = sameMinute || quotaHint === 'message' || quotaHint === 'resets_in_seconds'
+        || quotaHint === 'resets_in_seconds_zero' || quotaHint === 'resets_at_priority';
+      const resetsInSeconds = quotaHint === 'same_minute_zero' ? 0
+        : quotaHint === 'same_minute_crossing' ? 56
+        : sameMinute || quotaHint === 'resets_in_seconds'
+        ? Math.round((resetTime.getTime() - recoveryNow) / 1000)
+        : quotaHint === 'resets_in_seconds_zero' ? 0 : undefined;
+      res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: {
+        type: 'usage_limit_reached',
+        message: withTextHint ? `The usage limit has been reached. Try again at ${resetClock}.` : 'The usage limit has been reached.',
+        ...(quotaHint === 'resets_at' || quotaHint === 'current_minute' ? { resets_at: resetTime.getTime() / 1000 } : {}),
+        ...(absolutePriority ? { resets_at: absoluteResetTime.getTime() / 1000 } : {}),
+        ...(resetsInSeconds !== undefined ? { resets_in_seconds: resetsInSeconds } : {}),
+      } }));
+      return;
+    }
     const response = { id: 'resp_replay', object: 'response', model: 'probe-model' };
     const item = { id: 'msg_1', type: 'message', role: 'assistant' };
     const events: Record<string, unknown>[] = [
@@ -136,17 +178,21 @@ it.skipIf(!binary).each([
           '-c', `model_providers.${modelProviderId}.request_max_retries=0`,
           '-c', `model_providers.${modelProviderId}.stream_max_retries=1`],
       }),
+      getCodexBudgetResponse: proxy.getCodexBudgetResponse,
       hasCodexUpstreamServerError: proxy.hasCodexUpstreamServerError,
       registerCodexSystemPromptForThread: ({ sessionId, threadId, text, ...options }) => proxy.registerComposed(sessionId, threadId, text, options),
     });
-    const handle = await agent.startSession({ sessionId, providerId, model: 'probe-model', workingDir: work, makerMemoryEnabled: false });
+    const handle = await agent.startSession({ sessionId, providerId, model: 'probe-model', workingDir: work,
+      makerMemoryEnabled: false, ...(quotaHint ? { effort: 'high' } : {}),
+    });
+    const clock = sameMinute ? vi.spyOn(Date, 'now').mockReturnValue(recoveryNow) : undefined;
     try {
       for (testCase of cases) {
         const collect = (async () => {
           const events = [];
           for await (const event of handle.events()) {
             events.push(event);
-            if (event.type === 'done' || (event.type === 'error' && (!failures || (event.data as { isTerminal?: boolean }).isTerminal === true))) break;
+            if (event.type === 'done' || (event.type === 'error' && ((!failures && !quotaHint) || (event.data as { isTerminal?: boolean }).isTerminal === true))) break;
           }
           return events;
         })();
@@ -154,6 +200,47 @@ it.skipIf(!binary).each([
         const events = await collect;
         const terminal = events.at(-1);
         const text = events.filter(event => event.type === 'text');
+        if (quotaHint) {
+          expect(requests).toContain('quota-limit');
+          expect(terminal).toMatchObject({ type: 'error', data: { codexErrorInfo: 'usageLimitExceeded', isTerminal: true } });
+          const { message, signals } = readTerminalTurnErrorSignals(terminal!, terminal!, { providerId });
+          const armWait = vi.fn(() => true);
+          const setTimer = vi.fn();
+          const usage = new UsageLimitAutoResume({
+            now: () => recoveryNow, random: () => 0, setTimer, clearTimer: vi.fn(),
+            isEligible: async () => true,
+            resolveResetAt: (id, error) => resolveSessionUsageReset({
+              sessionId: id, agentKind: 'codex', providerId, modelId: 'probe-model',
+              agentDeviceId: null, remoteHostId: null, sdkSessionId: null,
+            }, error, {
+              now: () => recoveryNow, scopeKey: () => 'fixture', localFamilyOf: subscriptionFamilyOf,
+              readLocalLimit: vi.fn(), readRemoteLimit: vi.fn(), readRemoteProviders: vi.fn(), unavailable: vi.fn(),
+            }),
+            arm: armWait, isCurrent: () => true, cancel: vi.fn(),
+            continueSession: vi.fn(), log: vi.fn(),
+          });
+          try {
+            await usage.onTurnError(sessionId, { ...signals, message }, 1);
+            if (quotaHint === 'none' || quotaHint === 'same_minute_zero' || quotaHint === 'same_minute_crossing') {
+              expect(extractUsageLimitRecoveryHint(terminal?.data, recoveryNow)?.resetAtMs).toBeNull();
+              expect(armWait).not.toHaveBeenCalled();
+              expect(setTimer).not.toHaveBeenCalled();
+            } else {
+              const expectedResetTime = absolutePriority ? absoluteResetTime : resetTime;
+              if (quotaHint === 'same_minute') {
+                expect(signals.usageResetAt).toBe(expectedResetTime.getTime());
+                expect(extractUsageLimitRecoveryHint({ message }, recoveryNow)?.resetAtMs).toBe(expectedResetTime.getTime());
+                expect(extractUsageLimitRecoveryHint(terminal?.data, expectedResetTime.getTime())?.resetAtMs).toBeNull();
+              }
+              const resumeAt = Math.max(recoveryNow, expectedResetTime.getTime()) + USAGE_LIMIT_RESUME_BUFFER_MS;
+              expect(armWait, message).toHaveBeenCalledExactlyOnceWith(sessionId, 1, resumeAt);
+              expect(setTimer).toHaveBeenCalledExactlyOnceWith(expect.any(Function), resumeAt - recoveryNow);
+            }
+          } finally {
+            usage.dispose();
+          }
+          continue;
+        }
         if (failures) {
           if (testCase === 'retry-success') expect(terminal?.type).toBe('done');
           else {
@@ -190,8 +277,11 @@ it.skipIf(!binary).each([
         }
         if (truncationOnly) await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
       }
-      expect(requests).toEqual(failures ? cases.flatMap(name => [name, name]) : cases);
-    } finally { await handle.close(); }
+      if (!quotaHint) expect(requests).toEqual(failures ? cases.flatMap(name => [name, name]) : cases);
+    } finally {
+      clock?.mockRestore();
+      await handle.close();
+    }
   } finally {
     await agent?.dispose();
     proxy.unregister(sessionId);

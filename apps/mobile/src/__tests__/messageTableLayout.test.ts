@@ -88,6 +88,29 @@ describe('messageTableLayout', () => {
 
     expect(widths.reduce((total, width) => total + width, 0)).toBeLessThanOrEqual(availableWidth);
   });
+
+  it('sizes a table cell by its longest line across <br> breaks instead of summing all lines', () => {
+    const shortMultiLine: MobileMarkdownInline[] = [
+      { type: 'text', text: '甲乙' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '丙丁' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '戊己' },
+      { type: 'break', text: '\n' },
+      { type: 'text', text: '庚辛' },
+    ];
+    const singleLine = buildMobileMarkdownTableColumnWidths({
+      header: [[{ type: 'text', text: '列' }]],
+      rows: [{ key: 'r1', cells: [[{ type: 'text', text: '甲乙' }]] }],
+      minWidth: 60,
+    });
+    const multiLine = buildMobileMarkdownTableColumnWidths({
+      header: [[{ type: 'text', text: '列' }]],
+      rows: [{ key: 'r1', cells: [shortMultiLine] }],
+      minWidth: 60,
+    });
+    expect(multiLine).toEqual(singleLine);
+  });
 });
 
 function row(key: string, cells: string[]): MobileMarkdownTableRow {

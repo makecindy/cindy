@@ -23,6 +23,7 @@ import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIde
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { bindPluginInvocations, type HostPluginInvocationServices } from '../assembly/plugin-invocations.js';
 import { createHostPluginInvocationUsage } from './pluginInvocationUsageCore.js';
+import { createHostPluginInvocationLedger } from './pluginInvocationLedgerCore.js';
 import { createHostAnalyticsConsent, createHostPluginUsageReporting } from './pluginUsageReportingCore.js';
 import { createAnalyticsPreferenceStore } from '../../../desktop/src/main/analyticsPreferenceStoreCore.js';
 import { PluginMarketApi } from '../../../desktop/src/main/plugin-market/api.js';
@@ -59,7 +60,7 @@ function usageIdentity(ghostId: string, organizationId: string | null, serverRoo
   };
 }
 
-function usageMarket(root: () => string, hooks: { before?(): unknown; held?(): Promise<void> | undefined } = {}) {
+function usageMarket(root: () => string, hooks: { before?(): unknown; held?(): Promise<void> | undefined } = {}, calls = false) {
   const requests: UsageRequest[] = [];
   const fetcher = async (apiPath: string, options: UsageFetchOptions) => {
     await hooks.before?.();
@@ -75,14 +76,15 @@ function usageMarket(root: () => string, hooks: { before?(): unknown; held?(): P
         void held.then(resolve);
       });
     }
-    if (apiPath === '/api/plugins/usage/capabilities') return { schemaVersion: 1, bucketFormat: 'usage-buckets-v2', failedCountSchemaVersion: 1 };
+    if (apiPath === '/api/plugins/usage/capabilities') return { schemaVersion: 1, bucketFormat: 'usage-buckets-v2',
+      ...(calls ? { callBucketFormat: 'usage-buckets-v3' } : {}), failedCountSchemaVersion: 1 };
     const buckets = request.body!.buckets;
     return { format: request.body!.format, accepted: buckets.map(({ eventId, count }) => ({ eventId, count })), duplicate: [], rejected: [] };
   };
   return { requests, api: new PluginMarketApi(fetcher as never, () => '1.0.0', root) };
 }
 
-async function usageReportingRig(t: TestContext, now: number | null = Date.parse('2026-12-24T00:00:00.000Z')) {
+async function usageReportingRig(t: TestContext, now: number | null = Date.parse('2026-12-24T00:00:00.000Z'), v3 = false) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-usage-report-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -94,22 +96,27 @@ async function usageReportingRig(t: TestContext, now: number | null = Date.parse
   const state = {
     owner: 'owner-a', userId: 'owner-a' as string | null, authenticated: true, realm: 'global' as string | null,
     org: 'org-a' as string | null, token: 'token-a' as string | null, root: `${USAGE_SERVER}/`,
-    writable: true, key: 'binding-1', build: true,
+    writable: true, key: 'binding-1', build: true, identityReads: 0, targetChecks: 0, currentTarget: true,
   };
-  const identities = new Map([
+  const identities = new Map<string, PluginUsageIdentity>([
+    ['ghost-personal', { ...usageIdentity('ghost-personal', null), reportingScope: 'personal' }],
+    ['ghost-unverified', { ...usageIdentity('ghost-unverified', null), verifiedServerRoot: undefined }],
     ['ghost-a', usageIdentity('ghost-a', null)], ['ghost-org', usageIdentity('ghost-org', 'org-a')],
     ['ghost-elsewhere', usageIdentity('ghost-elsewhere', null, 'https://plugins-elsewhere.test')],
   ]);
   let gate: PromiseWithResolvers<void> | null = null;
   let intercept: (() => unknown) | null = null;
-  const { api, requests } = usageMarket(() => state.root, { before: () => intercept?.(), held: () => gate?.promise });
+  const { api, requests } = usageMarket(() => state.root, { before: () => intercept?.(), held: () => gate?.promise }, v3);
   const consent = createHostAnalyticsConsent(profile, () => state.build);
   const sessionListeners = new Set<() => void>();
   const usage = createHostPluginInvocationUsage({
     binding: () => ({ key: state.key, client }),
     writable: () => state.writable,
-    identity: ghost => identities.get((ghost as unknown as { id: string }).id) ?? null,
-    stillTarget: () => true,
+    identity: ghost => {
+      state.identityReads++;
+      return identities.get((ghost as unknown as { id: string }).id) ?? null;
+    },
+    stillTarget: () => { state.targetChecks++; return state.currentTarget; },
     sessionInvalidated(listener) {
       sessionListeners.add(listener);
       return () => { sessionListeners.delete(listener); };
@@ -164,6 +171,156 @@ async function usageReportingRig(t: TestContext, now: number | null = Date.parse
     sessionListeners: () => sessionListeners.size,
   };
 }
+
+for (const v3 of [false, true]) {
+  test(`usage reporting: Host sends the expected tool attribution on ${v3 ? 'V3' : 'V2'}`, async t => {
+    const r = await usageReportingRig(t, undefined, v3);
+    await r.settings(USAGE_GRANTED);
+    for (let i = 0; i < 1000; i++) await r.call('ghost-a', 'tool', i === 0 ? 'failed' : 'succeeded');
+    await r.call('ghost-a', 'execution', 'succeeded');
+    r.recorded('ghost-a', 'main-view', 'user');
+    await r.usage.flushOnExit();
+    const posts = r.posts();
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].body!.format, v3 ? 'usage-buckets-v3' : 'usage-buckets-v2');
+    assert.deepEqual(r.sent().map(row => [row.kind, row.source, row.count, row.failedCount]).sort(), [
+      ['execution', 'user', 1, undefined],
+      ['main-view', 'user', 1, undefined],
+      ['tool', v3 ? 'user' : 'unspecified', 1000, 1],
+    ]);
+  });
+}
+
+for (const v3 of [false, true]) {
+  test(`usage reporting: linked inputs reuse only the synchronous target check on ${v3 ? 'V3' : 'V2'}`, async t => {
+    const r = await usageReportingRig(t, undefined, v3);
+    await r.settings(USAGE_GRANTED);
+    const ghost = { id: 'ghost-a', manifest: { id: 'ghost-a' }, dir: '/plugins/ghost-a', namespace: null } as never;
+    const pluginId = installedGhostStoragePart(ghost);
+    const target = { revision: 'rev-1', ghost };
+    let targetReads = 0;
+    const ledger = createHostPluginInvocationLedger({
+      stamp: () => [r.state.key],
+      target: () => { targetReads++; return r.state.currentTarget ? target : null; },
+      observe: r.usage.observe,
+    });
+    t.after(() => ledger.dispose());
+    const root = ledger.prepareTool(ghost, 'root', 'echo')!;
+    root.accepted(Date.now());
+    await r.settle();
+    root.settled('succeeded');
+    await r.settle();
+    targetReads = r.state.targetChecks = 0;
+    for (let i = 0; i < 1000; i++) {
+      const operationId = 'child-' + i;
+      const parent = ledger.prepareInvocation(pluginId, operationId, 'root', 'tasks.send');
+      ledger.acceptInvocation(pluginId, parent, operationId);
+      ledger.acceptInvocation(pluginId, parent, operationId);
+    }
+    assert.equal(targetReads, 2000);
+    assert.equal(r.state.targetChecks, 0);
+    const deferred = r.usage.observe(pluginId, target, { parentId: 'root' })!;
+    r.state.currentTarget = false;
+    deferred.accepted('invalidated', 'execution', Date.now());
+    assert.equal(r.state.targetChecks, 1);
+    r.state.currentTarget = true;
+    await r.usage.flushOnExit();
+    const rows = r.sent();
+    assert.equal(rows.find(row => row.kind === 'tool')?.count, 1);
+    assert.equal(rows.find(row => row.kind === 'execution')?.count, v3 ? 1000 : undefined);
+  });
+}
+
+test('usage reporting: disabled analytics skips extra target checks for linked inputs', async t => {
+  const r = await usageReportingRig(t, undefined, true);
+  await r.settings({ ...USAGE_GRANTED, analyticsEnabled: false });
+  await r.call('ghost-a', 'tool', 'succeeded');
+  const target = { revision: 'rev-1', ghost: { id: 'ghost-a' } as never };
+  r.state.targetChecks = 0;
+  for (let i = 0; i < 1000; i++) {
+    r.usage.observe('ghost-a', target, { parentId: 'parent' })!.accepted('child-' + i, 'execution', Date.now());
+  }
+  await r.settle();
+  assert.equal(r.state.targetChecks, 0);
+  assert.equal(r.posts().length, 0);
+  assert.equal(r.events(), 1);
+});
+
+test('usage reporting: one Host queue reports each dispatch once and isolates extra calls from legacy signals', async t => {
+  const r = await usageReportingRig(t, undefined, true);
+  await r.settings(USAGE_GRANTED);
+  await r.call('ghost-a', 'tool', 'failed');
+  const target = { revision: 'rev-1', ghost: { id: 'ghost-a' } as never };
+  const child = r.usage.observe('ghost-a', target, { parentId: 'parent' })!;
+  child.accepted('child', 'execution', Date.now());
+  r.recorded('ghost-a', 'main-view', 'user');
+  r.recorded('ghost-a', 'control-point', 'user');
+  r.usage.reportFunctional('ghost-a', target, 'control-point', 'user');
+  r.usage.reportFunctional('ghost-a', target, 'interaction', 'automatic');
+  await r.settle();
+  await r.usage.flushOnExit();
+  const posts = r.posts();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body!.format, 'usage-buckets-v3');
+  const rows = posts[0].body!.buckets;
+  assert.deepEqual(rows.map(row => [row.kind, row.projection ?? 'shared', row.count, row.failedCount]).sort(), [
+    ['control-point', 'legacy', 1, undefined], ['control-point', 'market', 1, undefined],
+    ['execution', 'market', 1, undefined], ['interaction', 'shared', 1, undefined],
+    ['main-view', 'shared', 1, undefined], ['tool', 'shared', 1, 1],
+  ]);
+  assert.equal(JSON.stringify(rows).includes('child'), false);
+});
+
+test('usage reporting: Host reuses unchanged consent and one approved installation for repeated dispatches', async t => {
+  const r = await usageReportingRig(t, undefined, true);
+  await r.settings(USAGE_GRANTED);
+  const granted = JSON.stringify(USAGE_GRANTED);
+  const parse = JSON.parse;
+  let reads = 0;
+  t.mock.method(JSON, 'parse', ((text: string, ...rest: []) => {
+    if (text === granted) reads++;
+    return parse(text, ...rest);
+  }) as typeof JSON.parse);
+  const target = { revision: 'rev-1', ghost: { id: 'ghost-a' } as never };
+  const observer = r.usage.observe('ghost-a', target, { marketOnly: true, purpose: 'unclassified' })!;
+  observer.accepted('private-id', 'tool', Date.now());
+  observer.settled('private-id', 'failed');
+  observer.settled('private-id', 'succeeded');
+  observer.settled('unaccepted-id', 'failed');
+  await r.settle();
+  for (let i = 0; i < 1_000; i++) r.usage.reportFunctional('ghost-a', target, 'interaction', 'user');
+  r.usage.reportFunctional('ghost-a', target, 'engine-turn', 'automatic');
+  await r.usage.flushOnExit();
+  assert.equal(r.posts().length, 1);
+  const rows = r.posts()[0].body!.buckets;
+  assert.deepEqual(rows.map(({ eventId, bucketStart, ...row }) => row), [
+    { kind: 'tool', releaseId: 'release-ghost-a', count: 1, failedCount: 1, purpose: 'unclassified', source: 'unspecified', projection: 'market' },
+    { kind: 'interaction', releaseId: 'release-ghost-a', count: 1000, purpose: 'functional', source: 'user' },
+    { kind: 'engine-turn', releaseId: 'release-ghost-a', count: 1, purpose: 'functional', source: 'automatic', projection: 'market' },
+  ]);
+  assert.equal(r.state.identityReads, 1);
+  assert.equal(reads, 1);
+});
+
+test('usage reporting: Host only sends V3 actions from a current, verified installation after renewed consent', async t => {
+  const r = await usageReportingRig(t, undefined, true);
+  const dispatch = (id: string, revision = 'rev-1') =>
+    r.usage.reportFunctional(id, { revision, ghost: { id } as never }, 'interaction', 'user');
+  await r.settings(USAGE_GRANTED);
+  dispatch('ghost-a');
+  await r.settle();
+  await r.settings({ ...USAGE_GRANTED, analyticsEnabled: false });
+  dispatch('ghost-a');
+  await r.settings(USAGE_GRANTED);
+  dispatch('ghost-personal');
+  dispatch('ghost-unverified');
+  dispatch('ghost-a', 'rev-2');
+  dispatch('ghost-a');
+  await r.settle();
+  await r.usage.flushOnExit();
+  assert.equal(r.posts().length, 1);
+  assert.deepEqual(r.posts()[0].body!.buckets.map(row => [row.releaseId, row.count]), [['release-ghost-a', 1]]);
+});
 
 const byUsageKind = (a: { path: string; kind: unknown }, b: { path: string; kind: unknown }) =>
   `${a.path} ${String(a.kind)}`.localeCompare(`${b.path} ${String(b.kind)}`);
@@ -244,7 +401,7 @@ test('usage reporting: without analytics consent Host collects and sends no plug
   await r.settings(USAGE_GRANTED);
   await r.call('ghost-a', 'tool', 'succeeded');
   await r.advance();
-  assert.deepEqual(r.sent(), [{ path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'tool', source: 'user', count: 1, failedCount: 0 }]);
+  assert.deepEqual(r.sent(), [{ path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'tool', source: 'unspecified', count: 1, failedCount: 0 }]);
   assert.equal(r.events(), 2 * (1 + refusals.length + 4) + 1, 'the local usage table still keeps every call, as on desktop');
 
   const before = r.requests.length;
@@ -298,8 +455,8 @@ test('usage reporting: Host sends the desktop bucket fields through one reporter
     { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'execution', source: 'user', count: 1, failedCount: undefined },
     { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'main-view', source: 'user', count: 1, failedCount: undefined },
     { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'panel', source: 'automatic', count: 1, failedCount: undefined },
-    { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'tool', source: 'user', count: 2, failedCount: 1 },
-    { path: '/api/plugins/plugin-ghost-org/usage-buckets', kind: 'tool', source: 'user', count: 1, failedCount: 0 },
+    { path: '/api/plugins/plugin-ghost-a/usage-buckets', kind: 'tool', source: 'unspecified', count: 2, failedCount: 1 },
+    { path: '/api/plugins/plugin-ghost-org/usage-buckets', kind: 'tool', source: 'unspecified', count: 1, failedCount: 0 },
   ]);
 
   const dropped: Array<[string, () => void, () => void]> = [

@@ -1,4 +1,5 @@
 import type { ReviewStartReceipt, ReviewStartTransaction } from '../../worker/opHandlers/reviewStartReceiptTx.js';
+import type { OrcaPeerCollabTxArgs, OrcaPeerCollabTxResult } from '../../worker/opHandlers/orcaPeerCollabTx.js';
 import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
@@ -40,6 +41,7 @@ export type DbTxName =
   | 'orca.cancelStaleTeams'
   | 'orca.archiveWorkersByTeam'
   | 'orca.reconcileInactiveTeamWorkersForLead'
+  | 'orcaPeerCollab.tx'
   | 'sessions.renameTitles'
   | 'sessions.setStatus'
   | 'sessions.setTerminalStatus'
@@ -151,6 +153,7 @@ export interface SessionTreeRehydrateArgs {
 }
 
 export interface ForkSessionArgs {
+  copyDeletedUserHeads?: boolean;
   sourceAnchorClientId?: string;
   sourceMessagesDigest?: string;
   sourceSessionId: string;
@@ -444,6 +447,7 @@ export interface MessageRewindUserAfterClearArgs {
   clientId: string;
   rewoundAt: number;
   discard?: boolean;
+  onlySteerUuid?: string;
 }
 
 export interface MessagePurgeRewoundSchedulerPromptsArgs {
@@ -544,6 +548,7 @@ export interface SessionImportShareSessionRow {
   effort: string;
   permissionMode: string;
   providerId: string | null;
+  agentDeviceId?: string;
   status: string;
   shareOriginId?: string;
   sdkSessionId: string | null;
@@ -1430,6 +1435,7 @@ export type DbTxArgsByName = {
   'message.insert': MessageInsertArgs;
   'message.updateContent': MessageUpdateContentArgs;
   'reviewStart.receipt': ReviewStartTransaction;
+  'orcaPeerCollab.tx': OrcaPeerCollabTxArgs;
   'message.leaseMutate': MessageLeaseMutateArgs;
   'message.rewindUserAfterClear': MessageRewindUserAfterClearArgs;
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
@@ -1558,6 +1564,7 @@ export type DbTxResultByName = {
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };
   'reviewStart.receipt': ReviewStartReceipt | null;
+  'orcaPeerCollab.tx': OrcaPeerCollabTxResult;
   'message.leaseMutate': { changes: number };
   'message.rewindUserAfterClear': { changes: number };
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
@@ -1646,6 +1653,7 @@ export type SessionImportTransactionArgs =
         mode: 'native' | 'handoff';
         originalCwd: string | null;
         requestId: string | null;
+        replaceInterrupted?: boolean;
       };
     }
   | {
@@ -1671,6 +1679,7 @@ export type SessionImportTransactionArgs =
       mode?: 'native' | 'handoff';
       issue: string | null;
       unhide: boolean;
+      source?: string;
       sessionPatch?: {
         sdkSessionId?: string | null;
         workingDir?: string;

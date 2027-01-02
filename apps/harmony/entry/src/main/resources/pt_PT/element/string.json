@@ -241,6 +241,10 @@
       "value": "Parar"
     },
     {
+      "name": "stopping",
+      "value": "A parar…"
+    },
+    {
       "name": "resume",
       "value": "Retomar a fila"
     },
@@ -2508,6 +2512,14 @@
       "value": "A aguardar confirmação de entrega"
     },
     {
+      "name": "feedback_stop_not_delivered",
+      "value": "Não foi possível enviar a paragem para o computador. A tarefa ainda pode estar em execução."
+    },
+    {
+      "name": "feedback_request_closed",
+      "value": "Este pedido expirou ou foi tratado noutro dispositivo"
+    },
+    {
       "name": "feedback_send_not_received",
       "value": "O computador ainda não recebeu a mensagem original"
     },
@@ -3294,6 +3306,10 @@
     {
       "name": "guest_stop_sharing",
       "value": "Parar partilha"
+    },
+    {
+      "name": "guest_switch_discard",
+      "value": "Ao abrir outra tarefa, perderá o rascunho e os anexos. Continuar?"
     },
     {
       "name": "guest_leave_confirm",

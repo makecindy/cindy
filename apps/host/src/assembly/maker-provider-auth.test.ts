@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -38,6 +38,8 @@ import { createCredentialStore } from '../credentials/store.mjs';
 import { createCustomProvider, getCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import { setCodexAppliedCustomProviderRoutes } from '../../../desktop/src/main/maker-host/codex-custom-provider-route.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { closeCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-proxy-bridge.js';
+import type { PtySpawnFn } from '../../../desktop/src/main/terminal/ptyFactory.js';
 import { createHostProviderConfig } from '../agent/provider-config.js';
 import { createProviderSettingsQueues } from '../ipc-bindings/provider-custom.js';
 import { hostAssemblySources } from './wiring/index.js';
@@ -62,6 +64,7 @@ interface FixtureState {
   committed?: () => void;
   beforeWrite?: () => void;
   open?: (url: string) => void;
+  terminal?: PtySpawnFn;
   intercept?: (input: { args: unknown[] }) => void;
 }
 
@@ -131,6 +134,7 @@ async function fixture(t: TestContext) {
     keyPromise: Promise.resolve(Buffer.alloc(16, 7)) } as Parameters<typeof createCredentialStore>[0]);
   const providerConfig = createHostProviderConfig({
     ownerId: 'owner', profileDir: profile, openExternal: async () => deny(), isProfileHeld: () => state.held,
+    getPiBinary: () => process.execPath, spawnPiTerminal: (...args) => (state.terminal ?? deny)(...args),
     credentials: { ...store, write(key, value, guard) {
       state.beforeWrite?.();
       store.write(key, value, guard);
@@ -157,6 +161,7 @@ async function fixture(t: TestContext) {
     assertHostIpcWritable: lease.assertCurrent, captureWave4: owners.capture,
     hostProviderSettings: { broadcastProviderChanged() { state.changes++; },
       providerSettingsQueues: createProviderSettingsQueues(), withAvailabilityPolicyMutation: (_: string, run: () => unknown) => run(),
+      stageClearRemoteProviderAccess: () => () => true,
       broadcastReferenceModelPricingChanged() {} },
     hostProviderGroups: { readProviderGroup: () => null }, hostLog: { warn() {} },
   };
@@ -667,6 +672,31 @@ test('OAuth import requires fresh confirmation from the logout window for the sa
   assert.equal(f.connected(), true);
 });
 
+test('Codex OAuth distinguishes unavailable CLI, failed retries and cancellation in the original window', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  const id = 'openai-extra';
+  await createCustomProvider({ id, name: 'Extra account', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', wireProtocol: 'openai-responses', models: [] } } });
+  await f.providerConfig.list({ migrate: false });
+  const attempt = () => a.send(login, [id, { ownerId: randomUUID() }]);
+  const unavailable = await attempt();
+  let reason = 'login_failed';
+  t.mock.method(f.providerConfig.codexAccounts, 'loginCodexAccount', async () => ({ ok: false, reason }));
+  const failed = await attempt();
+  reason = 'invalid_account';
+  const invalid = await attempt();
+  reason = 'login_cancelled';
+  const cancelled = await attempt();
+  assert.deepEqual([unavailable, failed, invalid, cancelled], [
+    { ok: false, reason: 'login_failed' },
+    { ok: false, reason: 'login_failed' },
+    { ok: false, reason: 'login_failed' },
+    { ok: false, reason: 'login_cancelled' },
+  ]);
+  assert.equal(f.state.changes, 0);
+});
+
 test('OAuth import rolls back Codex credentials when the capabilities transaction fails', async t => {
   const f = await fixture(t);
   const a = f.openWindow('main');
@@ -693,6 +723,35 @@ test('OAuth import rolls back Codex credentials when the capabilities transactio
   assert.deepEqual(await a.send(login, [id]), { ok: true });
   assert.equal(credentials, 1);
   assert.equal(f.state.changes, 1);
+});
+
+test('a ChatGPT connection still signing in when Cindy switches accounts and its window closes is stopped', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  const id = 'openai-test';
+  await createCustomProvider({ id, name: 'Synthetic account', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', wireProtocol: 'openai-responses',
+      models: [{ id: 'test-model', name: 'Test' }] } } });
+  await f.providerConfig.list({ migrate: false });
+  const started = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  t.mock.method(f.providerConfig.codexAccounts, 'loginCodexAccount', async (
+    ...[, , , options]: Parameters<typeof f.providerConfig.codexAccounts.loginCodexAccount>
+  ) => {
+    options?.signal?.addEventListener('abort', () => stopped.resolve(), { once: true });
+    started.resolve();
+    await stopped.promise;
+    return { ok: false, reason: 'login_cancelled' };
+  });
+  const signingIn = a.send(login, [id]).catch(() => undefined);
+  await started.promise;
+  t.after(() => { commitVolatileAppSession('cloud', 'owner', true); });
+
+  commitVolatileAppSession('cloud', 'someone-else', true);
+  a.close();
+
+  await stopped.promise;
+  await signingIn;
 });
 
 test('OAuth import rechecks admission inside the credential writer', async t => {
@@ -815,3 +874,163 @@ for (const channel of [pick, confirm, login, stop, logout]) {
     });
   }
 }
+
+const ULTRA = 'google-ai-ultra';
+const consent = 'https://accounts.google.com/o/oauth2/v2/auth?state=synthetic';
+const ultraCredential = (account: string) => ({ type: 'oauth', access: `access-${account}`, refresh: `refresh-${account}`,
+  expires: Date.now() + 3_600_000, dpopKey: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y', d: 'd' } });
+
+async function ultraFixture(t: TestContext) {
+  t.after(closeCliProxyBridge);
+  const f = await fixture(t);
+  const store = ownerScopedUserDataPath('credentials', 'pi-google-ai-ultra');
+  const opened: string[] = [];
+  f.state.open = url => { opened.push(url); };
+  const terminals: Array<{ args: string[]; cwd: string; killed: boolean; say(text: string): void; exit(code: number): void }> = [];
+  let started = Promise.withResolvers<typeof terminals[number]>();
+  f.state.terminal = ((_binary: string, args: string[], options: { cwd: string }) => {
+    let output = (_: string) => {}, exited = (_: { exitCode: number }) => {};
+    const terminal = { args, cwd: options.cwd, killed: false, say: (text: string) => output(text), exit: (exitCode: number) => exited({ exitCode }) };
+    terminals.push(terminal);
+    started.resolve(terminal);
+    started = Promise.withResolvers();
+    return {
+      onData(handler: typeof output) { output = handler; return { dispose() { output = () => {}; } }; },
+      onExit(handler: typeof exited) { exited = handler; return { dispose() { exited = () => {}; } }; },
+      kill() { terminal.killed = true; },
+    };
+  }) as unknown as PtySpawnFn;
+  const window = f.openWindow('main');
+  return {
+    ...f, window, store, opened, terminals,
+    begin(args: unknown[] = [ULTRA]) {
+      const terminal = started.promise;
+      return { terminal, done: window.send(login, args) };
+    },
+    async signIn(account: string) {
+      const { terminal, done } = this.begin();
+      const pi = await terminal;
+      pi.say(consent + '\r\n');
+      await fs.writeFile(path.join(pi.cwd, 'auth.json'), JSON.stringify({ [ULTRA]: ultraCredential(account) }));
+      pi.exit(0);
+      return done;
+    },
+    view: async () => (await f.providerConfig.publicViewsReadOnly()).find(row => row.id === ULTRA)!,
+    async saved() {
+      const files: string[] = await fs.readdir(store).catch(() => []);
+      if (!files.includes('current')) return { account: null, files: files.length };
+      const { [ULTRA]: entry, ...others } = JSON.parse(await fs.readFile(path.join(store, await fs.readFile(path.join(store, 'current'), 'utf8'), 'auth.json'), 'utf8'));
+      return { account: entry.access.slice('access-'.length), files: files.length, ...others };
+    },
+  };
+}
+
+test('Google AI Ultra signs in, is replaced and signs out from the settings window', { timeout: 30_000 }, async t => {
+  const f = await ultraFixture(t);
+  const savedWhenAsked: boolean[] = [];
+  f.state.afterRoute = (_channel, result) => {
+    if (result && typeof result === 'object' && 'ready' in result) savedWhenAsked.push(existsSync(path.join(f.store, 'current')));
+    return undefined;
+  };
+  assert.equal((await f.view()).connected, false);
+  assert.deepEqual(await f.signIn('first'), { ok: true });
+  assert.deepEqual(f.opened, [consent]);
+  assert.deepEqual(savedWhenAsked, [false]);
+  assert.deepEqual(f.terminals[0]!.args, ['auth', 'login', ULTRA, '--no-browser']);
+  assert.equal((await f.view()).connected, true);
+  assert.deepEqual(await f.saved(), { account: 'first', files: 2 });
+  assert.equal(f.state.changes, 1);
+
+  const failed = f.begin();
+  (await failed.terminal).exit(1);
+  assert.deepEqual(await failed.done, { ok: false, reason: 'pi_login_failed' });
+  assert.deepEqual(await f.saved(), { account: 'first', files: 2 });
+
+  assert.deepEqual(await f.signIn('second'), { ok: true });
+  assert.deepEqual(await f.saved(), { account: 'second', files: 2 });
+  assert.deepEqual(await f.window.send(logout, [ULTRA, getActiveDataOwnerPushStamp()]), { ok: true });
+  assert.equal((await f.view()).connected, false);
+  assert.deepEqual(await f.saved(), { account: null, files: 0 });
+});
+
+test('cancelling a Google AI Ultra sign-in stops Pi and keeps the saved one', { timeout: 30_000 }, async t => {
+  const f = await ultraFixture(t);
+  await f.signIn('kept');
+  const { terminal, done } = f.begin();
+  const pi = await terminal;
+  pi.say(consent + '\n');
+  assert.deepEqual(await f.window.send(stop, [ULTRA]), { ok: true });
+  assert.deepEqual(await done, { ok: false, reason: 'login_cancelled' });
+  assert.equal(pi.killed, true);
+  assert.deepEqual(await f.saved(), { account: 'kept', files: 2 });
+
+  const ultra = f.providerConfig.piGoogleAiUltra;
+  const mocked = t.mock.method(ultra, 'login', async () => {
+    await f.window.send(stop, [ULTRA]);
+    return { ok: false, reason: 'pi_upgrade_required' };
+  });
+  assert.deepEqual(await f.window.send(login, [ULTRA]), { ok: false, reason: 'login_cancelled' });
+  mocked.mock.restore();
+  assert.deepEqual(await f.signIn('next'), { ok: true });
+});
+
+test('a Google AI Ultra sign-in that loses the profile is not saved', { timeout: 30_000 }, async t => {
+  const f = await ultraFixture(t);
+  await f.signIn('kept');
+  const inFlight = t.mock.method(f.providerConfig.piGoogleAiUltra, 'login');
+  const { terminal, done } = f.begin();
+  const pi = await terminal;
+  pi.say(consent + '\n');
+  await fs.writeFile(path.join(pi.cwd, 'auth.json'), JSON.stringify({ [ULTRA]: ultraCredential('late') }));
+  f.changeHold();
+  pi.exit(0);
+  await done.then(result => assert.equal(result.ok, false), () => {});
+  assert.equal(inFlight.mock.callCount(), 1);
+  assert.equal((await inFlight.mock.calls[0]!.result)?.ok, false);
+  inFlight.mock.restore();
+  f.changeHold();
+  assert.deepEqual(await f.saved(), { account: 'kept', files: 2 });
+
+  const stopped = f.begin();
+  const stoppedPi = await stopped.terminal;
+  await f.providerConfig.cancelLogins();
+  assert.equal(stoppedPi.killed, true);
+  assert.equal((await stopped.done).ok, false);
+
+  const ultra = f.providerConfig.piGoogleAiUltra, run = ultra.login;
+  t.mock.method(ultra, 'login', async (...args: Parameters<typeof run>) => {
+    const result = await run(...args);
+    f.changeHold();
+    return result;
+  });
+  await f.signIn('late').then(result => assert.equal(result.ok, false), () => {});
+  f.changeHold();
+  assert.deepEqual(await f.saved(), { account: 'kept', files: 2 });
+});
+
+test('the Pi sign-in on this computer is imported only for Google AI Ultra', { timeout: 30_000 }, async t => {
+  const f = await ultraFixture(t);
+  const pi = path.join(path.dirname(f.file), 'pi-agent'), source = path.join(pi, 'auth.json');
+  const saved = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = pi;
+  t.after(() => { if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = saved; });
+  const local = { ownerId: 'wizard', method: 'local' };
+  assert.deepEqual(await f.window.send(login, [ULTRA, local]), { ok: false, reason: 'pi_local_login_unavailable' });
+  await fs.mkdir(pi);
+  const contents = JSON.stringify({ [ULTRA]: ultraCredential('mine'), another: { type: 'api_key', key: 'synthetic' } });
+  await fs.writeFile(source, contents);
+  assert.equal(f.providerConfig.piGoogleAiUltra.hasLocalLogin(), true);
+  await assert.rejects(f.window.send(login, [ULTRA, { method: 'local' }]), { code: 'PERMISSION_DENIED' });
+  await createCustomProvider({ id: 'openai-local', name: 'Synthetic account', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', wireProtocol: 'openai-responses', models: [] } } });
+  await f.providerConfig.list({ migrate: false });
+  await assert.rejects(f.window.send(login, ['openai-local', local]), { code: 'PERMISSION_DENIED' });
+  const ultra = f.providerConfig.piGoogleAiUltra;
+  assert.deepEqual(await ultra.login(() => true, undefined, 'local', async () => ultra.cancelLogin()), { ok: false, reason: 'login_cancelled' });
+  assert.deepEqual(await f.saved(), { account: null, files: 0 });
+  assert.deepEqual(await f.window.send(login, [ULTRA, local]), { ok: true });
+  assert.deepEqual(await f.saved(), { account: 'mine', files: 2 });
+  assert.equal(await fs.readFile(source, 'utf8'), contents);
+  assert.deepEqual(f.terminals, []);
+  assert.deepEqual(f.opened, []);
+});

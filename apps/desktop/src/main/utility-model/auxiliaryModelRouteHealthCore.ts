@@ -20,6 +20,7 @@ export interface AuxiliaryModelRouteHealthPorts {
 
 const RETRY_AFTER_MS = 60_000;
 const NOTICE_COOLDOWN_MS = 30 * 60_000;
+const STALE_MONITORING_MS = 30 * 60_000;
 type Route = {
   outcomes: boolean[];
   pauseOutcomes: boolean[];
@@ -67,17 +68,35 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     return ref ?? JSON.stringify([providerId, model]);
   }
 
+  function isStaleHealthyRoute(route: Route): boolean {
+    const latest = route.latest;
+    if (!latest || (latest.status !== 'monitoring' && latest.status !== 'recovered')) return false;
+    if (route.outcomes[route.outcomes.length - 1] !== true) return false;
+    return Date.now() - latest.lastErrorAt >= STALE_MONITORING_MS;
+  }
+
   function currentRoute(id: string) {
     const state = scopedRoutes();
     const route = state.get(id);
-    if (route?.stillCurrent && !route.stillCurrent()) {
+    if (!route) return undefined;
+    if (route.stillCurrent && !route.stillCurrent()) {
       state.delete(id);
       if (dismissedSessions.size && ports.getEffectiveChain().refs.includes(id)) dismissedSessions.clear();
       for (const [sessionId, { rows }] of conversations) {
         if (rows.some(row => row.auxiliaryRef === id)) clearConversation(sessionId);
       }
-      if (route.latest) broadcast?.(MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, { ...route.latest, removed: true });
+      if (route.latest) broadcast?.(MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, { ...route.latest, upstreamMessage: undefined, removed: true });
       return undefined;
+    }
+    if (isStaleHealthyRoute(route)) {
+      const expired = route.latest!;
+      route.latest = undefined;
+      route.message = undefined;
+      route.messageSession = undefined;
+      for (const [sessionId, { rows }] of conversations) {
+        if (rows.some(row => row.auxiliaryRef === id)) clearConversation(sessionId);
+      }
+      broadcast?.(MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, { ...expired, upstreamMessage: undefined, removed: true });
     }
     return route;
   }
@@ -95,7 +114,11 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     return false;
   }
 
-  function observe(providerId: string, model: string, failure: UtilityTextAttempt | undefined, switchedToBackup: boolean, sessionId?: string, auxiliaryRef?: string, stillCurrent?: () => boolean, sequence = Infinity) {
+  function observe(
+    providerId: string, model: string, failure: UtilityTextAttempt | undefined, switchedToBackup: boolean,
+    sessionId?: string, auxiliaryRef?: string,
+    { stillCurrent, sequence = Infinity, retested = false }: { stillCurrent?: () => boolean; sequence?: number; retested?: boolean } = {},
+  ) {
     if (!providerId || !model) return;
     const id = key(providerId, model, auxiliaryRef);
     const state = scopedRoutes();
@@ -118,6 +141,13 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     if (!failure && !previous) return;
     const reason = failure ? auxiliaryFailureReason(failure) : previous!.reason;
     const failures = route.outcomes.filter(ok => !ok).length;
+    if (!failure && failures === 0 && (previous?.status === 'monitoring' || previous?.status === 'recovered')) {
+      route.latest = undefined;
+      route.message = undefined;
+      route.messageSession = undefined;
+      broadcast?.(MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, { ...previous, upstreamMessage: undefined, removed: true });
+      return;
+    }
     const pauseFailures = route.pauseOutcomes.filter(ok => !ok).length;
     const deterministic = ['quota', 'permission_denied', 'not_authenticated', 'api_key_missing', 'endpoint_missing', 'model_unavailable', 'unsupported_transport'].includes(reason);
     const now = Date.now();
@@ -129,7 +159,7 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
         if (previous?.status !== 'isolated') route.pausedAfterRequest = requestSequence;
         route.retryAt = now + RETRY_AFTER_MS;
       } else if (failures >= 3) status = 'warning';
-    } else if (previous?.status === 'warning' && failures >= 3) {
+    } else if (!retested && previous?.status === 'warning' && failures >= 3) {
       status = 'warning';
     } else if (previous?.status === 'isolated' || previous?.status === 'warning') {
       status = 'recovered';
@@ -232,7 +262,7 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
   }
 
   function preflightFailure(attempt: UtilityTextAttempt) {
-    return attempt.status === 'skipped' && !attempt.paused &&
+    return attempt.status === 'skipped' && !attempt.paused && !attempt.incompatibleInput &&
       (transientPreparationFailure(attempt) || ['not_authenticated', 'api_key_missing', 'endpoint_missing', 'model_unavailable', 'unsupported_transport'].includes(attempt.reason));
   }
 
@@ -260,14 +290,20 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
   }
 
   function recordRouteResult(result: UtilityTextResult, options?: AuxiliaryModelHealthOptions, sequence?: number): void {
+    const chain = ports.getEffectiveChain();
     for (const attempt of result.attempts ?? []) {
       const switched = result.ok && key(attempt.providerId, attempt.model, attempt.auxiliaryRef) !== key(result.providerId, result.model, result.auxiliaryRef);
       if (attempt.outputRejected && options?.operation !== 'prompt-prediction') continue;
       if (attempt.status === 'failed' || preflightFailure(attempt)) {
-        observe(attempt.providerId, attempt.model, attempt.outputRejected ? undefined : attempt, switched, options?.sessionId, attempt.auxiliaryRef, options?.routeGuards?.get(attempt.auxiliaryRef ?? ''), sequence);
+        if (chain.source === 'auto' && attempt.status === 'skipped' && attempt.reason === 'model_unavailable') continue;
+        observe(attempt.providerId, attempt.model, attempt.outputRejected ? undefined : attempt, switched, options?.sessionId, attempt.auxiliaryRef, {
+          stillCurrent: options?.routeGuards?.get(attempt.auxiliaryRef ?? ''), sequence,
+        });
       }
     }
-    if (result.ok) observe(result.providerId, result.model, undefined, false, options?.sessionId, result.auxiliaryRef, options?.routeGuards?.get(result.auxiliaryRef ?? ''), sequence);
+    if (result.ok) observe(result.providerId, result.model, undefined, false, options?.sessionId, result.auxiliaryRef, {
+      stillCurrent: options?.routeGuards?.get(result.auxiliaryRef ?? ''), sequence,
+    });
   }
 
   function recordAuxiliaryModelResult(result: UtilityTextResult, options?: AuxiliaryModelHealthOptions, sequence?: number): void {
@@ -282,9 +318,18 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
 
   function recoverTestedAuxiliaryRoutes(refs: readonly string[]): void {
     for (const ref of refs) {
-      const latest = currentRoute(ref)?.latest;
-      if (latest && (latest.status === 'isolated' || latest.status === 'warning')) {
-        observe(latest.providerId, latest.model, undefined, false, latest.sessionId, ref);
+      const route = currentRoute(ref);
+      const latest = route?.latest;
+      if (!latest) continue;
+      if (latest.status === 'isolated' || latest.status === 'warning') {
+        observe(latest.providerId, latest.model, undefined, false, latest.sessionId, ref, { retested: true });
+      } else if (latest.status === 'monitoring' || latest.status === 'recovered') {
+        route.outcomes = [true];
+        route.pauseOutcomes = [true];
+        route.latest = undefined;
+        route.message = undefined;
+        route.messageSession = undefined;
+        broadcast?.(MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, { ...latest, upstreamMessage: undefined, removed: true });
       }
     }
   }

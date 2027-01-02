@@ -104,7 +104,12 @@ export struct HomeManagementPage {
         this.scheduleDir=f?.workingDir||'';this.scheduleModel=f?.model||'';
         this.layer='schedule';
       }else if(action==='history'){this.rows=await s.scheduleAction(action,r.id);this.layer='history';}
-      else if(await this.confirm(this.labels(action),r.title)){await s.scheduleAction(action,r.id);this.rows=await s.list();}
+      else if(await this.confirm(this.labels(action),r.title)){
+        const before=this.rows;
+        this.rows=s.scheduleRowsAfter(before,action,r.id);
+        try{await s.scheduleAction(action,r.id);}catch(error){this.rows=before;throw error as Error;}
+        this.rows=await s.list();
+      }
       return;
     }
     if(this.kind==='plugins' && await this.confirm(this.labels(action),r.title)){

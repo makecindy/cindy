@@ -115,6 +115,9 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       && (value.retryStatus === true || accountIdValid(value.retryStatus))) {
       return { action: 'read', providerId, retryStatus: value.retryStatus };
     }
+    if (localSettings && providerId === 'openai' && value.configuredOnly === true && value.forceRefresh !== true) {
+      return { action: 'read', providerId, configuredOnly: true };
+    }
     return {
       action: 'read',
       providerId,
@@ -151,7 +154,10 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
     return { action: 'accept-sign-in', providerId, accountId, previousIdentity, signedInIdentity };
   }
   if (value.action === 'login' && accountIdValid(accountId) && validLoginKey)
-    return { action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId) };
+    return {
+      action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId),
+      ...(localSettings ? {} : { canConfirmSignIn: false }),
+    };
   if (value.action === 'token-login' && accountIdValid(accountId) && validLoginKey)
     return { action: 'token-login', providerId, accountId, loginKey };
   if (value.action === 'token-remove' && accountIdValid(accountId))

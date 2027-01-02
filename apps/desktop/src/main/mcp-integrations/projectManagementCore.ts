@@ -1,8 +1,8 @@
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
-import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { collapseWorktreeDirForGrouping } from '@cindy/maker-shared/worktree-paths';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
@@ -13,9 +13,10 @@ import { tryGetDbClient } from '../localDb/client/current.js';
 import { listRecentWorkdirs, listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
 import { listProjectAliases, upsertProjectAlias } from '../localDb/ipc/projectAliasesCore.js';
 import { botSessionLinks, recentWorkdirs, sessionImports, sessions } from '../localDb/schema.js';
+import { ordinaryTaskSourceFilter } from '../localDb/sessionVisibility.js';
 import { inspectSidebarHiddenProjectKeys, loadSidebarSettingsSnapshot, setLocalProjectHidden } from '../sidebarSettingsStoreCore.js';
 import { projectKeyComparisonKey } from '../../shared/projectKeys.js';
-import { workingDirEquals } from '../../shared/workingDir.js';
+import { isWindowsPathLike, normalizeWorkingDirForStorage, workingDirComparisonKey, workingDirEquals } from '../../shared/workingDir.js';
 import type { ProjectsRootState } from '../../shared/projectsRoot.js';
 import { readProjectsRootDirectory } from '../projects-root-settings.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -37,6 +38,21 @@ function unavailableWorkspace(stage: 'capture' | 'recheck' | 'validate') {
   if (now >= nextWorkspaceWarning) {
     nextWorkspaceWarning = now + 60_000;
     log.warn('Buddy project lookup failed', { stage, code: 'WORKSPACE_UNAVAILABLE' });
+  }
+  return null;
+}
+
+let nextWorktreeWarning = 0;
+
+function unavailableWorktree(error: unknown) {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+  const now = Date.now();
+  if (now >= nextWorktreeWarning) {
+    nextWorktreeWarning = now + 60_000;
+    log.warn('Worktree realpath failed', {
+      code: code === 'EIO' || code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' ? code : 'UNKNOWN',
+    });
   }
   return null;
 }
@@ -80,14 +96,16 @@ async function readSessionPlacement(sessionId: string) {
   )
     throw new Error('Active account changed');
   if (!row) throw new Error('Calling task unavailable');
+  const projectDir =
+    row.workspaceKind === 'dialogue'
+      ? null
+      : (row.projectDir ??
+        (row.workingDir ? collapseWorktreeDirForGrouping(row.workingDir) : null));
   return {
-    projectDir:
-      row.workspaceKind === 'dialogue'
-        ? null
-        : (row.projectDir ??
-          (row.workingDir ? collapseWorktreeDirForGrouping(row.workingDir) : null)),
+    projectDir,
     buddyProject,
-    canInheritImport: !!row.projectDir && row.hiddenAt == null && row.status !== 'deleted' && !row.remoteHostId,
+    canInheritImport:
+      !!projectDir && row.hiddenAt == null && row.status !== 'deleted' && !row.remoteHostId,
     workspaceKind: row.workspaceKind,
     remoteHostId: row.remoteHostId,
   };
@@ -121,13 +139,85 @@ async function requireProjectPath(
   const rows = await registeredProjectRows(context);
   context.assertCurrent();
   const match = rows.find((row) => identity(row.path) === identity(directory));
-  if (!match && mode === 'inherited' && await hasImportedProject(context, directory)) return directory;
+  if (!match && mode === 'inherited' && (
+    await hasImportedProject(context, directory) || await hasVisibleLocalProjectSession(context, directory)
+  )) return directory;
   if (!match)
     throwIpcError(
       'NOT_FOUND',
       'Project is not registered. Use list_projects to find it or create_project to add it.',
     );
   return match.path;
+}
+
+const WORKTREE_GROUPING_CONTAINERS: readonly (readonly string[])[] = [
+  ['.cindy-worktrees'],
+  ['.xdt-worktrees'],
+  ['.worktrees'],
+  ['.claude', 'worktrees'],
+];
+
+function normalizedWorkingDirSqlColumn(
+  column: SQL | typeof sessions.workingDir | typeof sessions.projectDir,
+  windows: boolean,
+): SQL {
+  if (!windows) return sql`${column}`;
+  const slashed = sql`replace(${column}, ${'\\'}, '/')`;
+  return sql`CASE
+    WHEN substr(${slashed}, 1, 8) = '//?/UNC/' THEN '//' || substr(${slashed}, 9)
+    WHEN substr(${slashed}, 1, 4) = '//?/' THEN substr(${slashed}, 5)
+    ELSE ${slashed}
+  END`;
+}
+
+function worktreeSuffixSqlMatches(suffix: SQL): SQL {
+  const matchContainer = (segments: readonly string[]): SQL => {
+    const [head, ...rest] = segments;
+    const prefix = `${head}/`;
+    const headMatch = sql`substr(${suffix}, 1, ${prefix.length}) = ${prefix}`;
+    const afterHead = sql`ltrim(substr(${suffix}, ${prefix.length + 1}), '/')`;
+    if (rest.length === 0) return sql`(${headMatch} AND ${afterHead} <> '')`;
+    const tailPrefix = `${rest[0]}/`;
+    return sql`(${headMatch} AND substr(${afterHead}, 1, ${tailPrefix.length}) = ${tailPrefix} AND ltrim(substr(${afterHead}, ${tailPrefix.length + 1}), '/') <> '')`;
+  };
+  return or(...WORKTREE_GROUPING_CONTAINERS.map(matchContainer))!;
+}
+
+function workingDirSqlEquals(
+  column: SQL | typeof sessions.workingDir | typeof sessions.projectDir,
+  directory: string,
+): SQL {
+  const windows = process.platform === 'win32';
+  const key = workingDirComparisonKey(directory, { windows });
+  if (key === null) return sql`0 = 1`;
+  if (!windows || !isWindowsPathLike(key)) {
+    if (key === '/') return sql`(length(${column}) > 0 AND rtrim(${column}, '/') = '')`;
+    return sql`rtrim(${column}, '/') = ${key}`;
+  }
+  const stripped = normalizedWorkingDirSqlColumn(column, true);
+  if (/^[a-z]:\/$/.test(key)) {
+    return sql`(cindy_unicode_lower(rtrim(${stripped}, '/')) = ${key.slice(0, 2)} AND substr(${stripped}, 3, 1) = '/')`;
+  }
+  return sql`cindy_unicode_lower(rtrim(${stripped}, '/')) = ${key}`;
+}
+
+function workingDirSqlGroupsToProject(
+  column: SQL | typeof sessions.workingDir | typeof sessions.projectDir,
+  directory: string,
+): SQL {
+  const windows = process.platform === 'win32';
+  const normalized = normalizeWorkingDirForStorage(directory);
+  const key = workingDirComparisonKey(directory, { windows });
+  if (normalized === null || key === null) return sql`0 = 1`;
+  if (collapseWorktreeDirForGrouping(normalized) !== normalized) {
+    return column === sessions.projectDir ? workingDirSqlEquals(column, directory) : sql`0 = 1`;
+  }
+  const isWin = windows && isWindowsPathLike(key);
+  const target = isWin ? sql`cindy_unicode_lower(${normalizedWorkingDirSqlColumn(column, true)})` : sql`${column}`;
+  const prefix = key.endsWith('/') ? key : `${key}/`;
+  const remainder = sql`ltrim(substr(${target}, length(${prefix}) + 1), '/')`;
+  const worktreeMatch = sql`(substr(${target}, 1, length(${prefix})) = ${prefix} AND ${worktreeSuffixSqlMatches(remainder)})`;
+  return or(workingDirSqlEquals(column, directory), worktreeMatch)!;
 }
 
 async function hasImportedProject(context: LocalProjectContext, directory: string) {
@@ -138,14 +228,61 @@ async function hasImportedProject(context: LocalProjectContext, directory: strin
     .from(sessions)
     .innerJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
     .where(and(
-      eq(sessions.workingDir, directory),
-      or(isNull(sessions.projectDir), eq(sessions.projectDir, directory)),
+      or(
+        isNull(sessions.projectDir),
+        workingDirSqlGroupsToProject(sessions.projectDir, logical.workingDir),
+      ),
+      or(
+        workingDirSqlEquals(sessions.workingDir, logical.workingDir),
+        workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
+      ),
       eq(sessions.workspaceKind, 'project'),
       isNull(sessions.remoteHostId),
       isNull(sessions.hiddenAt),
       ne(sessions.status, 'deleted'),
       ne(sessionImports.source, 'shared'),
       eq(sessionImports.status, 'ready'),
+    ))
+    .limit(1);
+  context.assertCurrent();
+  return !!match;
+}
+
+async function hasVisibleLocalProjectSession(context: LocalProjectContext, directory: string) {
+  const logical = validateLocalProjectDirectory(directory);
+  if (!logical.ok || !workingDirEquals(logical.workingDir, directory)) return false;
+  const teammateTask = sql`EXISTS (
+    SELECT 1 FROM bot_session_links task_link
+    JOIN bot_profiles task_bot ON task_bot.id = task_link.bot_id
+    WHERE task_link.session_id = ${sessions.id} AND task_link.role IN ('routine', 'channel', 'group')
+      AND task_bot.status <> 'deleting' AND (task_bot.hidden_at IS NULL OR task_bot.hidden_at = 0)
+  )`;
+  const [match] = await context.client.drizzle
+    .select({ id: sessions.id })
+    .from(sessions)
+    .leftJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
+    .where(and(
+      or(
+        workingDirSqlGroupsToProject(sessions.projectDir, logical.workingDir),
+        and(
+          isNull(sessions.projectDir),
+          workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
+        ),
+      ),
+      eq(sessions.workspaceKind, 'project'),
+      isNull(sessions.remoteHostId),
+      isNull(sessions.hiddenAt),
+      inArray(sessions.status, ['active', 'archived']),
+      or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+      isNull(sessions.orcaRemoteLead),
+      or(
+        ordinaryTaskSourceFilter(),
+        and(eq(sessions.source, 'bot'), teammateTask),
+      ),
+      or(
+        and(isNull(sessionImports.sessionId), ne(sessions.source, 'shared')),
+        and(ne(sessionImports.source, 'shared'), eq(sessionImports.status, 'ready')),
+      ),
     ))
     .limit(1);
   context.assertCurrent();
@@ -164,17 +301,27 @@ async function nearestVisibleProject(
   const keys = mode === 'preview' ? inspectSidebarHiddenProjectKeys() : loadSidebarSettingsSnapshot().hiddenProjectKeys;
   const hidden = keys && new Set(keys.map(key => projectKeyComparisonKey(key, process.platform)));
   const requested = path.normalize(workingDir);
+  const grouped = collapseWorktreeDirForGrouping(requested);
   for (let directory = requested; ;) {
     const match = rows.find((row) => workingDirEquals(row.path, directory));
-    const imported = !match && mode !== 'registered' && directory === requested &&
-      !hidden?.has(identity(workingDir)) && await hasImportedProject(context, workingDir);
-    if (match || imported) {
+    const candidate = match?.path ?? (directory === requested ? workingDir : normalizeWorkingDirForStorage(directory) ?? directory);
+    const existingProject = !match && mode !== 'registered' && (directory === requested || workingDirEquals(directory, grouped)) &&
+      !hidden?.has(identity(candidate)) && (
+        await hasImportedProject(context, candidate) ||
+        await hasVisibleLocalProjectSession(context, candidate)
+      );
+    if (match || existingProject) {
       if (!hidden) throwIpcError('PRECONDITION_FAILED', 'Sidebar project visibility is not available yet');
-      const candidate = match?.path ?? workingDir;
       if (!hidden.has(identity(candidate))) {
         const checked = await validateExistingLocalProjectDirectory(candidate).catch(() => null);
         context.assertCurrent();
-        if (checked?.ok) return candidate;
+        if (checked?.ok) {
+          if (match || directory === requested) return candidate;
+          const expected = path.join(checked.workingDir, path.relative(directory, requested));
+          const actual = await realpath(requested).catch(unavailableWorktree);
+          context.assertCurrent();
+          if (workingDirEquals(actual, expected)) return candidate;
+        }
       }
     }
     const parent = path.dirname(directory);
@@ -322,6 +469,17 @@ export async function registeredTaskProject(dir: string): Promise<string | null>
   if (result.ok) return result.projectDir;
   if (result.errorCode === 'NOT_FOUND' || result.errorCode === 'INVALID_ARGS' || result.errorCode === 'NOT_A_DIRECTORY') return null;
   throw new Error(result.message);
+}
+
+export async function projectForMakerSession(
+  opts: { workingDir?: string; projectDir?: string | null; workspaceKind?: string; orcaRole?: string | null },
+  stage: 'bootstrap' | 'deferred',
+  workingDir = opts.workingDir,
+) {
+  if (!opts.orcaRole && opts.workspaceKind === 'project' && opts.projectDir === undefined && workingDir) {
+    return stage === 'deferred' ? {} : projectForUserTask(workingDir);
+  }
+  return projectForNewTask(workingDir, opts.projectDir);
 }
 
 export async function projectForNewTask(workingDir?: string, projectDir?: string | null) {

@@ -40,6 +40,21 @@ describe('ProductTurnWallClockTracker', () => {
     tracker.start('session-1', 6_000);
     expect(tracker.finish('session-1', 8_000)).toBe(2_000);
   });
+
+  it('cancels a pending continuation without discarding the active turn start for a paired finish', () => {
+    const tracker = new ProductTurnWallClockTracker();
+    expect(tracker.start('session-1', 1_000)).toBe(true);
+    tracker.preserveForContinuation('session-1');
+    tracker.cancelPendingContinuation('session-1');
+
+    expect(tracker.start('session-1', 600_000)).toBe(true);
+    expect(tracker.finish('session-1', 602_000)).toBe(2_000);
+
+    expect(tracker.start('session-2', 1_000)).toBe(true);
+    tracker.preserveForContinuation('session-2');
+    tracker.cancelPendingContinuation('session-2');
+    expect(tracker.finish('session-2', 4_500)).toBe(3_500);
+  });
 });
 
 describe('ProductTurnUsageTargetTracker', () => {

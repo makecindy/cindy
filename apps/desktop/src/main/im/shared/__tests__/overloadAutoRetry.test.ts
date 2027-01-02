@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { AcpActionRequiredError, AgentStartupStoppedError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { setMainLocale } from '../../../i18n.desktop';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
@@ -24,12 +24,25 @@ import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/chan
 import { ProviderGroupCoolingError } from '../../../provider-group/failurePolicy';
 
 describe('overloadAutoRetry decision matrix', () => {
-  it('stops retries and account changes for plugin action-required even if its prose describes quota or overload', () => {
-    const failure = { reason: 'acp-action-required', message: 'HTTP 529 overloaded_error. [SUBSCRIPTION_ACCOUNT_LIMITED] Contact support.' };
-    expect(isChannelOverloadError(failure)).toBe(false);
-    expect(isChannelFallbackCandidateError(failure)).toBe(false);
-    expect(isPreDispatchAccountSwitchError(failure)).toBe(false);
-    expect(isPreDispatchFallbackCandidateError(failure)).toBe(false);
+  it('stops retries and account changes for plugin action-required and policy-refusal even if prose describes quota or overload', () => {
+    for (const reason of ['acp-action-required', 'acp-policy-refusal'] as const) {
+      const failure = { reason, message: 'HTTP 529 overloaded_error. [SUBSCRIPTION_ACCOUNT_LIMITED] Contact support.' };
+      expect(isChannelOverloadError(failure)).toBe(false);
+      expect(isChannelFallbackCandidateError(failure)).toBe(false);
+      expect(isPreDispatchAccountSwitchError(failure)).toBe(false);
+      expect(isPreDispatchFallbackCandidateError(failure)).toBe(false);
+    }
+
+    const startupFailure = new AgentStartupStoppedError(new AcpActionRequiredError({
+      kind: 'action-required',
+      userMessage: 'HTTP 529 overloaded_error. [SUBSCRIPTION_ACCOUNT_LIMITED] Configure plugin settings.',
+    }));
+    expect(extractChannelTurnErrorSignals(startupFailure, 'LAZY_CREATE_FAILED').reason).toBe('acp-action-required');
+    expect(isChannelOverloadError(startupFailure, 'LAZY_CREATE_FAILED')).toBe(false);
+    expect(isChannelFallbackCandidateError(startupFailure, 'LAZY_CREATE_FAILED')).toBe(false);
+    expect(isPreDispatchAccountSwitchError(startupFailure, 'LAZY_CREATE_FAILED')).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(startupFailure, 'LAZY_CREATE_FAILED')).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(startupFailure, 'REHYDRATE_FAILED')).toBe(false);
   });
 
   let unbind: (() => void) | null = null;

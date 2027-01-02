@@ -171,7 +171,7 @@ describe('PluginIdleUpgradeCoordinator', () => {
   });
 
   function createCoordinator(overrides: {
-    syncGlobalBusy?: () => boolean;
+    syncGlobalBusy?: (activityOnly: boolean) => boolean;
     asyncGlobalBusy?: () => Promise<boolean>;
     pluginBusy?: (id: string) => boolean;
     pluginLastActivityAt?: (id: string) => number | null;
@@ -276,6 +276,19 @@ describe('PluginIdleUpgradeCoordinator', () => {
     coordinator.notifyOwnerChanged();
     expect(coordinator.pendingCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('allows ordinary updates during unrelated turns without allowing a default takeover in the same queue', async () => {
+    const { coordinator, drained } = createCoordinator({ syncGlobalBusy: activityOnly => !activityOnly });
+    const entry = { key: 'ordinary', ownerKey: 'owner-1', runtimeId: 'p1', statefulPlugin: true, label: 'p1', activityOnly: true };
+    const takeover = { ...entry, key: 'default', runtimeId: 'p2', statefulPlugin: false, activityOnly: false };
+    coordinator.defer(takeover);
+    coordinator.defer(entry);
+    await coordinator.tick();
+    expect(drained).toEqual([[entry]]);
+    expect(coordinator.evaluateSyncForCommit(entry, 'idle-drain')).toBeNull();
+    expect(coordinator.evaluateSyncForCommit(takeover, 'idle-drain')).toBe('global-tasks-busy');
+    coordinator.dispose();
   });
 
   it('drains only ready plugins while keeping recently-used or stateful plugins queued', async () => {

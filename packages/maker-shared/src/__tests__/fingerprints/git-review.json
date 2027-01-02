@@ -1,11 +1,21 @@
 {
   "git-review:branch-diff": "482675a7b05b1f1e",
+  "git-review:branch-diff:v2": "7a2eab28b67924e4",
   "git-review:commit-diff": "9f9fdef1a25ba6e8",
+  "git-review:commit-diff:v2": "bf7281ba4d1c1dac",
   "git-review:commits": "229299d99ec53535",
+  "git-review:commits:v2": "76ea0b0111f8b6fb",
   "git-review:file-diff": "fcee847eda9c850b",
+  "git-review:file-diff:v2": "0585fabf3a31a415",
   "git-review:get": "44cbd0e6737805ae",
+  "git-review:get:v2": "69073ab9a7e53298",
   "git-review:image-preview": "6ed2fe954be5c5a4",
+  "git-review:image-preview:v2": "329dc8fdf000e362",
   "git-review:markdown-preview": "d00d361fcf45e11b",
+  "git-review:markdown-preview:v2": "a6890afd73c10685",
   "git-review:open-target": "fbbebdfc13fe425b",
-  "git-review:summary": "9f40cfc142b047ea"
+  "git-review:open-target:v2": "ff9481f7f6b6d8cd",
+  "git-review:repos": "c2e48f8d57aee415",
+  "git-review:summary": "9f40cfc142b047ea",
+  "git-review:summary:v2": "44bc4c2b250e38dc"
 }

@@ -1,11 +1,12 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileDiff, FileStatus, ReviewFileDiffData, ReviewScope, ReviewStatus } from '../../../shared/gitReviewWire.js';
 import { matchInsidePaths, resolveRealTarget } from '../../device-link/deviceProfileBoundary.js';
 import {
-  createGuestReview, createGuestReviewVisibility, filterGuestReviewFileDiff, filterGuestReviewStatus, type GuestReviewPorts,
+  createGuestReview, createGuestReviewVisibility, filterGuestReviewFileDiff, filterGuestReviewStatus,
+  resolveGuestReviewScopeDir, type GuestReviewPorts,
 } from '../guestReviewCore.js';
 import type { GitReviewDeps } from '../types.js';
 
@@ -105,4 +106,100 @@ it('reads through the given dependencies each time and filters what they return'
   deps.readStatus = async () => ({ scope, files: [changed('private/note.txt')] }) as unknown as ReviewStatus;
   expect((await guarded.readStatus(scope)).files).toEqual([]);
   expect((await review.filterFileDiff({ scope, diff: null } as ReviewFileDiffData, { path: 'private/note.txt' })).diff).toBeNull();
+});
+
+describe('resolveGuestReviewScopeDir', () => {
+  const profileDir = 'C:\\Users\\alice\\AppData\\Roaming\\CindyGlobal';
+  const managedRoot = (owner: string) => `${profileDir}\\owners\\${owner}\\dialogues\\2026-12-27\\shared`;
+  const isOwnerAManagedWorkspace = (profile: string, dir: string) =>
+    profile === profileDir && dir.startsWith(`${profileDir}\\owners\\owner-a\\dialogues\\`);
+
+  it.each(['workingDir', 'telemetry'] as const)('widens to real repoRoot on Windows for a managed workspace subdirectory (%s)', async (source) => {
+    const repoRoot = managedRoot('owner-a');
+    const workingDir = `${repoRoot}\\task`;
+    const resolveRealPath = vi.fn(async (dir: string) => dir);
+    const resolveProfileDirs = vi.fn(async () => ['C:\\OtherProfile', profileDir]);
+    const isProfileWorkspaceDir = vi.fn(isOwnerAManagedWorkspace);
+
+    const resolved = await resolveGuestReviewScopeDir({ repoRoot, workingDir, source }, repoRoot, {
+      platform: 'win32', resolveRealPath, resolveProfileDirs, isProfileWorkspaceDir,
+    });
+
+    expect(resolved).toBe(repoRoot);
+    expect(resolveRealPath).toHaveBeenCalledWith(workingDir);
+    expect(resolveProfileDirs).toHaveBeenCalledTimes(1);
+    expect(isProfileWorkspaceDir).toHaveBeenCalledWith(profileDir, repoRoot);
+  });
+
+  it('keeps workingDir on Windows when the repository is not a managed workspace', async () => {
+    const repoRoot = 'C:\\Users\\alice\\code\\repo';
+    const workingDir = `${repoRoot}\\task`;
+    const resolveRealPath = vi.fn(async (dir: string) => dir);
+    const resolveProfileDirs = vi.fn(async () => [profileDir]);
+    const isProfileWorkspaceDir = vi.fn(isOwnerAManagedWorkspace);
+
+    const resolved = await resolveGuestReviewScopeDir({ repoRoot, workingDir, source: 'workingDir' }, repoRoot, {
+      platform: 'win32', resolveRealPath, resolveProfileDirs, isProfileWorkspaceDir,
+    });
+
+    expect(resolved).toBe(workingDir);
+    expect(isProfileWorkspaceDir).toHaveBeenCalledWith(profileDir, repoRoot);
+  });
+
+  it('keeps workingDir on Windows when the managed workspace belongs to another account', async () => {
+    const repoRoot = managedRoot('owner-b');
+    const workingDir = `${repoRoot}\\task`;
+    const resolveRealPath = vi.fn(async (dir: string) => dir);
+    const resolveProfileDirs = vi.fn(async () => [profileDir]);
+    const isProfileWorkspaceDir = vi.fn(isOwnerAManagedWorkspace);
+
+    const resolved = await resolveGuestReviewScopeDir({ repoRoot, workingDir, source: 'workingDir' }, repoRoot, {
+      platform: 'win32', resolveRealPath, resolveProfileDirs, isProfileWorkspaceDir,
+    });
+
+    expect(resolved).toBe(workingDir);
+    expect(isProfileWorkspaceDir).toHaveBeenCalledWith(profileDir, repoRoot);
+  });
+
+  it.each(['darwin', 'linux'] as const)('keeps workingDir on non-Windows platforms without probing realpath or profiles (%s)', async (platform) => {
+    const posixProfile = '/opt/test-home/CindyGlobal';
+    const repoRoot = `${posixProfile}/owners/owner-a/dialogues/2026-12-27/shared`;
+    const workingDir = `${repoRoot}/task`;
+    const resolveRealPath = vi.fn(async (dir: string) => dir);
+    const resolveProfileDirs = vi.fn(async () => [posixProfile]);
+    const isProfileWorkspaceDir = vi.fn(() => true);
+
+    const resolved = await resolveGuestReviewScopeDir({ repoRoot, workingDir, source: 'workingDir' }, repoRoot, {
+      platform, resolveRealPath, resolveProfileDirs, isProfileWorkspaceDir,
+    });
+
+    expect(resolved).toBe(workingDir);
+    expect(resolveRealPath).not.toHaveBeenCalled();
+    expect(resolveProfileDirs).not.toHaveBeenCalled();
+    expect(isProfileWorkspaceDir).not.toHaveBeenCalled();
+  });
+
+  it('does not widen for independent worktree sources, equal/escaped task paths, or missing workingDir', async () => {
+    const repoRoot = managedRoot('owner-a');
+    const workingDir = `${repoRoot}\\task`;
+    const resolveProfileDirs = vi.fn(async () => [profileDir]);
+    const isProfileWorkspaceDir = vi.fn(isOwnerAManagedWorkspace);
+
+    const worktreeResolve = vi.fn(async (dir: string) => dir);
+    expect(await resolveGuestReviewScopeDir({ repoRoot, workingDir, source: 'worktree' }, repoRoot, {
+      platform: 'win32', resolveRealPath: worktreeResolve, resolveProfileDirs, isProfileWorkspaceDir,
+    })).toBe(workingDir);
+    expect(worktreeResolve).not.toHaveBeenCalled();
+
+    expect(await resolveGuestReviewScopeDir({ repoRoot, workingDir: null, source: 'workingDir' }, repoRoot, {
+      platform: 'win32', resolveRealPath: worktreeResolve, resolveProfileDirs, isProfileWorkspaceDir,
+    })).toBe(repoRoot);
+
+    for (const realTask of [repoRoot, `${repoRoot}-sibling\\task`, 'D:\\outside\\task']) {
+      expect(await resolveGuestReviewScopeDir({ repoRoot, workingDir, source: 'workingDir' }, repoRoot, {
+        platform: 'win32', resolveRealPath: async () => realTask, resolveProfileDirs, isProfileWorkspaceDir,
+      }), realTask).toBe(workingDir);
+    }
+    expect(resolveProfileDirs).not.toHaveBeenCalled();
+  });
 });

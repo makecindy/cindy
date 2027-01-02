@@ -1,8 +1,18 @@
+import { mergeCacheUsageRate, type CacheUsageRateBasis } from '../../shared/cacheUsageRate.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { BUNDLED_CATALOG, type Catalog } from '@cindy/model-providers';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
-import { usageEngineKey, type UsagePluginEngine } from '../../shared/usagePluginEngine.js';
+import { usageEngineKey } from '../../shared/usagePluginEngine.js';
+import type {
+  UsageDeviceSummary,
+  UsageHistoryDay,
+  UsageHistoryModel,
+  UsageHistoryModelDay,
+  UsageHistoryPayload,
+  UsageHistoryTask,
+  UsageHistoryTaskDay,
+} from '../../shared/usageHistory.js';
 import {
   addCompatibleRegionalMoney,
   aggregateDisplayCurrency,
@@ -20,7 +30,7 @@ import type { getSessionUsageSince, getUsageTaskMeta } from '../localDb/dailySes
 import type { Logger } from '../logger.js';
 import type { ModelPricingMap } from './modelPricingCore.js';
 import type { ModelPriceOverridesSnapshot } from './referenceModelPricingCore.js';
-import type { PeerUsageSnapshot, PeerUsageSync, UsageDeviceSummary } from './peerUsageSync.js';
+import type { PeerUsageSnapshot, PeerUsageSync } from './peerUsageSync.js';
 import { computePriceQuoteTurnMoney } from './turnCostCalculator.js';
 import type { UsageDeviceRows } from './usageDeviceRows.js';
 import { usageModelResolver } from './usageModelCatalog.js';
@@ -41,17 +51,20 @@ export {
   piSubscriptionUsageModelKey,
 } from './usageModelKeys.js';
 
+export type {
+  UsageHistoryDay,
+  UsageHistoryModel,
+  UsageHistoryModelDay,
+  UsageHistoryPayload,
+  UsageHistoryTask,
+  UsageHistoryTaskDay,
+} from '../../shared/usageHistory.js';
+
 const ACTIVE_DAY_MIN_USD = 0.01;
 const ANOMALY_FACTOR = 2;
 const ANOMALY_MIN_TODAY_USD = 1;
 const ANOMALY_MIN_ACTIVE_DAYS = 3;
 export const MODEL_WINDOW_DAYS = 30;
-
-export interface UsageHistoryDay {
-  day: string;
-  money: RegionalMoney;
-  tokens: number;
-}
 
 function usageAgentKind(value: string): UsageHistoryModel['agentKind'] {
   return value === 'codex' || value === 'pi' || value === 'acp' || value === 'media' || value === 'auxiliary'
@@ -59,90 +72,9 @@ function usageAgentKind(value: string): UsageHistoryModel['agentKind'] {
     : 'claude-code';
 }
 
-export interface UsageHistoryModel extends UsagePluginEngine {
-  modelLabel?: string;
-  acpMissingPrice?: boolean;
-  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp' | 'media' | 'auxiliary';
-  model: string;
-  money: RegionalMoney;
-  estimatedMoney: RegionalMoney | null;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreateTokens: number;
-}
-
-export interface UsageHistoryModelDay extends UsagePluginEngine {
-  modelLabel?: string;
-  acpHasEstimate?: boolean;
-  acpMissingPrice?: boolean;
-  requestCount?: number;
-  source?: string;
-  day: string;
-  agentKind: UsageHistoryModel['agentKind'];
-  model: string;
-  money: RegionalMoney;
-  apiMoney: RegionalMoney;
-  subscriptionEstimateMoney: RegionalMoney;
-  tokens: number;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreateTokens: number;
-}
-
-export interface UsageHistoryPayload {
-  currencies?: MoneyCurrency[];
-  generatedAt: number;
-  todayKey: string;
-  stale?: boolean;
-  estimatesPending: boolean;
-  days: UsageHistoryDay[];
-  modelDaily: UsageHistoryModelDay[];
-  models: UsageHistoryModel[];
-  streak: { current: number; longest: number };
-  totals: {
-    today: RegionalMoney;
-    last30Days: RegionalMoney;
-    last30DaysWithEstimatedValue: RegionalMoney;
-    last30DaysEstimatedValue: RegionalMoney;
-    todayTokens: number;
-    last30DaysTokens: number;
-  };
-  anomaly: { isAnomalous: boolean; trailing7DayAvg: RegionalMoney | null };
-  devices?: UsageDeviceSummary[];
-  activeComputersByYear?: Record<string, number>;
-  providersByYear?: YearlyProviderCounts;
-  devicesSyncing?: boolean;
-  peerVersion?: number;
-  taskDaily?: UsageHistoryTaskDay[];
-  tasks?: UsageHistoryTask[];
-}
-
 export type UsageHistoryDeviceScope = 'local' | 'all' | (string & {});
 
 export const LOCAL_TASK_DEVICE = 'local';
-
-export interface UsageHistoryTaskDay {
-  auxiliaryTokens?: number;
-  day: string;
-  taskKey: string;
-  tokens: number;
-}
-
-export interface UsageHistoryTask {
-  modelLabel?: string;
-  taskKey: string;
-  deviceId: string;
-  sessionId: string;
-  title: string;
-  model: string;
-  providerId: string | null;
-  source?: string | null;
-  contextTokens: number;
-  contextWindow: number;
-  lastActiveAt: number;
-}
 
 export interface UsageHistoryReadOptions {
   currency?: MoneyCurrency;
@@ -186,6 +118,7 @@ export function combineUsageDeviceRows(sources: readonly UsageDeviceRows[]): Usa
       existing.money =
         addCompatibleRegionalMoney([existing.money, row.money], row.money.currency) ?? existing.money;
       if (row.requestCount !== undefined) existing.requestCount = (existing.requestCount ?? 0) + row.requestCount;
+      mergeCacheUsageRate(existing, row);
       existing.inputTokens += row.inputTokens;
       existing.outputTokens += row.outputTokens;
       existing.cacheReadTokens += row.cacheReadTokens;
@@ -513,6 +446,7 @@ export async function readUsageHistoryWith(
           ? (addCompatibleRegionalMoney([agg.money, row.money], ledgerCurrency) ?? row.money)
           : row.money;
     }
+    mergeCacheUsageRate(agg, row);
     agg.inputTokens += row.inputTokens;
     agg.outputTokens += row.outputTokens;
     agg.cacheReadTokens += row.cacheReadTokens;
@@ -548,6 +482,8 @@ export async function readUsageHistoryWith(
       estimateMonies: RegionalMoney[];
       acpHasEstimate: boolean;
       acpMissingPrice: boolean;
+      cacheUsageUnavailable?: true;
+      cacheRateBasis?: CacheUsageRateBasis;
       inputTokens: number;
       outputTokens: number;
       cacheReadTokens: number;
@@ -597,6 +533,7 @@ export async function readUsageHistoryWith(
     }
     if (row.acpHasEstimate) bucket.acpHasEstimate = true;
     if (row.acpMissingPrice) bucket.acpMissingPrice = true;
+    mergeCacheUsageRate(bucket, row);
     bucket.inputTokens += row.inputTokens;
     bucket.outputTokens += row.outputTokens;
     bucket.cacheReadTokens += row.cacheReadTokens;
@@ -632,6 +569,7 @@ export async function readUsageHistoryWith(
         bucket.outputTokens +
         bucket.cacheReadTokens +
         bucket.cacheCreateTokens,
+      ...(bucket.cacheUsageUnavailable ? { cacheUsageUnavailable: true, cacheRateBasis: bucket.cacheRateBasis } : {}),
       inputTokens: bucket.inputTokens,
       outputTokens: bucket.outputTokens,
       cacheReadTokens: bucket.cacheReadTokens,

@@ -1,3 +1,4 @@
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { describe, expect, it, vi } from 'vitest';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import {
@@ -337,7 +338,6 @@ describe('runtime harness selection', () => {
     { remoteHostId: 'ssh-host', orcaRole: 'worker' },
     { source: 'review' },
     { status: 'deleted' },
-    { status: 'archived' },
   ])('preserves existing intent when target is ineligible: %j', async (overrides) => {
     const h = setup();
     const previous = { targetAgentKind: 'pi' as const, model: 'old-choice', providerId: null };
@@ -350,6 +350,19 @@ describe('runtime harness selection', () => {
     });
     expect(h.pending.get('s1')).toBe(previous);
     expect(h.close).not.toHaveBeenCalled();
+  });
+
+  it('stages a harness change on an archived task until its next message', async () => {
+    const h = setup();
+    const read = h.switchDeps.getSessionRow;
+    h.switchDeps.getSessionRow = async (id) => ({ ...(await read(id))!, status: 'archived' });
+    expect(await setSessionRuntimeHarness(h.deps, request)).toMatchObject({
+      ok: true, status: 'deferred', effectiveBoundary: 'next_send', effectiveProfile: h.effective,
+      pendingMutation: { source: 'agent', profile: { agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' } },
+    });
+    expect(h.pending.get('s1')).toMatchObject({ targetAgentKind: 'codex', model: 'gpt-6-astra', runtimeSource: 'agent' });
+    expect(h.close).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
   });
 
   it('preserves selections after target route validation fails', async () => {
@@ -689,15 +702,17 @@ describe('runtime harness selection', () => {
       effort: 'xhigh' as const,
       fastMode: false,
     };
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Antigravity',
     }));
-    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Antigravity',
     }));
@@ -765,7 +780,10 @@ describe('runtime harness selection', () => {
       targetSessionId: 'acp-s1',
       expectedGeneration: 0,
       patch: { fastMode: true },
-    })).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    })).toMatchObject({ ok: true });
+    expect(applySessionRuntimeSelection.mock.lastCall as unknown[]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fastMode: true }),
+    ]));
 
     expect(await writer({
       targetSessionId: 'acp-s1',
@@ -942,7 +960,7 @@ describe('runtime harness selection', () => {
       effort: 'high' as const,
       fastMode: true,
     };
-    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' && target.effort ? target.effort : 'high',
       permissionMode: 'ask',
@@ -1044,15 +1062,17 @@ describe('runtime harness selection', () => {
     };
     const rowSpy = vi.spyOn(sessionDispatchSnapshot, 'getSessionRowSnapshotStrict')
       .mockImplementation(async (id) => (id === 'acp-byok-s1' ? sessionRow as never : null));
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Sample BYOK',
     }));
-    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitRemotePluginEngineTarget = vi.fn(async (_deviceId: string, target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Sample BYOK',
     }));
@@ -1116,11 +1136,12 @@ describe('runtime harness selection', () => {
           },
         },
       });
-      expect(admitRemotePluginEngineTarget).toHaveBeenCalledWith('studio-mac', {
+      expect(admitRemotePluginEngineTarget).toHaveBeenCalledWith('studio-mac', expect.objectContaining({
         providerId: byokProviderId,
         model: 'grok-4',
         effort: 'high',
-      });
+        carriedFastMode: false,
+      }));
 
       const movedLocal = await writer({
         targetSessionId: 'acp-byok-s1',
@@ -1143,11 +1164,12 @@ describe('runtime harness selection', () => {
           },
         },
       });
-      expect(admitPluginEngineTarget).toHaveBeenCalledWith({
+      expect(admitPluginEngineTarget).toHaveBeenCalledWith(expect.objectContaining({
         providerId: byokProviderId,
         model: 'grok-4',
         effort: 'high',
-      });
+        carriedFastMode: false,
+      }));
 
       for (const malformed of [
         'invalid private value',

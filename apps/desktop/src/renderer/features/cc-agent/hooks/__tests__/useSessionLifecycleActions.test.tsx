@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
+import { transferableAbortController } from 'node:util';
 
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
+import { beginQueueComposerEditSession, discardQueueComposerEditSession, getQueueComposerEdit } from '@/lib/queueComposerEditStore';
+import { queueComposerEditDraftKey } from '@/lib/queueComposerEdit';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -130,6 +133,12 @@ import { clearRemoteSessionActivity, applyRemoteSessionActivity } from '@/featur
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import {
+  checkGhostTaskAfterLeave,
+  enableGhostCardTaskAutoArchive,
+  isGhostCardTaskAutoArchivePending,
+  setGhostCardTaskAutoArchiveArmed,
+} from '@/cindy-brain/ghostCardTaskArchive';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -243,6 +252,7 @@ describe('explicit remote archive in the all-tasks view', () => {
       return { id, status };
     });
     const view = render(<RouterProvider router={router} />);
+    vi.stubGlobal('AbortController', transferableAbortController().constructor);
     try {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Archive current remote task' }));
@@ -251,6 +261,7 @@ describe('explicit remote archive in the all-tasks view', () => {
       expect(viewBeforeHostWrite).toBe('new');
       expect(screen.queryByRole('button', { name: 'Archive current remote task' })).toBeNull();
     } finally {
+      vi.unstubAllGlobals();
       view.unmount();
       router.dispose();
     }
@@ -1114,6 +1125,39 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
   });
 
+  it('clears the old archive cycle on restore and accepts a later merge without a mounted card', async () => {
+    const id = 'session-unarchive-cancel';
+    const disable = enableGhostCardTaskAutoArchive(id);
+    try {
+      setGhostCardTaskAutoArchiveArmed(id, 'card-1', true);
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(true);
+
+      mocks.setStatus.mockRejectedValueOnce(new Error('write failed'));
+      const { result } = renderHook(() =>
+        useSessionLifecycleActions({ includeArchived: 'archived' }),
+      );
+      await act(async () => {
+        await result.current.unarchiveSession(id);
+      });
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(true);
+
+      await act(async () => {
+        await result.current.unarchiveSession(id);
+      });
+      expect(isGhostCardTaskAutoArchivePending(id)).toBe(false);
+    } finally {
+      disable();
+    }
+    const leave = enableGhostCardTaskAutoArchive(id);
+    const observed = vi.fn();
+    checkGhostTaskAfterLeave(id, {
+      continuedWithoutCard: leave(),
+      isOwnerCurrent: () => true,
+      read: async () => ({ status: 'ready' }),
+    }, async (_current, read) => { observed(await read()); });
+    await waitFor(() => expect(observed).toHaveBeenCalledWith('ready'));
+  });
+
   it('restores a device-link row optimistically and releases the archived tombstone', async () => {
     mocks.resolveStatusWriteTarget.mockResolvedValueOnce({
       kind: 'device-link',
@@ -1317,4 +1361,43 @@ it('resets saved scroll bookmark on archive and clears it on delete', async () =
     });
   });
   expect(readSessionScroll(sessionId)).toBeUndefined();
+});
+
+it('keeps a linked-device paused queue edit when archiving a local row sharing the same session id', async () => {
+  const sessionId = 'shared-origin-session';
+  const releaseRemoteLock = vi.fn();
+  const edit = {
+    sessionId,
+    clientId: 'q-remote',
+    draftKey: queueComposerEditDraftKey(sessionId, 'q-remote'),
+    originalAttachmentIds: [],
+  };
+  beginQueueComposerEditSession(edit, vi.fn(), releaseRemoteLock, 'remote-device-1');
+  mocks.getStickySessionDeviceId.mockReturnValue('remote-device-1');
+  mocks.setStatus.mockResolvedValue({ id: sessionId, status: 'archived' });
+
+  try {
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction(sessionId, 'archive', {
+        activeSessionId: null,
+        statusWriteTarget: { kind: 'local' },
+      });
+    });
+
+    expect(getQueueComposerEdit(sessionId)).toEqual(edit);
+    expect(releaseRemoteLock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.runSessionAction(sessionId, 'archive', {
+        activeSessionId: null,
+        statusWriteTarget: { kind: 'device-link', deviceId: 'remote-device-1' },
+      });
+    });
+
+    expect(getQueueComposerEdit(sessionId)).toBeNull();
+    expect(releaseRemoteLock).toHaveBeenCalledTimes(1);
+  } finally {
+    discardQueueComposerEditSession(sessionId, { ignoreSaving: true, releaseLock: false });
+  }
 });

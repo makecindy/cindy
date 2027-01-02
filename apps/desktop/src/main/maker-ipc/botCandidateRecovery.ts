@@ -1,4 +1,4 @@
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErrorMessage, UPSTREAM_STREAM_INTERRUPTED_REASON } from '@cindy/maker-core';
 import {
   extractNonSecretErrorSignals,
@@ -26,8 +26,10 @@ import {
 } from './interruptedTurnAutoResume.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import { isBillingDepletionError, isGatewayBudgetRejection, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
+import type { ModelGroupRecoveryStop, RecoveryCandidateReason } from '../../shared/modelGroupRecoveryStop.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
-import type { ModelGroupFailureCooldownKind } from '../model-groups/sourceCooldown.js';
+import { makerToDbEngineKind } from '../../shared/agentKindConversion.js';
+import { recordRouteSourceFailure, type ModelGroupFailureCooldownKind } from '../model-groups/sourceCooldown.js';
 
 const REMOTE_UNCONFIRMED_ERROR_CODES = new Set([
   'REMOTE_AGENT_TIMEOUT',
@@ -75,8 +77,34 @@ const REMOTE_MODEL_UNAVAILABLE_CODES = new Set([
   'MODEL_SELECTION_UNAVAILABLE',
 ]);
 
+const OFFLINE_CODES = new Set(['DEVICE_OFFLINE', 'DEVICE_LINK_DEVICE_OFFLINE', 'REMOTE_AGENT_OFFLINE']);
+
 function remoteAgentCodeOf(signals: InterruptedTurnErrorSignals): string | undefined {
-  return signals.message ? parseAgentErrorCode(signals.message)?.code : undefined;
+  const message = (signals.message ?? signals.sdkError ?? '').trim();
+  const code = parseAgentErrorCode(message)?.code;
+  if (code) return code;
+  if (signals.sdkError && OFFLINE_CODES.has(signals.sdkError)) return 'REMOTE_AGENT_OFFLINE';
+  if (/^(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?(?:\[DEVICE(?:_LINK)?_OFFLINE\](?:\s|$)|target device offline$)/i.test(message)) {
+    return 'REMOTE_AGENT_OFFLINE';
+  }
+  return undefined;
+}
+
+export function modelGroupStartupSignals(error: unknown): InterruptedTurnErrorSignals | null {
+  const message = typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
+    ? error.message : String(error);
+  if (typeof error === 'object' && error !== null) {
+    const code = 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+    if (('inFlight' in error && error.inFlight === true) || code === 'TIMEOUT' || code === 'INVOKE_TIMEOUT'
+      || (code && REMOTE_UNCONFIRMED_ERROR_CODES.has(code))) return null;
+    if (code && OFFLINE_CODES.has(code)) return { message, sdkError: code };
+  }
+  return { message };
+}
+
+export function isRemoteDeviceOffline(error: unknown): boolean {
+  const signals = modelGroupStartupSignals(error);
+  return !!signals && OFFLINE_CODES.has(remoteAgentCodeOf(signals) ?? '');
 }
 
 const LOCAL_MODEL_WINDOW_GATE_CODE_RE = /\[?(MODEL_CONTEXT_USAGE_UNKNOWN|MODEL_WINDOW_[A-Z0-9_]+)\]?/;
@@ -141,6 +169,7 @@ const PROVIDER_TURN_FAILURE_REASONS = new Set([
 const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large|BOT_WORKDIR_UNAVAILABLE)\b/i;
 
 const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i;
+const PI_BYOM_UNAVAILABLE_TEXT = /pi: BYOM provider '[^']+' cannot serve model '[^']+' \(provider absent, or it no longer offers this model\)/;
 const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[(?:SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)|CODEX_ACCOUNT_SERVICE_UNREACHABLE)\]|\bno subscription account is available\b/i;
 
 export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals): boolean {
@@ -160,7 +189,7 @@ const CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE =
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
   if (isAcpMcpSetupErrorMessage(signals.message ?? '')) return false;
-  if (signals.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(signals)) return false;
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === ACP_POLICY_REFUSAL_REASON || isGatewayBudgetRejection(signals)) return false;
   if (isAcpUnreadableMediaError(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
@@ -170,8 +199,11 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   if (isSafetyRefusalErrorSignals(signals)) {
     return false;
   }
+  if (MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason) && PI_BYOM_UNAVAILABLE_TEXT.test(message)) {
+    return true;
+  }
   if (reason && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return false;
-  const agentCode = parseAgentErrorCode(message)?.code;
+  const agentCode = remoteAgentCodeOf(signals);
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return false;
   if (
     (agentCode && (REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode) || REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)))
@@ -289,7 +321,7 @@ const CONNECTION_QUOTA_TEXT =
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
   if (isAcpMcpSetupErrorMessage(input.message ?? '')) return null;
-  if (input.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(input)) return null;
+  if (input.reason === ACP_ACTION_REQUIRED_REASON || input.reason === ACP_POLICY_REFUSAL_REASON || isGatewayBudgetRejection(input)) return null;
   if (isAcpUnreadableMediaError(input)) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
   input = withoutCoolingDetails(input);
@@ -307,7 +339,7 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const turnFailure = isMalformedToolMarkupReason(reason) || PROVIDER_TURN_FAILURE_REASONS.has(reason);
   if (reason && !startupFailure && !turnFailure) return null;
   const message = input.message ?? tag;
-  const agentCode = parseAgentErrorCode(message)?.code;
+  const agentCode = remoteAgentCodeOf(input);
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;
   if (isLocalModelWindowGateCode(agentCode) || extractLocalModelWindowGateCode(message)) return null;
   const status = input.errorStatus ?? leadingHttpStatus(message);
@@ -383,7 +415,40 @@ export function modelGroupFailureCooldown(
   return null;
 }
 
+export function modelGroupCooldownTrigger(raw: InterruptedTurnErrorSignals): string {
+  return isConnectionUnreachableError(withoutCoolingDetails(raw))
+    ? 'connection-unreachable'
+    : modelGroupSwitchCause(raw, modelGroupFailureScope(raw));
+}
+
+export function recordModelGroupCandidateFailure(
+  scope: string,
+  failed: {
+    agentKind: Parameters<typeof makerToDbEngineKind>[0];
+    providerId?: string | null;
+    model?: string | null;
+    agentDeviceId?: string | null;
+    accountId?: string | null;
+  },
+  error: InterruptedTurnErrorSignals,
+): void {
+  const cooldown = modelGroupFailureCooldown(error);
+  if (!cooldown) return;
+  recordRouteSourceFailure(scope, {
+    agentKind: makerToDbEngineKind(failed.agentKind),
+    providerId: failed.providerId,
+    model: failed.model,
+    agentDeviceId: failed.agentDeviceId,
+    accountId: failed.accountId,
+  }, cooldown.kind, {
+    ...(cooldown.providerWide ? { providerWide: true } : {}),
+    diagnostic: { origin: 'recovery-candidate', trigger: modelGroupCooldownTrigger(error) },
+  });
+}
+
 export interface ModelGroupRecovery {
+  failureReason?: RecoveryCandidateReason;
+  cooldownTrigger?: string;
   retrySameSource?: boolean;
   accountUnavailable: boolean;
   connectionUnreachable?: true;
@@ -425,18 +490,29 @@ export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: M
       ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error', UPSTREAM_SERVER_ERROR_REASON].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(status ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
-  const agentCode = parseAgentErrorCode(text)?.code;
+  const agentCode = remoteAgentCodeOf(signals);
   if (isRemoteAgentRouteLostReason(signals.reason) || reason === 'remote_agent_restarted'
     || isConnectionUnreachableError(signals)
     || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
     || status === 410 || tag === 'model_not_found'
     || Boolean(agentCode && (REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode) || REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)))
     || isMemberBudgetPaused(text)
+    || PI_BYOM_UNAVAILABLE_TEXT.test(text)
     || /\bmodel_not_found\b/i.test(text)) return 'unavailable';
   return 'failed';
 }
 
+export function recoveryCandidateFailure(cause: string | undefined, retried = false): RecoveryCandidateReason {
+  if (retried) return 'retryLimit';
+  if (cause === 'usage-limit') return 'limited';
+  if (cause === 'auth') return 'auth';
+  if (cause === 'provider_safety_refusal') return 'refused';
+  if (cause === 'source-unavailable' || cause === 'unavailable') return 'unavailable';
+  return 'failed';
+}
+
 export interface RuntimeFallbackResult<T> {
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   session: T | null;
   outcome: 'unchanged' | 'switched' | 'exhausted' | 'failed' | 'superseded';
   sourceSwitch?: { from: string; to: string };

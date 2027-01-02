@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/main/maker-host/pi-host.ts"
+  - "apps/desktop/src/main/maker-host/pi-native-catalog.ts"
+  - "apps/desktop/src/main/maker-host/model-plane/localCatalogOverrides.ts"
   - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -21,6 +23,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
   - "apps/desktop/src/main/subscription-accounts/"
+  - "apps/desktop/src/main/maker-ipc/agent-input-coordinator.ts"
+  - "apps/desktop/src/main/maker-ipc/makerSendTransaction.ts"
   - "apps/desktop/src/main/plugin-engine-accounts/runtime.ts"
   - "apps/desktop/src/main/plugin-engine-accounts/agent.ts"
   - "apps/desktop/src/renderer/i18n/locales/en/common.json"
@@ -40,8 +44,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-25
-verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
+verified: 2026-12-31
+verifiedRevision: 2bb40f5e5674cda18a1cfd6fa954832faaeeef2d
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -54,6 +58,27 @@ verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 回到新任务，用模型选择器选择刚连接的模型，发送「回复一个‘好’」。如果连接已保存但模型未出现，检查它是否已启用，以及当前任务选择的引擎是否支持该模型。[模型错误排查](/docs/zh-cn/troubleshooting/overview/)
 
 要查看同账号另一台电脑上的最新模型，在 **设置 → 模型供应商** 中选择那台电脑的供应商，再到 **可用的模型** 区域点 **刷新模型列表**。如果刷新失败，点提示里的 **重试**。
+
+如果添加或刷新 Google Vertex AI 连接时无法获取模型列表，请检查 API Key 和权限。即使对话可用，密钥也可能没有列出模型的权限。你可以在添加或编辑连接时手动填写模型 ID。
+
+## 限制自建 vLLM 模型的思考长度
+
+如果模型用完输出额度却没有返回正文，先确认服务支持 `thinking_token_budget`。不支持时，服务可能拒绝请求。此设置适用于 Pi 通过 Chat Completions 使用的自定义模型。即使模型没有声明推理档位，或你把推理强度设为「不指定」，Pi 也会发送你设置的预算。明确不支持推理的模型除外。
+
+退出 Cindy，在当前账号数据目录的 `model-catalog-overrides.json` 中找到 `patches` 下的 `供应商 ID:模型 ID`。在该条目的 `perAgent.pi` 中加入 `"thinkingTokenBudget": 8192`，保留其他设置。供应商 ID 使用连接的内部 ID，需要 URL 编码。模型 ID 保留原文。新文件示例如下。
+
+```json
+{
+  "version": 1,
+  "patches": {
+    "local-reasoner:qwen/test": {
+      "perAgent": { "pi": { "thinkingTokenBudget": 8192 } }
+    }
+  }
+}
+```
+
+保存后重启 Cindy。各推理档位共用这个正整数上限。输出空间不足时，Pi 会缩小预算，为正文预留 1024 个 token。输出上限不超过 1024 时省略预算。删除 `thinkingTokenBudget` 后重启即可恢复默认行为，通用自定义连接默认不发送预算，vLLM 预设按档位自动计算。
 
 ## 在电脑上查看企业模型组额度
 
@@ -89,6 +114,14 @@ verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 在执行任务的电脑上打开 **设置 → 模型供应商 → Antigravity**。如果账号旁有 **重试**，点它重新读取登录状态。查询超时或读不到邮箱时，先检查网络，无需先退出 Google 账号。
 
 如果任务已在等待网络恢复，Cindy 会在恢复时复查需要核对的账号。确认是原账号后，任务才能继续。如果任务已停下，回到任务点 **重试**。若显示的邮箱与原账号不同，请先核对绑定，再决定是否切换。
+
+## Codex 断线后，怎样继续发送排队中的消息？
+
+如果只是暂时连不上账号服务，已有任务中正在等待重试的消息会留在原来的来源，恢复连接后自动发出，不会自动换到其他来源。
+
+如果 Cindy 无法确认原来的 Codex 订阅账号，消息会留在队列中。要沿用这个账号，请在执行任务的电脑上打开 **设置 → 模型供应商 → OpenAI**，确认原账号已登录，再回到任务点 **重试**。
+
+要换个来源继续，请在原任务中选择其他供应商、供应电脑或引擎，再点 **重试**。切换生效后，Cindy 会用新来源发送你排队的消息。只调整同一来源的模型或推理强度，仍需核对原账号。无需重复发送同一条消息。
 
 ## 在本机连接 OpenAI 订阅时遇到问题
 
