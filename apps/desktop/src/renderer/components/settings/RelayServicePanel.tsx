@@ -1580,7 +1580,7 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
   const job = state?.deployJob ?? null;
   const previousJobStatus = useRef(job?.status);
   const activeServer = state?.deployments.find((deployment) => deployment.active && deployment.relayVersion) ?? null;
-  const deploymentStatus = useDeploymentStatus(state?.available ? activeServer?.relayId ?? null : null);
+  const deploymentStatus = useDeploymentStatus(state?.available && !state.unsupported ? activeServer?.relayId ?? null : null);
 
   useEffect(() => {
     if (previousJobStatus.current === 'running' && job?.status === 'done' && job.action === 'uninstall') {

@@ -315,4 +315,89 @@ describe('RelayServicePanel deploy failure handling', () => {
     expect(screen.getByRole('status').textContent).toBe('hostClient.selfHostedRelay');
     expect(screen.queryByRole('button')).toBeNull();
   });
+
+  it('does not poll deployment-status when unsupported even with a legacy active deployment', async () => {
+    vi.useFakeTimers();
+    const counts = new Map<string, number>();
+    const deferreds: Array<{ resolve: (value: SelfHostedRelayCommandResult) => void }> = [];
+    const commandMock = vi.fn((command: SelfHostedRelayCommand) => {
+      counts.set(command.type, (counts.get(command.type) ?? 0) + 1);
+      if (command.type === 'deployment-status') {
+        return new Promise<SelfHostedRelayCommandResult>((resolve) => {
+          deferreds.push({ resolve });
+        });
+      }
+      return Promise.resolve({ state: makeState() });
+    });
+    Object.assign(window, {
+      electronAPI: {
+        ...window.electronAPI,
+        selfHostedRelay: {
+          command: commandMock,
+          onChanged: vi.fn(() => () => {}),
+        },
+      },
+    });
+    const activeDeployment: SelfHostedRelayDeploymentView = {
+      ...baseDeployment,
+      active: true,
+    };
+
+    try {
+      const { controller: unsupportedCtrl } = makeController(
+        makeState({ deployments: [activeDeployment], unsupported: true }),
+      );
+      const view = render(<RelayServicePanel controller={unsupportedCtrl} />);
+      await act(async () => {});
+      expect(screen.getByRole('status').textContent).toBe('hostClient.selfHostedRelay');
+      expect(counts.get('deployment-status') ?? 0).toBe(0);
+
+      await act(async () => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(counts.get('deployment-status') ?? 0).toBe(0);
+      const { controller: supportedCtrl } = makeController(
+        makeState({ deployments: [activeDeployment] }),
+      );
+      view.rerender(<RelayServicePanel controller={supportedCtrl} />);
+      await act(async () => {});
+      expect(counts.get('deployment-status')).toBe(1);
+      view.rerender(<RelayServicePanel controller={unsupportedCtrl} />);
+      await act(async () => {
+        deferreds[0]?.resolve({
+          state: makeState(),
+          deploymentStatus: { online: true },
+        });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(counts.get('deployment-status')).toBe(1);
+      view.rerender(<RelayServicePanel controller={supportedCtrl} />);
+      await act(async () => {});
+      expect(counts.get('deployment-status')).toBe(2);
+      const { controller: noActiveCtrl } = makeController(
+        makeState({ deployments: [{ ...activeDeployment, active: false }] }),
+      );
+      view.rerender(<RelayServicePanel controller={noActiveCtrl} />);
+      await act(async () => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(counts.get('deployment-status')).toBe(2);
+      view.rerender(<RelayServicePanel controller={supportedCtrl} />);
+      await act(async () => {});
+      expect(counts.get('deployment-status')).toBe(3);
+      view.unmount();
+      await act(async () => {
+        deferreds[2]?.resolve({
+          state: makeState(),
+          deploymentStatus: { online: false },
+        });
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(counts.get('deployment-status')).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
