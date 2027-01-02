@@ -9098,13 +9098,20 @@ describe('CodexAgent fast mode service tier', () => {
     { name: 'force-retired after the write', written: true, retire: 'force', unknown: true },
     { name: 'force-retired before the write', written: false, retire: 'force', unknown: false },
     { name: 'transport lost after the write', written: true, retire: 'transport', unknown: true },
-  ])('reports the outcome of turn/start once: $name', async ({ written, requested = true, stop, retire, unknown }) => {
+    { name: 'started, then timed out', written: true, started: true, unknown: true },
+    { name: 'started, then force-retired', written: true, started: true, retire: 'force', unknown: true },
+    { name: 'started, then transport lost', written: true, started: true, retire: 'transport', unknown: true },
+    { name: 'timed out, then force-retired', written: true, late: 'force', unknown: true },
+    { name: 'timed out, then transport lost', written: true, late: 'transport', unknown: true },
+    { name: 'started and timed out, then force-retired', written: true, started: true, late: 'force', unknown: true },
+    { name: 'started and timed out, then transport lost', written: true, started: true, late: 'transport', unknown: true },
+  ])('reports the outcome of turn/start once: $name', async ({ written, requested = true, started, stop, retire, late, unknown }) => {
     const agent = new CodexAgent(createDeps());
     const start = deferred<unknown>();
     const host = installFakeHost(agent, method => method === Method.TurnStart ? start.promise : undefined);
     const handle = await agent.startSession({ sessionId: 'session-turn-outcome', model: 'gpt-5.4', workingDir: '/repo' });
     const events: AgentEvent[] = [];
-    void (async () => { for await (const event of handle.events()) events.push(event); })();
+    const streamEnded = (async () => { for await (const event of handle.events()) events.push(event); })();
     const stopper = new AbortController();
     const sent = handle.send({ type: 'user', content: 'work' }, {
       signal: stopper.signal, throwOnStartFailure: true, ...(requested ? { [REPORT_UNKNOWN_TURN_OUTCOME]: true as const } : {}),
@@ -9116,13 +9123,20 @@ describe('CodexAgent fast mode service tier', () => {
     if (delivery) delivery.awaitingReply = written;
     if (stop === 'signal') stopper.abort();
     if (stop === 'abort') await handle.abort();
-    if (retire === 'force') host.getThreadHandlers()!.hostForcedRetire!({ reason: 'host exited' });
-    if (retire === 'transport') host.getThreadHandlers()!.error!({
-      threadId: 'start-thread-id', turnId: '', willRetry: false, scope: 'transport', error: { message: 'host exited' },
-    });
+    const loseHost = (kind?: string) => {
+      if (kind === 'force') host.getThreadHandlers()!.hostForcedRetire!({ reason: 'host exited' });
+      if (kind === 'transport') host.getThreadHandlers()!.error!({
+        threadId: 'start-thread-id', turnId: '', willRetry: false, scope: 'transport', error: { message: 'host exited' },
+      });
+    };
+    if (started) host.getThreadHandlers()!.turnStarted!({ threadId: 'start-thread-id', turn: { id: 'turn-lost', status: 'inProgress' } } as never);
+    loseHost(retire);
     start.reject(new Error('codex app-server turn/start timed out after 60000ms: 429 usage limit, network error'));
     const failure = await sent;
+    loseHost(late);
+    expect(handle.isTurnRunning!()).toBe(false);
     await handle.close();
+    await streamEnded;
 
     const errors = events.filter(event => event.type === 'error');
     if (!unknown) {

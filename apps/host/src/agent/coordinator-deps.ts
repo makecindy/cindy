@@ -131,7 +131,7 @@ export interface HostCoordinatorExecutor {
   ): ReturnType<NonNullable<Deps['beforeDispatchUserTurn']>>;
   onUndispatchedUserTurn: NonNullable<Deps['onUndispatchedUserTurn']>;
   persistTerminalSendError(
-    sessionId: string, message: string, inputClientId?: string, actionRequired?: AcpActionRequiredDetails,
+    sessionId: string, message: string, inputClientId?: string, actionRequired?: AcpActionRequiredDetails, reason?: string,
   ):
     ReturnType<NonNullable<Deps['persistTerminalSendError']>>;
   autoResumeHistory(sessionId: string): { getLastAssistantTranscriptUuid(sessionId: string): string | undefined };
@@ -379,14 +379,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (refreshed.agentReferences === undefined) delete item.agentReferences;
     },
     supersedeRetriedUserTurn: deps.supersedeRetriedUserTurn,
-    persistTerminalSendError: (id, message, attemptToken, actionRequired) => {
+    persistTerminalSendError: (id, message, attemptToken, actionRequired, reason) => {
       if (attemptToken !== undefined) {
         ctx.autoResume.autoResumeBookkeeping.stashSuppressedError(id, { message }, attemptToken);
         return;
       }
       const recovery = ctx.coordinator().getProjection(id).recovery;
       const inputClientId = recovery?.kind === 'active-turn' ? recovery.item?.clientId : undefined;
-      return executor.persistTerminalSendError(id, message, inputClientId, actionRequired);
+      return executor.persistTerminalSendError(id, message, inputClientId, actionRequired, reason);
     },
     onPersistedSendRejected: (id, message, item, recovering) => {
       ctx.scheduleBridge().onPersistedSendRejected(id, message, item, recovering);

@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { CodexAgent, Maker, type Session } from '@cindy/maker-core';
 import { TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { AppServerClient } from '../../../../../../packages/maker-core/src/agents/codex/app-server/client';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
 import { createMakerSendTransaction, type MakerSendTransactionDeps } from '../makerSendTransaction.js';
@@ -20,7 +21,6 @@ vi.mock('electron', () => ({
 const SESSION_ID = 'desktop-unknown-outcome';
 const ORIGINAL = 'ORIGINAL_REQUEST';
 const cleanups: (() => unknown)[] = [];
-const realSetTimeout = globalThis.setTimeout;
 
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -44,10 +44,12 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     const id = request.params.threadId || '0199ae4e-d6b0-7755-a755-66754cd7a84' + thread++;
     return reply({ thread: { id }, model: 'gpt-5.4', modelProvider: 'openai', cwd: '/tmp' });
   }
+  if (request.method === 'turn/interrupt' && mode === 'started') return process.exit(0);
   if (request.method !== 'turn/start') return reply({});
   const first = !fs.existsSync(ledger);
   fs.appendFileSync(ledger, JSON.stringify(request.params.input) + '\\n');
   if (first && mode === 'exit') return process.exit(0);
+  if (first && mode === 'started') return send({ method: 'turn/started', params: { threadId: request.params.threadId, turn: { id: 'turn-1', status: 'inProgress' } } });
   if (first) return;
   const threadId = request.params.threadId, turn = { id: 'turn-2', status: 'inProgress' };
   reply({ turn });
@@ -56,7 +58,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
 });
 `;
 
-function createDesktop(mode: 'timeout' | 'exit') {
+function createDesktop(mode: 'timeout' | 'exit' | 'started') {
   const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-desktop-unknown-outcome-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const fakeCodexPath = path.join(root, 'codex.cjs');
@@ -64,8 +66,10 @@ function createDesktop(mode: 'timeout' | 'exit') {
   writeFileSync(path.join(root, 'entry.cjs'), '');
   const fakeCodexEnv = { NODE_OPTIONS: `--require ${JSON.stringify(fakeCodexPath.replaceAll('\\', '/'))}` };
   writeFileSync(path.join(root, 'mode'), mode);
-  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number, ...args: []) =>
-    realSetTimeout(callback, delay && delay > 50_000 && delay <= 60_000 ? 400 : delay, ...args)) as typeof setTimeout);
+  const request = AppServerClient.prototype.request;
+  vi.spyOn(AppServerClient.prototype, 'request').mockImplementation(function (this: AppServerClient, method, params, opts) {
+    return request.call(this, method, params, method === 'turn/start' ? { ...opts, timeoutMs: 400 } : opts);
+  });
   const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
   const authenticated = async () => ({ authenticated: true });
   const agent = new CodexAgent({
@@ -84,6 +88,7 @@ function createDesktop(mode: 'timeout' | 'exit') {
   };
   const maker = new Maker({ agents: { codex: agent }, storage, logger } as unknown as ConstructorParameters<typeof Maker>[0]);
   const persistTerminalSendError = vi.fn();
+  const terminalErrors: unknown[] = [];
   const transaction = createMakerSendTransaction({
     planOrcaRosterNote: async () => null,
     getResolvedMainLocale: () => 'en',
@@ -139,6 +144,7 @@ function createDesktop(mode: 'timeout' | 'exit') {
       if (event.type === 'done') coordinator.onTurnEvent(session.id, 'done', undefined, undefined, meta);
       if (event.type !== 'error') return;
       const { message, signals } = readTerminalTurnErrorSignals(event, event, {});
+      terminalErrors.push([message, signals?.reason]);
       coordinator.onTurnEvent(session.id, 'error', message, signals, meta);
     });
   }
@@ -146,6 +152,8 @@ function createDesktop(mode: 'timeout' | 'exit') {
   return {
     coordinator,
     persistTerminalSendError,
+    terminalErrors,
+    isTurnRunning: () => maker.getSession(SESSION_ID)?.isTurnRunning() === true,
     root,
     requests: () => existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n').filter(Boolean) : [],
   };
@@ -163,17 +171,21 @@ function input(clientId: string, text: string, workingDir: string): AgentInputQu
 it.each([
   ['timeout', 'none'], ['timeout', 'retry'], ['timeout', 'continue'], ['timeout', 'copy'],
   ['exit', 'none'], ['exit', 'retry'], ['exit', 'continue'], ['exit', 'copy'],
+  ['started', 'none'], ['started', 'retry'], ['started', 'continue'], ['started', 'copy'],
 ] as const)('desktop keeps a written Codex turn at one execution: %s, %s', async (failure, action) => {
   const desktop = createDesktop(failure);
   const projection = () => desktop.coordinator.getProjection(SESSION_ID);
   // real-wait: 真实子进程和队列要有机会做出多余的重发，才能证明没有发生
-  const settle = () => new Promise(resolve => realSetTimeout(resolve, 150));
+  const settle = () => new Promise(resolve => setTimeout(resolve, 150));
   desktop.coordinator.enqueue(SESSION_ID, input('original', ORIGINAL, desktop.root));
   await vi.waitFor(() => expect(projection().error).toBe(TURN_OUTCOME_UNKNOWN_MESSAGE), { timeout: 10_000 });
   await settle();
   expect(projection()).toMatchObject({
     errorReason: TURN_OUTCOME_UNKNOWN_REASON, errorRetryText: null, tailRecovery: { action: 'dismiss' },
   });
+  expect(desktop.isTurnRunning()).toBe(false);
+  expect(desktop.terminalErrors).toEqual([[TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON]]);
+  expect(desktop.persistTerminalSendError).not.toHaveBeenCalled();
 
   if (action === 'retry') await createInputRetryHarness(desktop.coordinator)(SESSION_ID, undefined);
   if (action === 'continue') desktop.coordinator.enqueue(SESSION_ID, input('continue', CONTINUE_AFTER_ERROR_PROMPT, desktop.root));

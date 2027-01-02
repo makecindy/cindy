@@ -5099,6 +5099,7 @@ assertRouteCurrent();
         ? { message: TURN_OUTCOME_UNKNOWN_MESSAGE, reason: TURN_OUTCOME_UNKNOWN_REASON }
         : undefined;
     let turnStartSeq = 0;
+    let unknownOutcomeReported = false;
     let sendGeneration = 0;
     let reviewGeneration: number | undefined;
     let threadProcess: object | undefined;
@@ -5110,6 +5111,7 @@ assertRouteCurrent();
       serviceTier?: ServiceTier | null,
     ): number => {
       const seq = ++turnStartSeq;
+      unknownOutcomeReported = false;
       inFlightStarts.set(seq, {
         usageRoute: activeUsageRoute(),
         quarantined: false,
@@ -14133,8 +14135,9 @@ assertRouteCurrent();
             }
           }
         }
+        if (isTerminalError && isTransportError && settleUnknownStarts()) return;
         if (isTerminalError && isTransportError && !targetsCurrentTurn) {
-          if (settleUnknownStarts()) return;
+          if (unknownOutcomeReported) return;
           translateErrorNotification(effectiveParams, eventQueue, { rt: translatorRt, log });
           return;
         }
@@ -15271,6 +15274,7 @@ assertRouteCurrent();
               threadId,
             });
           } else if (yieldAttempt == null && !internalOpts?.[CODEX_INTERACTION_CONTINUATION]) {
+            unknownOutcomeReported = initialStartOutcomeUnknown;
             eventQueue.push({
               type: 'error',
               data: initialStartOutcomeUnknown

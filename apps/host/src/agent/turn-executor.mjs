@@ -54,7 +54,7 @@ import { persistAndHydrateSessionProvider } from '../../../desktop/src/main/make
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { eq } from 'drizzle-orm';
-import { ACP_ACTION_REQUIRED_REASON, redactSensitiveText, TURN_OUTCOME_UNKNOWN_MESSAGE, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, redactSensitiveText, TURN_OUTCOME_UNKNOWN_REASON } from '@cindy/maker-shared/error-redaction';
 import { isStartupRecoveryRetry } from './wave4/providerGroup/groupSendCore.ts';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
@@ -107,8 +107,6 @@ export function publishAgentEvent(hub, sessionId, event, fields) {
   const clientEvent = redactEventForRenderer(event);
   hub.publish({ ...clientEvent, sessionId, event: clientEvent, ...fields });
 }
-
-const unknownOutcomeReason = message => (message === TURN_OUTCOME_UNKNOWN_MESSAGE ? { reason: TURN_OUTCOME_UNKNOWN_REASON } : {});
 
 export function createTurnExecutor(deps) {
   const turns = new Map();
@@ -478,7 +476,7 @@ export function createTurnExecutor(deps) {
           deps.productTurn?.markWorkerTerminalSettled?.(productOwner);
         }
       } else {
-        history.onTurnErrorEvent(sessionId, { ...event?.data, message: error }, event?.agentMeta ?? null);
+        turn.errorPersistId = history.onTurnErrorEvent(sessionId, { ...event?.data, message: error }, event?.agentMeta ?? null);
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
@@ -1758,6 +1756,7 @@ export function createTurnExecutor(deps) {
       || !(turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
       || !(confirmedUndispatched || error instanceof TurnOutcomeUnknownError)
       || error instanceof TurnDispatchUnconfirmedError || turn.reopensInterruptedTurn) return;
+    if (error instanceof TurnOutcomeUnknownError) turn.userMessagePersisted = true;
     const isShutdown = () => deps.isStoppingRuntime() || turn.interruptedByShutdown;
     const needsErrorRowOnShutdownOrHold = turn.userMessagePersisted && !turn.userAbortSettled && !turn.shutdownFailurePersisted;
     if (needsErrorRowOnShutdownOrHold && !isShutdown() && deps.isProfileHeld?.()) return;
@@ -1770,20 +1769,27 @@ export function createTurnExecutor(deps) {
           || (rejectedBeforeDispatch ? 'Provider rejected message before dispatch' : 'Message was cancelled before dispatch'));
       const message = redactSensitiveText(rawMessage).trim() || 'Message was cancelled before dispatch';
       const providerId = getSessionProvider(sessionId);
+      const outcomeUnknown = error instanceof TurnOutcomeUnknownError;
       const row = {
-        clientId: `shutdown-send-error:${turn.clientId || randomUUID()}`,
+        clientId: (outcomeUnknown && turn.errorPersistId) || `shutdown-send-error:${turn.clientId || randomUUID()}`,
         role: 'error',
-        content: { message, ...unknownOutcomeReason(message), occurredAtMs: Date.now(), ...(providerId ? { providerId } : {}) },
+        content: { message, ...(outcomeUnknown ? { reason: TURN_OUTCOME_UNKNOWN_REASON } : {}), occurredAtMs: Date.now(), ...(providerId ? { providerId } : {}) },
         agentKind: turn.dbKind,
       };
       try {
-        await behindDurableWrites(sessionId, `shutdown-undispatched-error:${sessionId}`, () => {
+        const write = () => behindDurableWrites(sessionId, `shutdown-undispatched-error:${sessionId}`, () => {
           if (!canWriteFailure()) throw new Error('Shutdown send failure row is no longer writable');
           return deps.persistMessage(sessionId, row, {
             assertCommit: () => {
               if (!canWriteFailure()) throw new Error('Shutdown send failure row is no longer writable');
             },
           });
+        });
+        await write().catch(async failure => {
+          if (!outcomeUnknown || !canWriteFailure()) throw failure;
+          const history = historyFor(sessionId);
+          if (history.hasFailedWrites()) await history.retryFailedWrites();
+          await write();
         });
         turn.shutdownFailurePersisted = true;
         return true;
@@ -2195,7 +2201,7 @@ export function createTurnExecutor(deps) {
       return errorReceipts.read(deps.getMaker()?.getSession(id), instance, deps.readOwnerStamp?.()) ??
         (deps.isCoordinatorErrorCurrent(id, instance) ? errorReceipts.read(histories.get(id), instance) : undefined);
     },
-    persistTerminalSendError(id, message, inputClientId, actionRequired) {
+    persistTerminalSendError(id, message, inputClientId, actionRequired, reason) {
       const turn = turns.get(id);
       if (deps.isProfileHeld?.() || turn?.shutdownFailurePersisted) return;
       const alreadyClosedUndispatched = Boolean(
@@ -2206,10 +2212,14 @@ export function createTurnExecutor(deps) {
       const data = actionRequired
         ? { message, reason: ACP_ACTION_REQUIRED_REASON, actionRequired }
         : { message, ...(isPiPromptRpcTimeoutError({ message }) ? { reason: 'pi-prompt-timeout' } : {}),
-            ...unknownOutcomeReason(message) };
+            ...(reason ? { reason } : {}) };
       const persistId = history.reserveTurnErrorPersistId(id, data);
       const errorInstanceId = persistId ? errorReceipts.observe(history) : undefined;
       if (persistId && errorInstanceId) history.onTurnErrorEvent(id, { ...data, errorInstanceId }, null, persistId);
+      if (reason) {
+        history.flushOrphanToolResults(id, null);
+        history.resetTurnPersistState(id);
+      }
       if (typeof inputClientId === 'string') {
         void history.drain().then(() => {
           if (history.hasFailedWrites() || !deps.isCurrent()) return;
