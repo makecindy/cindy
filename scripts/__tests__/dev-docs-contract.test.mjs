@@ -23,6 +23,7 @@ const CONTRIBUTING_DOCS = ["CONTRIBUTING.md", "CONTRIBUTING.en.md"];
 const COMMAND_CHECKED_DOCS = [
 	"AGENTS.md",
 	...CONTRIBUTING_DOCS,
+	"docs/dev-rules/development-workflow.md",
 	"docs/dev-rules/environment-setup.md",
 	"docs/dev-rules/desktop-development.md",
 	"docs/dev-rules/mobile-development.md",
@@ -118,7 +119,7 @@ function listLinkCheckedDocs() {
 		"AGENTS.md", ":(glob)apps/**/AGENTS.md", ":(glob)packages/**/AGENTS.md",
 	], { cwd: ROOT, encoding: "utf8" }).split("\0").filter((relativePath) =>
 		relativePath && fs.existsSync(path.join(ROOT, relativePath)));
-	const out = ["AGENTS.md", ...agentDocs, ...CONTRIBUTING_DOCS];
+	const out = ["AGENTS.md", "REVIEW.md", ...agentDocs, ...CONTRIBUTING_DOCS];
 	const walk = (relativeDir) => {
 		for (const entry of fs.readdirSync(path.join(ROOT, relativeDir), { withFileTypes: true })) {
 			const relativePath = path.join(relativeDir, entry.name);
@@ -977,7 +978,13 @@ test("changed paths resolve to the rules that govern them", () => {
 		["apps/host/src/agent/session-control.ts", "docs/dev-rules/architecture-invariants.md"],
 		["apps/mobile/src/session/HomeSurface.tsx", "docs/dev-rules/architecture-invariants.md"],
 		["apps/mobile/src/components/HomeConnectionAvatar.tsx", "docs/design-rules/DESIGN.md"],
+		["apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx", "docs/dev-rules/desktop-development.md"],
+		["apps/desktop/src/renderer/components/layout/MainLayout.tsx", "docs/dev-rules/desktop-development.md"],
+		["apps/desktop/src/renderer/components/new-chat/ChatInput.tsx", "docs/dev-rules/desktop-development.md"],
+		["apps/desktop/src/renderer/features/right-sidebar/RightSidebarShell.tsx", "docs/dev-rules/desktop-development.md"],
 		["AGENTS.md", "docs/dev-rules/development-workflow.md"],
+		["REVIEW.md", "docs/dev-rules/development-workflow.md"],
+		[".github/PULL_REQUEST_TEMPLATE.md", "docs/dev-rules/development-workflow.md"],
 	]) {
 		assert.ok(filesFor(file).includes(rule), `${file} should surface ${rule}`);
 	}
@@ -1066,4 +1073,43 @@ test("product philosophy stays anchored in AGENTS.md and intact in core-product-
 
 	const design = readText("docs/design-rules/DESIGN.md").replace(/\r\n/g, "\n");
 	assert.match(design, /单一动效焦点与视觉克制/, "DESIGN.md must preserve the single motion focus & visual restraint rule");
+});
+
+test("pre-PR self-review, real-runtime verification, and desktop leak-prevention anchors stay wired", () => {
+	const agents = readText("AGENTS.md").replace(/\r\n/g, "\n");
+	assert.match(agents, /pnpm rules:changed/, "AGENTS.md must direct agents to run pnpm rules:changed before PR");
+	assert.match(agents, /REVIEW\.md/, "AGENTS.md must point to REVIEW.md for pre-PR self-review");
+	assert.match(agents, /docs\/dev-rules\/development-workflow\.md/, "AGENTS.md must point to development-workflow.md");
+
+	const desktopAgents = readText("apps/desktop/AGENTS.md").replace(/\r\n/g, "\n");
+	assert.match(
+		desktopAgents,
+		/docs\/dev-rules\/desktop-development\.md/,
+		"apps/desktop/AGENTS.md must link to docs/dev-rules/desktop-development.md",
+	);
+
+	const desktopDoc = readText("docs/dev-rules/desktop-development.md").replace(/\r\n/g, "\n");
+	assert.match(desktopDoc, /useCallback/, "desktop-development.md must cover persistent-view useCallback closure-chain leaks");
+	assert.match(
+		desktopDoc,
+		/apps\/desktop\/src\/renderer\/hooks\/useStableCallback\.ts/,
+		"desktop-development.md must point to Desktop's useStableCallback hook",
+	);
+	assert.ok(
+		fs.existsSync(path.join(ROOT, "apps/desktop/src/renderer/hooks/useStableCallback.ts")),
+		"Desktop useStableCallback hook referenced by desktop-development.md must exist",
+	);
+
+	const workflowDoc = readText("docs/dev-rules/development-workflow.md").replace(/\r\n/g, "\n");
+	assert.match(workflowDoc, /^## 提 PR 前独立自审与分层验收$/m, "development-workflow.md must keep the pre-PR self-review & verification section");
+	assert.match(workflowDoc, /pnpm rules:changed/, "development-workflow.md must require pnpm rules:changed before PR");
+	assert.match(workflowDoc, /REVIEW\.md/, "development-workflow.md must reference REVIEW.md for self-review");
+
+	const reviewDoc = readText("REVIEW.md").replace(/\r\n/g, "\n");
+	assert.match(reviewDoc, /docs\/dev-rules\/desktop-development\.md/, "REVIEW.md must link to desktop-development.md");
+	assert.match(reviewDoc, /docs\/dev-rules\/development-workflow\.md/, "REVIEW.md must link to development-workflow.md");
+
+	const prTemplate = readText(".github/PULL_REQUEST_TEMPLATE.md").replace(/\r\n/g, "\n");
+	assert.match(prTemplate, /pnpm rules:changed/, "PR template checklist must include pnpm rules:changed");
+	assert.match(prTemplate, /REVIEW\.md/, "PR template checklist must include REVIEW.md self-review");
 });

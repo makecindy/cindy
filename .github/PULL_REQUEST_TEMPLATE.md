@@ -23,7 +23,8 @@ type：feat / fix / refactor / perf / chore / docs / test / revert / build / ci
 ### 范围
 
 - 关联 Issue / 需求：
-  <!-- 来自社区反馈时按 CONTRIBUTING.md「给反馈者署名」添加本 PR 的署名记录，触发共同作者校验与发版贡献墙。仅记录本人同意公开的信息。 -->
+  <!-- 引用 Issue 前先核实原 Issue 确实描述本次同一故障或需求，不拿无关 Issue 包装必要性。
+       来自社区反馈时按 CONTRIBUTING.md「给反馈者署名」添加本 PR 的署名记录，触发共同作者校验与发版贡献墙。仅记录本人同意公开的信息。 -->
 - 本 PR 包含：
 - 明确不包含：
 - 用户可见变化：
@@ -67,7 +68,8 @@ pnpm ...
 
 ### 手工验证
 
-<!-- 写明操作路径、平台、账号或环境；不涉及则写“不涉及”。 -->
+<!-- 不只靠 mock 单测交差：按改动类型写明实际执行的 `ui:check`、Playwright/E2E、真实运行态操作路径、
+     性能/内存实测（如 WeakRef+GC / 堆快照前后对比）或跨端核对，并注明平台、账号或环境；不涉及则写“不涉及”。 -->
 
 ### 未执行的验证
 
@@ -110,14 +112,11 @@ docs/dev-rules/mobile-development.md 的「冷更边界」。 -->
 
 ### 提交前检查
 
-- [ ] 已 review 完整 diff
+- [ ] 已运行 `pnpm rules:changed`，并对照 `docs/dev-rules/development-workflow.md` 与 `REVIEW.md` 独立自审完整 diff（引用关联 Issue 时已核实原 Issue 描述同一故障/需求）
 - [ ] 每个 commit 都带 DCO 签名（`git commit -s`，见 [DCO](../DCO)）
 - [ ] UI 改动已在「UI 变化」注明引用的设计规范章节（不涉及 UI 则跳过）
 - [ ] 未提交凭证、令牌或授权文件
 - [ ] 已核对受影响的文档，行为变化涉及的旧结论已同步修订（不涉及则无需修改文档）
-- [ ] 已确认测试结果或说明未执行原因
-- [ ] 涉及数据读取、通知后刷新、界面频繁写入或常驻组件时，已在「怎么验证的」写明：每个用户动作
-  和每次通知触发几次 list/扫描/IPC/写事务（读远程数据再写远程调用次数和回包字节），以及隐藏或
-  卸载后是否停止（见 `docs/dev-rules/engineering-conventions.md`；远程读取同时见
-  `docs/dev-rules/server-channel-review.md`）
+- [ ] 已完成与改动类型匹配的验证（不只靠 mock 单测：界面/交互、性能/内存、跨端改动已补对应 `ui:check`/E2E/真实运行或实测，无法执行的高相关项已在「未执行的验证」说明原因）
+- [ ] 涉及数据读取、通知后刷新、界面频繁写入或常驻视图/热路径时：已核对同文件既有写法与近期性能/内存修复历史（避免常驻组件 `useCallback` 闭包链与刷新整表重建，见 `docs/dev-rules/desktop-development.md`、`mobile-development.md`），修复泄漏/性能回归已同步补回归测试或护栏；已在「怎么验证的」写明每个用户动作和每次通知触发的 list/扫描/IPC/写事务次数（读远程数据再写远程调用次数和回包字节）以及隐藏或卸载后是否停止（见 `docs/dev-rules/engineering-conventions.md`、`server-channel-review.md`）
 - [ ] 如用户操作、界面入口或报错发生变化，已同步 `apps/docs` 或说明自动同步会从哪些来源更新。

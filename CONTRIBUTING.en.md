@@ -59,7 +59,11 @@ public submodules, Git LFS, and dependency installation.
 Desktop, mobile, and shared package dev/test scripts live in root `package.json`
 and each workspace's `package.json`, with the core verification commands summarized
 in [AGENTS.md](AGENTS.md). Every pull request must state the commands that were run
-and their results; explain why any highly relevant check was not run.
+and their results. Do not rely on mocked unit tests alone: UI/interaction,
+performance/memory, and cross-platform changes should include matching `ui:check`,
+E2E, real-runtime, or benchmark verification as described in the
+[development workflow](docs/dev-rules/development-workflow.md); explain why any
+highly relevant check was not run.
 
 ## How we evaluate changes
 
@@ -73,15 +77,20 @@ We value every contributor's time and want to be upfront about how we weigh pull
 
 ## Opening a pull request
 
-1. Create a short-lived branch from the latest `main`, check relevant git
-   history and related pull requests before changing existing behavior, and
-   keep each pull request focused on one clear problem.
+1. Create a short-lived branch from the latest `main`. Before changing existing
+   behavior or persistent hot paths, review the relevant git history, local
+   conventions, and recent performance/memory fixes, and keep each pull request
+   focused on one clear problem. When referencing an issue, verify that the
+   original issue actually describes the same bug or requirement.
 2. Use `<type>(<scope>): <short description>` for the pull request title, for
    example `docs(readme): clarify local mode`. See the
    [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for available
    types.
-3. Review the complete diff and confirm that it contains no credentials,
-   unrelated generated files, or unintended submodule pointer changes.
+3. Before opening a pull request, run `pnpm rules:changed` and independently
+   self-review the full diff against the
+   [development workflow](docs/dev-rules/development-workflow.md) and
+   [REVIEW.md](REVIEW.md), confirming there are no credentials, unrelated
+   generated files, or unintended submodule pointer changes.
 4. Complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md),
    including scope, verification, risks, and rollback information.
 5. When submitting a pull request from a personal fork, we recommend keeping
@@ -97,9 +106,9 @@ We value every contributor's time and want to be upfront about how we weigh pull
    local verification passes, request re-review without waiting on
    `action_required`); do not push directly to `main`.
 
-Encode recurring invariants, troubleshooting conclusions, and regression boundaries
-directly as executable tests, types, or static guards (such as
-`scripts/check-engineering-guards.mjs`) rather than leaving them only in pull
+Encode recurring invariants, troubleshooting conclusions, and memory/performance
+regression boundaries directly as executable tests, types, or static guards (such
+as `scripts/check-engineering-guards.mjs`) rather than leaving them only in pull
 request discussions or ad-hoc prose.
 
 Small documentation fixes are welcome as pull requests. For larger changes to

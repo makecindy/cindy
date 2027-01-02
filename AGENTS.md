@@ -9,8 +9,8 @@ Cindy 是面向大众用户的开源 AI 助手，连接模型、工具与设备�
 ## 自动化门禁
 
 - 提交前按改动选跑 `pnpm check:*`：`engineering-guards`、`test-hygiene`、`host-channels`、`design-inventory`、`i18n`、`i18n-glossary`、`brand-terminology`；改数据库加 `pnpm --filter desktop db:validate`
-- 改路径前查规则：`pnpm rules:for <路径…>`（[规则索引](docs/dev-rules/rule-index.md)）
-- 定向验证与类型检查：`pnpm test:unit:related`、`pnpm --filter <包名> typecheck`、`pnpm check:dev-docs`
+- 动手前查规则 `pnpm rules:for <路径…>`，提 PR 前跑 `pnpm rules:changed`（[规则索引](docs/dev-rules/rule-index.md)）
+- 分层验证与类型检查：`pnpm test:unit:related`、`pnpm --filter <包名> typecheck`、`pnpm check:dev-docs`；不只靠 mock 单测，按改动补对应 `ui:check`/E2E/真实运行或实测验收（细则见[开发工作流](docs/dev-rules/development-workflow.md)）
 
 ## 安全红线与协作边界
 
@@ -18,4 +18,4 @@ Cindy 是面向大众用户的开源 AI 助手，连接模型、工具与设备�
 - 凭证、令牌、授权文件与私钥严禁写入仓库或日志。错误处理与日志见[通用工程规范](docs/dev-rules/engineering-conventions.md)。
 - 未经用户明确授权，不删除数据、覆盖改动、push、发布或合并。
 - 改高风险面先说明或确认：系统提示词、`cindy-updater`/下载器、跨端 wire 协议、SQLite schema/migration、存量插件兼容、Pi 原生非退化、日志脱敏白名单。
-- PR-first，提交须带 DCO（`git commit -s`）。如实报告未验证项与既有失败，禁止 skip 或弱化断言。
+- PR-first，提交须带 DCO（`git commit -s`）。提 PR 前对照[开发工作流](docs/dev-rules/development-workflow.md)与 [REVIEW.md](REVIEW.md) 独立自审完整 diff、核实关联 Issue，如实报告未验证项与既有失败，禁止 skip 或弱化断言。

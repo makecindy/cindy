@@ -50,7 +50,7 @@ Git LFS 和依赖安装。
 
 ## 开发与验证
 
-Desktop、Mobile 和共享包的标准开发、校验与测试脚本定义在根 `package.json` 及各工作区 `package.json` 中，核心检查命令摘要见 [AGENTS.md](AGENTS.md)。PR 中必须写明实际执行的命令和结果；未执行的高相关验证必须说明原因。
+Desktop、Mobile 和共享包的标准开发、校验与测试脚本定义在根 `package.json` 及各工作区 `package.json` 中，核心检查命令摘要见 [AGENTS.md](AGENTS.md)。PR 中必须写明实际执行的命令和结果；不要仅以 mock 单元测试替代真实运行验收，界面与交互、性能与内存、跨端协议改动应按 [开发工作流](docs/dev-rules/development-workflow.md) 补齐对应层次的 `ui:check`、E2E、真实运行或实测验证，未执行的高相关验证必须如实说明原因。
 
 ## 我们看重什么样的改动
 
@@ -64,11 +64,11 @@ Desktop、Mobile 和共享包的标准开发、校验与测试脚本定义在根
 
 ## 提交 Pull Request
 
-1. 从最新的 `main` 创建短生命周期分支，修改既有行为前先看相关 git 历史与同类 PR，保持一个 PR 聚焦一个清晰的问题。
+1. 从最新的 `main` 创建短生命周期分支，修改既有行为或常驻热路径前先看相关文件的 git 历史、既有写法惯例与近期性能/内存修复，保持一个 PR 聚焦一个清晰的问题；引用关联 Issue 时须先核实原 Issue 描述的是同一故障或需求。
 2. PR 标题使用 `<type>(<scope>): <简短描述>`，例如
    `docs(readme): clarify local mode`。可用 type 见
    [PR 模板](.github/PULL_REQUEST_TEMPLATE.md)。
-3. Review 完整 diff，确认没有凭证、无关生成文件或意外的 submodule 指针变化。
+3. 提 PR 前运行 `pnpm rules:changed`，对照 [开发工作流](docs/dev-rules/development-workflow.md) 与 [REVIEW.md](REVIEW.md) 独立自审完整 diff，确认没有凭证、无关生成文件或意外的 submodule 指针变化。
 4. 按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 填写变更范围、验证、风险和回滚方式。
 5. 从个人 Fork 提交 PR 时，建议保持 `Allow edits from maintainers` 开启，方便维护者和 QA
    直接在原 PR 分支协作修复。若 Fork 包含 GitHub Actions workflow，该选项会显示为
@@ -77,7 +77,7 @@ Desktop、Mobile 和共享包的标准开发、校验与测试脚本定义在根
    请仅在接受这一权限范围时开启。
 6. 等待 review 与 CI（首次外部贡献者的 PR 会在审查确认方向与实现合适后放行完整 CI，完成本地验证即可请求复审）；不要直接向 `main` 推送。
 
-改动附带的排错结论、不变量或回归边界，优先固化为自动化测试、类型约束或静态检查（例如 `scripts/check-engineering-guards.mjs`），而不只留在 PR 讨论或散落文档里。
+改动附带的排错结论、不变量与内存/性能回归边界，优先固化为自动化测试、类型约束或静态检查（例如 `scripts/check-engineering-guards.mjs`），而不只留在 PR 讨论或散落文档里。
 
 小型文档修正也欢迎直接提交 PR。较大的架构、协议、数据库 migration、权限或用户数据
 变更，建议先开 issue 讨论范围和兼容性。
