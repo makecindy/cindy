@@ -252,8 +252,9 @@ describe('mobileRemoteDesktopSessionStore', () => {
   });
 
   it('ignores stale lockScreen disabled replies after the device goes offline and reconnects ready', async () => {
+    const initialProbeInvoke = vi.fn(async () => ({ version: 1, sessions: [] })) as unknown as MachineStatusInvoker;
     await probeMobileRemoteDesktopSessions(
-      vi.fn(async () => ({ version: 1, sessions: [] })),
+      initialProbeInvoke,
       'desktop-reconnect',
       { now: () => 1_000 },
     );
@@ -264,13 +265,14 @@ describe('mobileRemoteDesktopSessionStore', () => {
       () => new Promise<unknown>((_resolve, reject) => {
         rejectLock = reject;
       }),
-    );
+    ) as unknown as MachineStatusInvoker;
     const lockPromise = lockMobileRemoteDesktopScreen(lockInvoke, 'desktop-reconnect');
 
     syncMobileRemoteDesktopPeers([{ deviceId: 'desktop-reconnect', online: false }], { loaded: true });
     expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-reconnect')).toBeUndefined();
 
-    const probeInvoke = vi.fn(async () => ({ version: 1, sessions: [] }));
+    const probeSpy = vi.fn(async () => ({ version: 1, sessions: [] }));
+    const probeInvoke = probeSpy as unknown as MachineStatusInvoker;
     await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-reconnect', { now: () => 2_000 });
     expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-reconnect')?.kind).toBe('ready');
 
@@ -282,26 +284,27 @@ describe('mobileRemoteDesktopSessionStore', () => {
     expect(canLockMobileRemoteDesktop(true, entry)).toBe(true);
 
     await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-reconnect', { now: () => 20_000 });
-    expect(probeInvoke).toHaveBeenCalledTimes(2);
+    expect(probeSpy).toHaveBeenCalledTimes(2);
   });
 
   it('ignores stale lockScreen capabilities disabled reply when device reconnects during recheck', async () => {
+    const initialProbeInvoke = vi.fn(async () => ({ version: 1, sessions: [] })) as unknown as MachineStatusInvoker;
     await probeMobileRemoteDesktopSessions(
-      vi.fn(async () => ({ version: 1, sessions: [] })),
+      initialProbeInvoke,
       'desktop-cap-race',
       { now: () => 1_000 },
     );
 
     let resolveCapabilities!: (value: unknown) => void;
-    const lockInvoke = vi.fn(async (_deviceId: string, _channel: string, args: unknown[]) => {
-      const op = (args[0] as { op?: string } | undefined)?.op;
+    const lockInvoke = vi.fn(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+      const op = (args?.[0] as { op?: string } | undefined)?.op;
       if (op === 'lockScreen') {
         throw new Error('DESKTOP_UNAVAILABLE');
       }
       return new Promise<unknown>((resolve) => {
         resolveCapabilities = resolve;
       });
-    });
+    }) as unknown as MachineStatusInvoker;
 
     const lockPromise = lockMobileRemoteDesktopScreen(lockInvoke, 'desktop-cap-race');
     await vi.waitFor(() => {
@@ -309,7 +312,8 @@ describe('mobileRemoteDesktopSessionStore', () => {
     });
 
     syncMobileRemoteDesktopPeers([{ deviceId: 'desktop-cap-race', online: false }], { loaded: true });
-    const probeInvoke = vi.fn(async () => ({ version: 1, sessions: [] }));
+    const probeSpy = vi.fn(async () => ({ version: 1, sessions: [] }));
+    const probeInvoke = probeSpy as unknown as MachineStatusInvoker;
     await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-cap-race', { now: () => 2_000 });
     expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('desktop-cap-race')?.kind).toBe('ready');
 
@@ -321,6 +325,6 @@ describe('mobileRemoteDesktopSessionStore', () => {
     expect(canLockMobileRemoteDesktop(true, entry)).toBe(true);
 
     await probeMobileRemoteDesktopSessions(probeInvoke, 'desktop-cap-race', { now: () => 20_000 });
-    expect(probeInvoke).toHaveBeenCalledTimes(2);
+    expect(probeSpy).toHaveBeenCalledTimes(2);
   });
 });
