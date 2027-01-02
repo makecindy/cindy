@@ -25,7 +25,7 @@ describe('/review command dispatch', () => {
     expect(sessionViewSource).toContain('if (slashDispatch.handled) {');
     expect(sessionViewSource).toContain('waitForLeadHistory: false');
     expect(dispatchSource.indexOf('await startReviewOnDevice(')).toBeLessThan(
-      dispatchSource.indexOf('void dispatchCommand(hit'),
+      dispatchSource.indexOf('await dispatchCommand(hit'),
     );
   });
 
