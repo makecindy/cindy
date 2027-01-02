@@ -600,9 +600,9 @@ it('reveals only configured header slots and rejects stale actions across cleari
     await talk(polish, { kind: 'composer-action-finish', status: 'success' });
     expect(screen.getByRole('status').textContent).toContain('Saved prompt');
     await talk(next, { kind: 'composer-action-finish', status: 'success' }, 'reconnected');
-    const finishedQuick = screen.getByRole('button', { name: 'Saved prompt' });
-    expect(finishedQuick.getAttribute('aria-busy')).toBe('false');
-    expect(finishedQuick.querySelector('svg')).toBeNull();
+    const runningQuick = screen.getByRole('button', { name: 'Saved prompt' });
+    expect(runningQuick.getAttribute('aria-busy')).toBe('true');
+    expect(runningQuick.querySelector('svg')).not.toBeNull();
     expect(screen.getByRole('status').textContent).toContain('Saved prompt');
     expect(screen.getByRole('status').classList.contains('sr-only')).toBe(true);
     expect(screen.queryByRole('button', { name: 'commonUi.confirmDialog.cancel' })).toBeNull();
@@ -628,6 +628,17 @@ it('reveals only configured header slots and rejects stale actions across cleari
     expect(screen.getByRole('status').textContent).toBe('Draft changed');
     expect(document.activeElement).toBe(elsewhere);
     expect(new Set(page.bindings.map(binding => binding.id)).size).toBe(5);
+
+    const staticAction = screen.getByRole('button', { name: 'Static action' });
+    fireEvent.click(staticAction);
+    await waitFor(() => expect(page.bindings).toHaveLength(6));
+    const completing = page.bindings[5];
+    await talk(completing, { kind: 'composer-action-start' });
+    expect(staticAction.getAttribute('aria-busy')).toBe('true');
+    expect(staticAction.querySelector('svg')).not.toBeNull();
+    await talk(completing, { kind: 'composer-action-finish', status: 'success' });
+    expect(staticAction.getAttribute('aria-busy')).toBe('false');
+    expect(staticAction.querySelector('svg')).toBeNull();
   } finally {
     view.unmount();
     releaseEditor();
