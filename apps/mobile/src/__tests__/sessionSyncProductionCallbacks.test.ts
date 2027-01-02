@@ -1450,6 +1450,16 @@ describe('production session recovery callbacks', () => {
     expect(remoteSessionStore.getInputProjection('s-term').queuePaused).toBe(false);
     remoteSessionStore.setSessionRunning('s-term', false);
     remoteSessionStore.withdrawInputProjectionClientId('s-term', 'b');
+    const afterWithdraw = remoteSessionStore.getInputProjection('s-term');
+    remoteSessionStore.setInputProjectionOptimistically('s-term', {
+      ...afterWithdraw,
+      pendingQueue: [...afterWithdraw.pendingQueue, message('failed-send')],
+    });
+    const afterFailedSend = remoteSessionStore.getInputProjection('s-term');
+    remoteSessionStore.setInputProjectionOptimistically('s-term', {
+      ...afterFailedSend,
+      pendingQueue: afterFailedSend.pendingQueue.filter((item) => item.clientId !== 'failed-send'),
+    });
     answer.reject(new Error('rejected'));
     await run;
     expect(setError).toHaveBeenCalledWith('Error: rejected');

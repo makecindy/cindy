@@ -6259,7 +6259,7 @@ export const remoteSessionStore = {
   setInputProjectionOptimistically(sessionId: string, projection: unknown): void {
     const next = normalizeInputProjection(projection, sessionId);
     bumpInputProjectionAuthorityEpoch(sessionId);
-    bumpInputProjectionReplacementEpoch(sessionId);
+    if (projection == null) bumpInputProjectionReplacementEpoch(sessionId);
     commitInputProjection(sessionId, next);
   },
 
