@@ -283,6 +283,14 @@ describe('Android 16 Live Updates', () => {
     { scenario: 'direct completion', pending: [] },
     { scenario: 'Claude completion', pending: [claudeIdle] },
     {
+      scenario: 'Pi silent stop with a trailing Done before resume',
+      pending: [
+        { type: 'done', source: 'pi', data: { silentStop: true } },
+        { type: 'status', source: 'pi', data: { status: 'Done', isRunning: false } },
+        { type: 'status', source: 'pi', data: { isRunning: true } },
+      ],
+    },
+    {
       scenario: 'Claude silent stop followed by a resumed turn',
       pending: [
         claudeIdle,

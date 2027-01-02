@@ -760,6 +760,7 @@ let inputProjectionRemoteEpochFloor = 0;
 const inputProjectionRemoteQueuedEvidence = new Map<string, Map<string, number>>();
 const INPUT_PROJECTION_REMOTE_EVIDENCE_LIMIT = 256;
 const sessionLiveActivity = new Map<string, RemoteSessionLiveActivity>();
+const silentStopPending = new Set<string>();
 type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
   confirmed: boolean;
   receiptVersion: number;
@@ -1363,7 +1364,11 @@ function hasPendingActivityAfterTurn(sessionId: string, event: Record<string, un
   const data = isRecord(event.data) ? event.data : null;
   if (data?.cancelled === true || data?.status === 'cancelled') return false;
   if (event.type === 'status' && event.source === 'claude-code' && data?.status === 'Done') return true;
-  if (event.type === 'done' && data?.silentStop === true) return true;
+  if (event.type === 'status' && data?.status === 'Done' && silentStopPending.has(sessionId)) return true;
+  if (event.type === 'done' && data?.silentStop === true) {
+    silentStopPending.add(sessionId);
+    return true;
+  }
   return !!projection && (!!projection.autoResumePending || projection.pendingQueue.length > 0);
 }
 
@@ -1375,6 +1380,7 @@ function deleteSessionLiveActivity(
   if (!options?.preserveManualUnreadHold) {
     reconcileManualUnreadHoldsForActivity(sessionId, undefined);
   }
+  silentStopPending.delete(sessionId);
   const changed = sessionLiveActivity.delete(sessionId);
   if (changed) bumpHomeStatusVersion();
   return changed;
@@ -6955,12 +6961,16 @@ export const remoteSessionStore = {
       : sessionHostTurns.observe(sessionId, event, endsHostTurn);
     const staleHostTurn = hostTurn === 'stale';
     if (staleHostTurn && !turnBoundaryEvent) return;
+    const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
+    if (!staleHostTurn && event.turnScope !== 'background'
+      && (newHostTurn || turnBoundaryEvent || (type === 'status' && isRecord(event.data) && event.data.isRunning === true))) {
+      silentStopPending.delete(sessionId);
+    }
     const endedRunningActivity = endsHostTurn && !staleHostTurn && event.turnScope !== 'background'
       && (turnBoundaryEvent || isProductTurnCompletionTailEvent(event))
       && sessionLiveActivity.get(sessionId)?.phase === 'running'
       && !hasPendingActivityAfterTurn(sessionId, event)
       && deleteSessionLiveActivity(sessionId);
-    const newHostTurn = hostTurn === 'replaced' || hostTurn === 'next';
     const previousTurnEndSeen = sessionMakerTurnRunning.get(sessionId) !== true;
     const hostTurnReset = newHostTurn
       && resetRunStateForNewHostTurn(sessionId, hostTurn === 'replaced', isTurnContinuationBoundaryEvent(event));
@@ -7457,6 +7467,7 @@ export const remoteSessionStore = {
     inputProjectionRemoteQueuedEvidence.clear();
     if (sessionLiveActivity.size > 0 || sessionRunning.size > 0) {
       const hadRunning = sessionRunning.size > 0;
+      silentStopPending.clear();
       sessionLiveActivity.clear();
       sessionRunning.clear();
       bumpHomeStatusVersion();
@@ -8260,6 +8271,7 @@ function writeSessionLiveActivity(
   )) {
     return false;
   }
+  if (next.phase !== 'running') silentStopPending.delete(sessionId);
   sessionLiveActivity.set(sessionId, next);
   if (current && isRunningStepTextChange(current, next)) {
     runningStepVersion += 1;
