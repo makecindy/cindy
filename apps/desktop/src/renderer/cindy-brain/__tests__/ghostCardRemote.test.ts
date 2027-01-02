@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  InvokeScheduler,
   PLUGIN_COLLECTION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_GET_CHANNEL,
@@ -25,6 +26,7 @@ import {
   MAX_EVICTED_REMOTE_SPAWN_REFS,
   MAX_REMOTE_CACHE_BYTES,
   MAX_REMOTE_CACHE_CARDS,
+  MAX_REMOTE_RESTORE_CONCURRENCY,
   refreshRemoteCard,
   retainRemoteCardSession,
   WORKING_CARD_PROTECT_TTL_MS,
@@ -1015,6 +1017,255 @@ describe('remote plugin cards', () => {
     await flush();
     expect(listCalls).toHaveLength(4);
     reopenOffline();
+  });
+
+  it('restores 300 evicted spawn cards and root through a real InvokeScheduler without BACKPRESSURE', async () => {
+    const { api, push } = stubApi();
+    const release = retainRemoteCardSession('host', 'burst-task');
+    ensureRemoteCard('host', 'burst-task', 'burst-root');
+    await flush();
+    const childIds = Array.from({ length: 300 }, (_, i) => `burst-root::sp${String(i).padStart(3, '0')}`);
+    for (let offset = 0; offset < childIds.length; offset += 100) {
+      push({
+        deviceId: 'host',
+        channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+        payload: {
+          collectionId: 'plugin-results',
+          resourceRefs: childIds.slice(offset, offset + 100).map((id) => ({
+            collectionId: 'plugin-results',
+            kind: 'card',
+            id: JSON.stringify(['burst-task', id]),
+          })),
+        },
+      });
+    }
+    await vi.waitFor(() => {
+      expect(listSpawnCards('burst-root')).toHaveLength(300);
+    });
+    release();
+
+    for (let i = 0; i < MAX_REMOTE_CACHE_CARDS + 10; i += 1) {
+      ensureRemoteCard('host', `evict-task-${i}`, `evict-card-${i}`);
+    }
+    await flush();
+    expect(getGhostCardEntry('burst-root')).toBeUndefined();
+    expect(listSpawnCards('burst-root')).toEqual([]);
+
+    const scheduler = new InvokeScheduler();
+    let active = 0;
+    let maxActive = 0;
+    let backpressureFailures = 0;
+    api.ghosts.getRemoteCard.mockImplementation(async (device: string, _session: string, callId: string) => {
+      try {
+        return await scheduler.run(
+          device,
+          'foreground',
+          5_000,
+          async () => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            await Promise.resolve();
+            await Promise.resolve();
+            active -= 1;
+            return {
+              card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+            };
+          },
+          { channel: REMOTE_RESOURCE_GET_CHANNEL, request: callId, source: 'renderer' },
+        );
+      } catch {
+        backpressureFailures += 1;
+        return { card: null, failed: true } as never;
+      }
+    });
+
+    const reopen = retainRemoteCardSession('host', 'burst-task');
+    ensureRemoteCard('host', 'burst-task', 'burst-root');
+    await vi.waitFor(() => {
+      expect(getGhostCardEntry('burst-root')?.status).toBe('ready');
+      expect(listSpawnCards('burst-root')).toHaveLength(300);
+    });
+    expect(backpressureFailures).toBe(0);
+    expect(maxActive).toBeLessThanOrEqual(MAX_REMOTE_RESTORE_CONCURRENCY);
+    reopen();
+  });
+
+  it('bounds ensureRemoteCard bursts through InvokeScheduler, prioritizes explicit reads, and clears canceled loading state', async () => {
+    const { api } = stubApi();
+    const scheduler = new InvokeScheduler();
+    let active = 0;
+    let maxActive = 0;
+    let backpressureFailures = 0;
+    api.ghosts.getRemoteCard.mockImplementation(async (device: string, _session: string, callId: string) => {
+      try {
+        return await scheduler.run(
+          device,
+          'foreground',
+          5_000,
+          async () => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            await Promise.resolve();
+            await Promise.resolve();
+            active -= 1;
+            return {
+              card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+            };
+          },
+          { channel: REMOTE_RESOURCE_GET_CHANNEL, request: callId, source: 'renderer' },
+        );
+      } catch {
+        backpressureFailures += 1;
+        return { card: null, failed: true } as never;
+      }
+    });
+
+    const keep = retainRemoteCardSession('host', 'many-roots');
+    for (let i = 0; i < 200; i += 1) {
+      ensureRemoteCard('host', 'many-roots', `root-burst-${i}`);
+    }
+    await vi.waitFor(() => {
+      expect(getGhostCardEntry('root-burst-0')?.status).toBe('ready');
+      expect(getGhostCardEntry('root-burst-199')?.status).toBe('ready');
+    });
+    expect(backpressureFailures).toBe(0);
+    expect(maxActive).toBeLessThanOrEqual(MAX_REMOTE_RESTORE_CONCURRENCY);
+    keep();
+
+    const deferred: Array<() => void> = [];
+    api.ghosts.getRemoteCard.mockImplementation((_device: string, _session: string, callId: string) => new Promise((resolve) => {
+      deferred.push(() => resolve({
+        card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+      }));
+    }));
+    const brief = retainRemoteCardSession('host', 'cancel-ensure');
+    for (let i = 0; i < MAX_REMOTE_RESTORE_CONCURRENCY + 4; i += 1) {
+      ensureRemoteCard('host', 'cancel-ensure', `ensure-cancel-${i}`);
+    }
+    expect(deferred).toHaveLength(MAX_REMOTE_RESTORE_CONCURRENCY);
+    expect(getGhostCardEntry(`ensure-cancel-${MAX_REMOTE_RESTORE_CONCURRENCY}`)?.status).toBe('loading');
+    brief();
+    expect(getGhostCardEntry(`ensure-cancel-${MAX_REMOTE_RESTORE_CONCURRENCY}`)).toBeUndefined();
+    for (const done of deferred.splice(0)) done();
+    await flush();
+    expect(deferred).toHaveLength(0);
+
+    api.ghosts.getRemoteCard.mockImplementation(async (_device: string, _session: string, callId: string) => ({
+      card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+    }));
+    const reopen = retainRemoteCardSession('host', 'cancel-ensure');
+    ensureRemoteCard('host', 'cancel-ensure', `ensure-cancel-${MAX_REMOTE_RESTORE_CONCURRENCY}`);
+    await flush();
+    expect(getGhostCardEntry(`ensure-cancel-${MAX_REMOTE_RESTORE_CONCURRENCY}`)?.status).toBe('ready');
+    reopen();
+  });
+
+  it('cancels queued restores when leaving a session and bounds overflow discovery concurrency', async () => {
+    const { api, push } = stubApi();
+    const release = retainRemoteCardSession('host', 'cancel-task');
+    ensureRemoteCard('host', 'cancel-task', 'cancel-root');
+    await flush();
+    const childIds = Array.from({ length: 20 }, (_, i) => `cancel-root::sp${String(i).padStart(2, '0')}`);
+    push({
+      deviceId: 'host',
+      channel: REMOTE_RESOURCE_CHANGED_CHANNEL,
+      payload: {
+        collectionId: 'plugin-results',
+        resourceRefs: childIds.map((id) => ({
+          collectionId: 'plugin-results',
+          kind: 'card',
+          id: JSON.stringify(['cancel-task', id]),
+        })),
+      },
+    });
+    await flush();
+    expect(listSpawnCards('cancel-root')).toHaveLength(20);
+    release();
+
+    for (let i = 0; i < MAX_REMOTE_CACHE_CARDS + 10; i += 1) {
+      ensureRemoteCard('host', `evict-cancel-${i}`, `evict-cancel-card-${i}`);
+    }
+    await flush();
+    expect(listSpawnCards('cancel-root')).toEqual([]);
+
+    const deferred: Array<() => void> = [];
+    api.ghosts.getRemoteCard.mockImplementation((_device: string, _session: string, callId: string) => new Promise((resolve) => {
+      deferred.push(() => resolve({
+        card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+      }));
+    }));
+
+    const reopenBrief = retainRemoteCardSession('host', 'cancel-task');
+    expect(deferred).toHaveLength(MAX_REMOTE_RESTORE_CONCURRENCY);
+    reopenBrief();
+    for (const done of deferred.splice(0)) done();
+    await flush();
+    expect(deferred).toHaveLength(0);
+
+    const totalBulkSpawns = MAX_EVICTED_REMOTE_SPAWN_REFS + MAX_REMOTE_CACHE_CARDS + 10;
+    api.ghosts.getRemoteCard.mockImplementation(async (_device: string, _session: string, callId: string) => ({
+      card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+    }));
+    for (let i = 0; i < totalBulkSpawns; i += 1) {
+      ensureRemoteCard('host', `bulk-cancel-${i}`, `bulk-cancel-root-${i}::sp1`);
+    }
+    await flush();
+    expect(listSpawnCards('cancel-root')).toEqual([]);
+
+    const discoveredIds = Array.from({ length: 30 }, (_, i) => `cancel-root::sp${String(i).padStart(2, '0')}`);
+    const scheduler = new InvokeScheduler();
+    let active = 0;
+    let maxActive = 0;
+    let backpressureFailures = 0;
+    api.ghosts.getRemoteCard.mockImplementation(async (device: string, _session: string, callId: string) => {
+      try {
+        return await scheduler.run(
+          device,
+          'foreground',
+          5_000,
+          async () => {
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            await Promise.resolve();
+            await Promise.resolve();
+            active -= 1;
+            return {
+              card: { ghostId: 'cindy-github', html: `<p>${callId}</p>`, height: 120, revision: `rev-${callId}`, externalLinks: false },
+            };
+          },
+          { channel: REMOTE_RESOURCE_GET_CHANNEL, request: callId, source: 'renderer' },
+        );
+      } catch {
+        backpressureFailures += 1;
+        return { card: null, failed: true } as never;
+      }
+    });
+    api.deviceLink.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === REMOTE_RESOURCE_LIST_CHANNEL) {
+        const req = args[0] as { collectionId?: string; query?: string };
+        if (req.collectionId === 'plugin-results' && req.query === JSON.stringify(['cancel-task', 'cancel-root'])) {
+          return {
+            collectionId: 'plugin-results',
+            revision: 'rev-discovery',
+            items: discoveredIds.map((id) => ({
+              ref: { collectionId: 'plugin-results', kind: 'card', id: JSON.stringify(['cancel-task', id]) },
+            })),
+          };
+        }
+        return { collectionId: 'plugin-results', revision: 'rev-empty', items: [] };
+      }
+      return { effects: [] };
+    });
+
+    const reopenFinal = retainRemoteCardSession('host', 'cancel-task');
+    ensureRemoteCard('host', 'cancel-task', 'cancel-root');
+    await vi.waitFor(() => {
+      expect(getGhostCardEntry('cancel-root')?.status).toBe('ready');
+      expect(listSpawnCards('cancel-root')).toHaveLength(30);
+    });
+    expect(backpressureFailures).toBe(0);
+    expect(maxActive).toBeLessThanOrEqual(MAX_REMOTE_RESTORE_CONCURRENCY);
+    reopenFinal();
   });
 
   it('reclaims unviewed remote cards with stale pending locks after WORKING_CARD_PROTECT_TTL_MS', async () => {
