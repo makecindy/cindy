@@ -444,7 +444,7 @@ export function Cindy3DOnboarding({ copy, onSkip, onComplete }: Cindy3DOnboardin
       </header>
 
       <section ref={stageRef} id="stage" aria-label={copy.navigationLabel}>
-        <canvas ref={canvasRef} id="scene" aria-hidden="true" />
+        <canvas ref={canvasRef} id="scene" aria-hidden="true" data-live-projection-preserve-frame="" />
         {currentPosters.map((poster, index) => (
           <div
             key={poster}

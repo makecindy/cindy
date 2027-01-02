@@ -137,6 +137,113 @@ describe('projectLiveView', () => {
   });
 });
 
+describe('canvas mirroring', () => {
+  function canvasFixture(width = 4, height = 3, attrs = '') {
+    const { host, view } = createDocuments(`<canvas width="${width}" height="${height}" ${attrs}></canvas>`);
+    const hostCanvas = host.querySelector('canvas')!;
+    const hostGetContext = vi.spyOn(Object.getPrototypeOf(hostCanvas), 'getContext');
+    const calls: string[] = [];
+    const mirroredPixels = new Set<string>();
+    const sourceState: { pixel: { x: number; y: number } | null } = { pixel: { x: 1, y: 1 } };
+    const contexts = new Map<unknown, Record<string, ReturnType<typeof vi.fn>>>();
+    const contextFor = (canvas: { width: number }) => {
+      if (!contexts.has(canvas)) {
+        const isMirrored = (canvas as unknown as HTMLCanvasElement).isConnected;
+        contexts.set(canvas, {
+          clearRect: vi.fn((x: number, y: number, w: number, h: number) => {
+            if (!isMirrored) return;
+            calls.push('clearRect');
+            for (const key of Array.from(mirroredPixels)) {
+              const [px, py] = key.split(',').map(Number);
+              if (px >= x && px < x + w && py >= y && py < y + h) mirroredPixels.delete(key);
+            }
+          }),
+          drawImage: vi.fn((source: unknown, dx: number, dy: number) => {
+            if (!isMirrored) return;
+            calls.push('drawImage');
+            if (source === hostCanvas && sourceState.pixel) {
+              mirroredPixels.add(`${sourceState.pixel.x + dx},${sourceState.pixel.y + dy}`);
+            }
+          }),
+          getImageData: vi.fn((_x: number, _y: number, w: number, h: number) => ({
+            data: new Uint8ClampedArray(w * h * 4),
+          })),
+        });
+      }
+      return contexts.get(canvas)!;
+    };
+    const canvasPrototype = Object.getPrototypeOf(view.createElement('canvas'));
+    vi.spyOn(canvasPrototype, 'getContext').mockImplementation(function (this: { width: number }) {
+      return contextFor(this);
+    });
+    const mirroredContext = () => {
+      const mirrored = view.querySelector('canvas')!;
+      return contextFor(mirrored);
+    };
+    return { host, view, hostCanvas, hostGetContext, calls, mirroredPixels, sourceState, mirroredContext, contexts };
+  }
+
+  it('clears a 2D canvas before every repaint so transparent frames do not stack', async () => {
+    const { host, view, calls, mirroredContext } = canvasFixture();
+    stop = projectLiveView(host, view);
+    await flushProjection();
+    await vi.advanceTimersByTimeAsync(240);
+    const context = mirroredContext();
+    expect(context.drawImage.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(context.clearRect).toHaveBeenCalledWith(0, 0, 4, 3);
+    expect(calls.length % 2).toBe(0);
+    calls.forEach((call, index) => expect(call).toBe(index % 2 === 0 ? 'clearRect' : 'drawImage'));
+  });
+
+  it('clears previous positions as a single sparse pixel moves across a 4096x4096 2D canvas', async () => {
+    const { host, view, mirroredPixels, sourceState, contexts } = canvasFixture(4096, 4096);
+    sourceState.pixel = { x: 100, y: 200 };
+    stop = projectLiveView(host, view);
+    await flushProjection();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(Array.from(mirroredPixels)).toEqual(['100,200']);
+
+    sourceState.pixel = { x: 3000, y: 2500 };
+    await vi.advanceTimersByTimeAsync(120);
+    expect(Array.from(mirroredPixels)).toEqual(['3000,2500']);
+
+    sourceState.pixel = { x: 4095, y: 4095 };
+    await vi.advanceTimersByTimeAsync(120);
+    expect(Array.from(mirroredPixels)).toEqual(['4095,4095']);
+
+    const readbacks = [...contexts.values()].flatMap((context) => context.getImageData.mock.calls);
+    expect(readbacks).toHaveLength(0);
+  });
+
+  it('preserves the previous mirrored frame for WebGL canvases marked to preserve frames', async () => {
+    const { host, view, mirroredPixels, sourceState, mirroredContext } = canvasFixture(
+      4,
+      3,
+      'data-live-projection-preserve-frame=""',
+    );
+    sourceState.pixel = { x: 2, y: 1 };
+    stop = projectLiveView(host, view);
+    await flushProjection();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(Array.from(mirroredPixels)).toEqual(['2,1']);
+
+    sourceState.pixel = null;
+    await vi.advanceTimersByTimeAsync(240);
+    const context = mirroredContext();
+    expect(context.clearRect).not.toHaveBeenCalled();
+    expect(context.drawImage.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(Array.from(mirroredPixels)).toEqual(['2,1']);
+  });
+
+  it('never requests a context on the source canvas', async () => {
+    const { host, view, hostCanvas, hostGetContext } = canvasFixture();
+    stop = projectLiveView(host, view);
+    await flushProjection();
+    await vi.advanceTimersByTimeAsync(360);
+    expect(hostGetContext.mock.contexts).not.toContain(hostCanvas);
+  });
+});
+
 function webviewFixture(
   content = '<div data-browser-tab-slot="b"></div><div data-browser-tab-slot="a"></div>' +
     '<div data-pool-tab-id="a" data-pool-presentation="visible">' +

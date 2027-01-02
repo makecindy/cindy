@@ -26,6 +26,7 @@ html, body, #root, [data-plugin-ui-element="workspace"] { height: 100vh !importa
 }`;
 
 const browserCanvasAttribute = 'data-live-projection-browser-canvas';
+const preserveFrameAttribute = 'data-live-projection-preserve-frame';
 
 function isMirroredBrowserCanvas(node: Node) {
   return node.nodeType === Node.ELEMENT_NODE && (node as Element).hasAttribute(browserCanvasAttribute);
@@ -324,8 +325,13 @@ export function projectLiveView(host: Document, view: Document) {
         continue;
       }
       const copy = nodes.get(canvas) as HTMLCanvasElement;
-      if (canvas.width && canvas.height && copy?.isConnected)
-        copy.getContext('2d')?.drawImage(canvas, 0, 0);
+      if (canvas.width && canvas.height && copy?.isConnected) {
+        const context = copy.getContext('2d');
+        if (!canvas.hasAttribute(preserveFrameAttribute)) {
+          context?.clearRect(0, 0, copy.width, copy.height);
+        }
+        context?.drawImage(canvas, 0, 0);
+      }
     }
   }, 120);
   view.defaultView?.addEventListener('resize', queue);
