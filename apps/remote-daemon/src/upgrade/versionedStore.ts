@@ -180,6 +180,17 @@ export class VersionedDaemonStore {
     if (canActivate && !canActivate()) return false;
     await swapSymlinkAtomic(this.paths.currentLink, targetDir);
     await writeAtomicJson(this.paths.currentPointerFile, { version }, 0o600);
+    const record = await this.readUpgradeRecord();
+    if (record.stagedVersion && compareSemver(record.stagedVersion, version) <= 0) {
+      await this.writeUpgradeRecord({
+        ...record,
+        activeVersion: version,
+        stagedVersion: null,
+        stagedSha256: null,
+        stagedAt: null,
+        applyAttempts: 0,
+      });
+    }
     return true;
   }
 

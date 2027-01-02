@@ -341,7 +341,7 @@ export async function installPlatformService(
           if (
             recordedActive &&
             isSafeVersionString(recordedActive) &&
-            compareSemver(recordedActive, options.release.version) > 0 &&
+            compareSemver(recordedActive, options.release.version) >= 0 &&
             await store.restoreActivePointer(recordedActive, authorized)
           ) {
             installedVersion = recordedActive;

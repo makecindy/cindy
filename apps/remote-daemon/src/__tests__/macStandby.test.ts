@@ -506,13 +506,20 @@ it('re-stages and activates missing installedVersion when macOS launchd job is a
   expect(await store.readActiveVersion()).toBe('0.1.0');
 });
 
-it('restores newer recorded activeVersion instead of downgrading when active pointer is missing', async () => {
+it('restores newer or content-tagged recorded activeVersion and clears stale staged downgrade when active pointer is missing', async () => {
   const store = new VersionedDaemonStore(options.daemonRoot);
-  const newerDir = path.join(options.daemonRoot, 'versions', '0.2.0');
-  await fs.mkdir(newerDir, { recursive: true });
-  await fs.writeFile(path.join(newerDir, 'daemon.mjs'), '// newer daemon\n');
+  const taggedVersion = '0.1.0.r1234abcd';
+  const taggedDir = path.join(options.daemonRoot, 'versions', taggedVersion);
+  await fs.mkdir(taggedDir, { recursive: true });
+  await fs.writeFile(path.join(taggedDir, 'daemon.mjs'), '// content-tagged daemon\n');
   const record = await store.readUpgradeRecord();
-  await store.writeUpgradeRecord({ ...record, activeVersion: '0.2.0' });
+  await store.writeUpgradeRecord({
+    ...record,
+    activeVersion: taggedVersion,
+    stagedVersion: '0.1.0',
+    stagedSha256: 'a'.repeat(64),
+    stagedAt: Date.now(),
+  });
   await fs.rm(store.paths.currentLink, { force: true });
   await fs.rm(store.paths.currentPointerFile, { force: true });
   expect(await store.readActiveVersion()).toBeNull();
@@ -523,12 +530,16 @@ it('restores newer recorded activeVersion instead of downgrading when active poi
   });
 
   const result = await installPlatformService(options);
-  expect(result).toMatchObject({ installedVersion: '0.2.0', registered: true });
-  expect(await store.readActiveVersion()).toBe('0.2.0');
+  expect(result).toMatchObject({ installedVersion: taggedVersion, registered: true });
+  expect(await store.readActiveVersion()).toBe(taggedVersion);
+  const after = await store.readUpgradeRecord();
+  expect(after.stagedVersion).toBeNull();
+  expect(after.stagedSha256).toBeNull();
 });
 
 it('skips activating staged version when standby authorization is revoked during staging', async () => {
   const store = new VersionedDaemonStore(options.daemonRoot);
+  await fs.rm(path.join(options.daemonRoot, 'versions', '0.1.0'), { recursive: true, force: true });
   await fs.rm(store.paths.currentLink, { force: true });
   await fs.rm(store.paths.currentPointerFile, { force: true });
   expect(await store.readActiveVersion()).toBeNull();
