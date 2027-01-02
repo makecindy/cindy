@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DeviceLinkError } from '../protocol.js';
 import { RemoteListingReadCoalescer } from '../listingReadCoalescer.js';
 
 describe('RemoteListingReadCoalescer', () => {
@@ -95,5 +96,71 @@ describe('RemoteListingReadCoalescer', () => {
     expect(settledA).toBe(true);
     expect(settledB).toBe(false);
     expect(await waiterA).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+  });
+
+  it('preserves everDispatched INVOKE_TIMEOUT semantics when a wire-timed-out waiter promotes and expires in admission', async () => {
+    vi.useFakeTimers();
+    let nowMs = 0;
+    const advance = async (ms: number) => {
+      nowMs += ms;
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+
+    const coalescer = new RemoteListingReadCoalescer(() => nowMs);
+    const key = { channel: 'maker:list-agent-commands', args: ['/repo'] as unknown[] };
+
+    let rejectFirstWire!: (error: unknown) => void;
+    let scheduleCalls = 0;
+    let rejectPromotedSchedule!: (error: unknown) => void;
+    const schedule = (_p: unknown, _b: () => number, exec: () => Promise<unknown>) => {
+      scheduleCalls += 1;
+      if (scheduleCalls === 1) return exec();
+      return new Promise<never>((_resolve, reject) => {
+        rejectPromotedSchedule = reject;
+      });
+    };
+
+    const first = coalescer
+      .run(
+        'scope',
+        'desktop',
+        key,
+        'foreground',
+        5_000,
+        undefined,
+        schedule,
+        () => new Promise((_resolve, reject) => {
+          rejectFirstWire = reject;
+        }),
+      )!
+      .catch((error: unknown) => error);
+
+    await advance(3_000);
+    const longWaiter = coalescer
+      .run(
+        'scope',
+        'desktop',
+        key,
+        'foreground',
+        25_000,
+        undefined,
+        schedule,
+        () => new Promise(() => {}),
+      )!
+      .catch((error: unknown) => error);
+
+    await advance(1_999);
+    const wireTimeout = new DeviceLinkError('INVOKE_TIMEOUT', 'wire timed out');
+    wireTimeout.inFlight = true;
+    rejectFirstWire(wireTimeout);
+
+    expect(await first).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+    await Promise.resolve();
+    expect(scheduleCalls).toBe(2);
+
+    const bp = new DeviceLinkError('BACKPRESSURE', 'admission expired');
+    bp.inFlight = false;
+    rejectPromotedSchedule(bp);
+    expect(await longWaiter).toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
   });
 });
