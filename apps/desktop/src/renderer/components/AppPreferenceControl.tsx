@@ -120,12 +120,12 @@ export function AppPreferenceControl() {
         bridge.reply({ requestId: request.requestId, ok: false }); return;
       }
       if (request.operation === 'app-action') {
-        const { previewAppAction, runAppAction } = await import('@/appActions');
-        if (!isDataOwnerPushStampCurrent(request.ownerStamp) || Date.now() > request.expiresAt) {
+        const actions = await import('@/appActions').catch(() => undefined);
+        if (!actions || !isDataOwnerPushStampCurrent(request.ownerStamp) || Date.now() > request.expiresAt) {
           bridge.reply({ requestId: request.requestId, ok: false }); return;
         }
         bridge.reply({ requestId: request.requestId, ok: true,
-          appAction: await (request.appAction?.preview ? previewAppAction : runAppAction)(request.appAction) }); return;
+          appAction: await (request.appAction?.preview ? actions.previewAppAction : actions.runAppAction)(request.appAction) }); return;
       }
       try {
         if (request.operation === 'refresh-themes') {

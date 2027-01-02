@@ -3,9 +3,10 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppPreferenceRequest } from '../../../shared/appPreferenceControl';
 
-const state = vi.hoisted(() => ({ current: true, families: ['old-local'], refresh: vi.fn(), reply: vi.fn(), runAction: vi.fn(), loadingAction: false }));
+const state = vi.hoisted(() => ({ current: true, families: ['old-local'], refresh: vi.fn(), reply: vi.fn(), runAction: vi.fn(), loadingAction: false, brokenAction: false }));
 vi.mock('@/appActions', () => {
   if (state.loadingAction) state.current = false;
+  if (state.brokenAction) throw new Error('chunk failed');
   return { runAppAction: state.runAction, previewAppAction: state.runAction };
 });
 vi.mock('@/contexts/dataOwnerGeneration', () => ({ isDataOwnerPushStampCurrent: () => state.current }));
@@ -42,6 +43,9 @@ beforeEach(() => {
   localStorage.setItem('theme.familyId', 'old-local');
   __resetLoginFirstLaunchLightGateForTest();
   state.current = true;
+  state.loadingAction = false;
+  state.brokenAction = false;
+  state.runAction.mockReset();
   state.families = ['old-local'];
   state.reply.mockReset();
   state.refresh.mockReset();
@@ -169,10 +173,18 @@ describe('theme refresh confirmation', () => {
 });
 
 describe('an action loaded for another account', () => {
+  const action = (requestId: string) => ({ ...request(), requestId, operation: 'app-action' as const, appAction: { id: 'account.rename', args: {} } });
+
+  it('answers that nothing ran when the action code cannot be loaded', async () => {
+    state.brokenAction = true;
+    await act(async () => { await receive(action('broken')); });
+    expect(state.reply).toHaveBeenCalledExactlyOnceWith({ requestId: 'broken', ok: false });
+    expect(state.runAction).not.toHaveBeenCalled();
+  });
+
   it('runs nothing when the account changed while the action code was loading', async () => {
     state.loadingAction = true;
-    const input = { ...request(), requestId: 'action', operation: 'app-action' as const, appAction: { id: 'account.rename', args: {} } };
-    await act(async () => { await receive(input); });
+    await act(async () => { await receive(action('action')); });
     expect(state.reply).toHaveBeenCalledExactlyOnceWith({ requestId: 'action', ok: false });
     expect(state.runAction).not.toHaveBeenCalled();
   });
