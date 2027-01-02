@@ -65,6 +65,10 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var recoveryState = XdtDictationRecoveryState()
   private let firstChunkWatchdogSeconds: TimeInterval = 2.5
   private var firstChunkWatchdogWorkItem: DispatchWorkItem?
+  private var voiceCallRecoveryWorkItem: DispatchWorkItem?
+  private var voiceCallRecoveryRound = 0
+  private var voiceCallAwaitedRecoveryRound: Int?
+  private var voiceCallRecovery = XdtVoiceCallRecoveryTrace()
   private var deactivateWorkItem: DispatchWorkItem?
   private let sessionKeepAliveSeconds: TimeInterval = 10
   private let sessionStateQueue = DispatchQueue(label: "com.xdtmaker.realtime-audio.session-state")
@@ -115,14 +119,12 @@ public class XdtMobileRealtimeAudioModule: Module {
 
     AsyncFunction("enqueuePlayback") { (itemId: String, base64Pcm16: String, sampleRate: Double, done: Bool) in
       return self.sessionStateQueue.sync { () -> Bool in
-        guard self.isCapturing else { return false }
-        let pcmData = Data(base64Encoded: base64Pcm16) ?? Data()
-        guard self.capture.enqueuePlaybackItemId(itemId, pcm16: pcmData, sampleRate: sampleRate, done: done) else {
-          self.emitError("Realtime audio playback failed.", playbackFailed: true)
-          self.stopCaptureLocked(deactivateImmediately: true)
-          return false
-        }
-        return true
+        self.enqueuePlaybackLocked(
+          itemId,
+          pcm16: Data(base64Encoded: base64Pcm16) ?? Data(),
+          sampleRate: sampleRate,
+          done: done
+        )
       }
     }
 
@@ -323,6 +325,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     interruptionReason = nil
     awaitingResumedChunk = false
     recoveryState.reset()
+    voiceCallRecovery = XdtVoiceCallRecoveryTrace()
 
     if let sampleRate = numericOption(options, key: "sampleRate"), sampleRate > 0 {
       targetSampleRate = sampleRate
@@ -382,6 +385,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
       allowBackgroundCapture = allowBackground || allowKeyboardBackground
+      if voiceProcessing { recoveryState.beginVoiceCallStartup(now: ProcessInfo.processInfo.systemUptime) }
       installEngineConfigurationObserver()
       startDrainTimerLocked()
       if !voiceProcessing {
@@ -403,6 +407,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     timer.setEventHandler { [weak self] in
       guard let self else { return }
       self.collectChunksLocked(emit: true)
+      self.finishInterruptedPlaybackLocked()
       if self.capture.overflowed {
         self.emitError("Realtime microphone delivery fell behind.")
         self.stopCaptureLocked(deactivateImmediately: true)
@@ -533,6 +538,7 @@ public class XdtMobileRealtimeAudioModule: Module {
           awaitingResumedChunk = false
           interruptionReason = nil
         }
+        if let trace = voiceCallRecovery.takeForDeliveredChunk() { chunk["captureRecovery"] = trace }
         let payload = chunk
         DispatchQueue.main.async { [weak self] in self?.sendEvent(onAudioChunk, payload) }
       }
@@ -548,6 +554,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   private func stopCaptureLocked(deactivateImmediately: Bool) {
     cancelInterruptionTimeoutLocked()
     cancelFirstChunkWatchdogLocked()
+    cancelVoiceCallRecoveryLocked()
     if deactivateImmediately { removeAudioSessionObservers() }
     drainTimer?.cancel()
     drainTimer = nil
@@ -570,7 +577,10 @@ public class XdtMobileRealtimeAudioModule: Module {
 
   private func emitError(_ message: String, interruptionOutcome: String? = nil, playbackFailed: Bool = false) {
     var fields: [String: Any] = ["message": message, "captureId": captureId]
-    if playbackFailed { fields["playbackFailed"] = true }
+    if playbackFailed || (ownedVoiceProcessing && capture.hasUnfinishedPlayback) {
+      fields["playbackFailed"] = true
+    }
+    if let trace = voiceCallRecovery.fields { fields["captureRecovery"] = trace }
     if let interruptionOutcome {
       fields["interruptionOutcome"] = interruptionOutcome
       fields["interruptionReason"] = interruptionReason
@@ -616,6 +626,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       guard let observedEngine else { return }
       self?.handleEngineConfigurationChange(for: observedEngine)
     }
+    if ownedVoiceProcessing { handleEngineConfigurationChange(for: observedEngine) }
   }
 
   private func removeAudioSessionObservers() {
@@ -647,9 +658,10 @@ public class XdtMobileRealtimeAudioModule: Module {
           }
           self.interruptionReason = rawReason
           if self.isCapturing {
+            self.cancelVoiceCallRecoveryLocked()
             self.drainTimer?.cancel()
             self.drainTimer = nil
-            self.capture.stop()
+            self.capture.tearDownEngine()
             self.collectChunksLocked(emit: false)
             self.isCapturing = false
             self.interruptedVoiceCall = true
@@ -711,6 +723,17 @@ public class XdtMobileRealtimeAudioModule: Module {
       awaitingResumedChunk = true
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
+      let now = ProcessInfo.processInfo.systemUptime
+      recoveryState.beginVoiceCallStartup(now: now)
+      if capture.hasUnfinishedPlayback {
+        voiceCallRecoveryRound += 1
+        voiceCallEngineRecoveredLocked(now: now)
+        scheduleVoiceCallRecoveryCheckLocked(
+          reason: XdtDictationRecoveryState.noAudioFramesReason,
+          after: recoveryState.voiceCallRecoverySeconds,
+          replace: true
+        )
+      }
       installEngineConfigurationObserver()
       startDrainTimerLocked()
     } catch {
@@ -797,25 +820,87 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
-  private func recoverVoiceCallCaptureLocked(reason: String) {
+  private func enqueuePlaybackLocked(_ itemId: String, pcm16: Data, sampleRate: Double, done: Bool) -> Bool {
+    if interruptedVoiceCall {
+      capture.recordDroppedPlaybackItemId(itemId, done: done)
+      return true
+    }
+    guard isCapturing else { return false }
+    var result = capture.enqueuePlaybackItemId(itemId, pcm16: pcm16, sampleRate: sampleRate, done: done)
+    if result == .engineStopped || result == .interrupted {
+      handleStoppedEngineLocked(capture.engine, trigger: .playback)
+      guard isCapturing else { return false }
+      if result == .interrupted { return true }
+      result = capture.enqueuePlaybackItemId(itemId, pcm16: pcm16, sampleRate: sampleRate, done: done)
+    }
+    switch result {
+    case .queued:
+      return true
+    case .engineStopped, .interrupted:
+      voiceCallRecoveryRound += 1
+      voiceCallAwaitedRecoveryRound = nil
+      if done { capture.recordDroppedPlaybackItemId(itemId, done: true) }
+      handleEngineConfigurationChange(for: capture.engine)
+      return true
+    default:
+      emitError("Realtime audio playback failed.", playbackFailed: true)
+      stopCaptureLocked(deactivateImmediately: true)
+      return false
+    }
+  }
+
+  private func recoverVoiceCallCaptureLocked(reason: String, trigger: XdtVoiceCallRecoveryTrace.Trigger) {
+    let now = ProcessInfo.processInfo.systemUptime
+    let startedRecoveryWindow = recoveryState.voiceCallRecoveryDeadline == nil
+    voiceCallRecovery.trigger = trigger
     switch recoveryState.beginVoiceCallRecovery(
       isCapturing: isCapturing,
       ownedVoiceProcessing: ownedVoiceProcessing,
-      reason: reason
+      reason: reason,
+      now: now
     ) {
     case .ignore:
       return
     case .fail(let failReason):
-      emitError(failReason)
-      stopCaptureLocked(deactivateImmediately: true)
+      let reachedLimit = recoveryState.voiceCallRestarts >= recoveryState.maxVoiceCallRestarts
+      failVoiceCallRecoveryLocked(failReason, reachedLimit ? .restartLimit : .deadline)
       return
     case .proceed:
       break
     }
+    voiceCallRecoveryRound += 1
+    voiceCallAwaitedRecoveryRound = nil
+    scheduleVoiceCallRecoveryCheckLocked(
+      reason: reason,
+      after: recoveryState.voiceCallRecoverySeconds,
+      replace: startedRecoveryWindow
+    )
+    collectChunksLocked(emit: true)
+    voiceCallRecovery.restarted(at: now)
+    do {
+      try capture.restartAfterConfigurationChange()
+      if voiceCallCanContinueLocked() {
+        voiceCallEngineRecoveredLocked()
+        return
+      }
+      voiceCallRecovery.rebuildReason = .voiceProcessingOff
+    } catch {
+      voiceCallRecovery.rebuildReason = .restartFailed
+      voiceCallRecovery.errorCode = (error as NSError).code
+    }
+    rebuildVoiceCallCaptureLocked(reason: reason)
+  }
+
+  private func rebuildVoiceCallCaptureLocked(reason: String) {
+    guard recoveryState.beginVoiceCallRebuild() else {
+      failVoiceCallRecoveryLocked(reason, .rebuildLimit)
+      return
+    }
+    voiceCallRecovery.rebuilds += 1
     drainTimer?.cancel()
     drainTimer = nil
-    capture.stop()
-    collectChunksLocked(emit: true)
+    capture.tearDownEngine()
+    collectChunksLocked(emit: false)
     recoveryState.advanceBaseForNextEngine(resetFirstChunkBudget: false)
     let session = AVAudioSession.sharedInstance()
     do {
@@ -832,49 +917,110 @@ public class XdtMobileRealtimeAudioModule: Module {
         playbackSampleRate: voicePlaybackSampleRate,
         allowCarRouteFallback: carRouteFallback
       )
-      guard recoveryState.canContinueVoiceCallRecovery(
-        isCapturing: isCapturing,
-        ownedVoiceProcessing: ownedVoiceProcessing,
-        voiceProcessingActive: capture.voiceProcessingActive,
-        allowCarRouteFallback: carRouteFallback
-      ) else {
-        emitError(reason)
-        stopCaptureLocked(deactivateImmediately: true)
+      guard voiceCallCanContinueLocked(allowCarRouteFallback: carRouteFallback) else {
+        failVoiceCallRecoveryLocked(reason, .voiceProcessingOff)
         return
       }
-      engineStartedAt = Date().timeIntervalSince1970 * 1000
-      isCapturing = true
+      voiceCallEngineRecoveredLocked()
       installEngineConfigurationObserver()
       startDrainTimerLocked()
     } catch {
-      emitError(reason)
-      stopCaptureLocked(deactivateImmediately: true)
+      voiceCallRecovery.errorCode = (error as NSError).code
+      failVoiceCallRecoveryLocked(reason, .rebuildFailed)
     }
+  }
+
+  private func voiceCallEngineRecoveredLocked(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    engineStartedAt = Date().timeIntervalSince1970 * 1000
+    recoveryState.recordVoiceCallEngineStart(now: now)
+    voiceCallAwaitedRecoveryRound = voiceCallRecoveryRound
+  }
+
+  private func finishInterruptedPlaybackLocked() {
+    guard voiceCallAwaitedRecoveryRound == voiceCallRecoveryRound,
+          capture.engine.isRunning,
+          capture.receivedFrames else { return }
+    voiceCallAwaitedRecoveryRound = nil
+    capture.finishInterruptedPlayback()
+  }
+
+  private func voiceCallCanContinueLocked(allowCarRouteFallback: Bool? = nil) -> Bool {
+    recoveryState.canContinueVoiceCallRecovery(
+      isCapturing: isCapturing,
+      ownedVoiceProcessing: ownedVoiceProcessing,
+      voiceProcessingActive: capture.voiceProcessingActive,
+      allowCarRouteFallback: allowCarRouteFallback ?? isCarAudioRoute(AVAudioSession.sharedInstance())
+    )
+  }
+
+  private func failVoiceCallRecoveryLocked(_ reason: String, _ failure: XdtVoiceCallRecoveryTrace.Failure) {
+    voiceCallRecovery.failure = failure
+    emitError(reason)
+    stopCaptureLocked(deactivateImmediately: true)
+  }
+
+  private func scheduleVoiceCallRecoveryCheckLocked(reason: String, after delay: TimeInterval, replace: Bool = false) {
+    if replace {
+      voiceCallRecoveryWorkItem?.cancel()
+      voiceCallRecoveryWorkItem = nil
+    }
+    guard voiceCallRecoveryWorkItem == nil else { return }
+    let workItem = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.voiceCallRecoveryWorkItem = nil
+      guard self.isCapturing, self.ownedVoiceProcessing else { return }
+      let isRunning = self.capture.engine.isRunning
+      if isRunning && self.capture.receivedFrames {
+        self.collectChunksLocked(emit: true)
+        self.finishInterruptedPlaybackLocked()
+        self.cancelVoiceCallRecoveryLocked()
+      } else if isRunning, let wait = self.recoveryState.remainingFirstFrameWait(now: ProcessInfo.processInfo.systemUptime) {
+        self.scheduleVoiceCallRecoveryCheckLocked(reason: reason, after: wait)
+      } else {
+        self.failVoiceCallRecoveryLocked(reason, .deadline)
+      }
+    }
+    voiceCallRecoveryWorkItem = workItem
+    sessionStateQueue.asyncAfter(deadline: .now() + delay, execute: workItem)
+  }
+
+  private func cancelVoiceCallRecoveryLocked() {
+    voiceCallRecoveryWorkItem?.cancel()
+    voiceCallRecoveryWorkItem = nil
+    voiceCallRecoveryRound += 1
+    voiceCallAwaitedRecoveryRound = nil
+    voiceCallRecovery = XdtVoiceCallRecoveryTrace()
+    recoveryState.endVoiceCallRecovery()
   }
 
   private func handleEngineConfigurationChange(for engine: AVAudioEngine) {
     sessionStateQueue.async { [weak self, weak engine] in
       guard let self, let engine else { return }
-      switch self.recoveryState.handleEngineConfigurationChange(
-        isCapturing: self.isCapturing,
-        ownedVoiceProcessing: self.ownedVoiceProcessing,
-        matchesCurrentEngine: self.capture.engine === engine,
-        engineIsRunning: self.capture.engine.isRunning
-      ) {
-      case .ignore:
-        return
-      case .failVoiceCall(let reason):
-        self.emitError(reason)
-        self.stopCaptureLocked(deactivateImmediately: true)
-      case .recoverDictation(let reason):
-        self.recoverDictationCaptureLocked(
-          reason: reason,
-          forceReactivate: false,
-          countAgainstConfigLimit: true
-        )
-      case .recoverVoiceCall(let reason):
-        self.recoverVoiceCallCaptureLocked(reason: reason)
-      }
+      self.handleStoppedEngineLocked(engine, trigger: .engine)
+    }
+  }
+
+  private func handleStoppedEngineLocked(_ engine: AVAudioEngine, trigger: XdtVoiceCallRecoveryTrace.Trigger) {
+    switch recoveryState.handleEngineConfigurationChange(
+      isCapturing: isCapturing,
+      ownedVoiceProcessing: ownedVoiceProcessing,
+      matchesCurrentEngine: capture.engine === engine,
+      engineIsRunning: capture.engine.isRunning,
+      now: ProcessInfo.processInfo.systemUptime
+    ) {
+    case .ignore:
+      return
+    case .failVoiceCall(let reason):
+      emitError(reason)
+      stopCaptureLocked(deactivateImmediately: true)
+    case .recoverDictation(let reason):
+      recoverDictationCaptureLocked(
+        reason: reason,
+        forceReactivate: false,
+        countAgainstConfigLimit: true
+      )
+    case .recoverVoiceCall(let reason):
+      recoverVoiceCallCaptureLocked(reason: reason, trigger: trigger)
     }
   }
 

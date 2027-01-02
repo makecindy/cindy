@@ -493,6 +493,23 @@ describe('MobileVoiceCallController', () => {
     });
   });
 
+  it('keeps the call when capture returns after consecutive engine configuration changes', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    for (let change = 1; change <= 2; change++) {
+      const lost = h.getAudioCallbacks()!;
+      lost.onError(new Error('Realtime audio route configuration changed.'));
+      lost.onError(new Error('Realtime audio route configuration changed.'));
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.getAudioStartCount()).toBe(change + 1);
+    }
+    h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.invokes.map(({ args }) => (args?.[0] as { op: string }).op)).toContain('audio');
+    expect(h.getAudioStartCount()).toBe(3);
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null });
+  });
+
   describe('capture lost while muted', () => {
     const configChanged = () => new Error('Realtime audio route configuration changed.');
     const ops = (h: ReturnType<typeof makeHarness>) =>

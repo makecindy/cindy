@@ -152,7 +152,7 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('.allowBluetoothA2DP');
     expect(iosModule).toContain('ownedSessionMode');
     expect(iosModule).toContain('AVAudioEngineConfigurationChange');
-    expect(iosModule).toMatch(/guard self\.capture\.enqueuePlaybackItemId\([^\n]+\) else \{\s*self\.emitError\("Realtime audio playback failed\.", playbackFailed: true\)\s*self\.stopCaptureLocked\(deactivateImmediately: true\)\s*return false/);
+    expect(iosModule).toMatch(/default:\s*emitError\("Realtime audio playback failed\.", playbackFailed: true\)\s*stopCaptureLocked\(deactivateImmediately: true\)\s*return false/);
     expect(iosModule).toContain('AVAudioSession.InterruptionType.ended');
     expect(iosModule).toContain('.shouldResume');
     expect(iosModule).toContain('chunkIndexBase');
@@ -172,21 +172,29 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)');
     expect(iosModule).toContain('guard !((self.isCapturing || self.interruptedVoiceCall) && self.allowBackgroundCapture) else { return }');
 
-    const recoverStart = iosModule.indexOf('private func recoverVoiceCallCaptureLocked(reason: String)');
-    const recoverEnd = iosModule.indexOf('private func handleEngineConfigurationChange', recoverStart);
-    expect(recoverStart).toBeGreaterThan(-1);
-    expect(recoverEnd).toBeGreaterThan(recoverStart);
-    const recoverBlock = iosModule.slice(recoverStart, recoverEnd);
-    const activateIdx = recoverBlock.indexOf('try activateAudioSessionLocked(');
-    const carRouteIdx = recoverBlock.indexOf('let carRouteFallback = isCarAudioRoute(session)');
-    const captureStartIdx = recoverBlock.indexOf('try capture.start(');
-    const canContinueIdx = recoverBlock.indexOf('recoveryState.canContinueVoiceCallRecovery(');
+    const rebuildStart = iosModule.indexOf('private func rebuildVoiceCallCaptureLocked(reason: String)');
+    const rebuildEnd = iosModule.indexOf('private func voiceCallEngineRecoveredLocked', rebuildStart);
+    expect(rebuildStart).toBeGreaterThan(-1);
+    expect(rebuildEnd).toBeGreaterThan(rebuildStart);
+    const rebuildBlock = iosModule.slice(rebuildStart, rebuildEnd);
+    const activateIdx = rebuildBlock.indexOf('try activateAudioSessionLocked(');
+    const carRouteIdx = rebuildBlock.indexOf('let carRouteFallback = isCarAudioRoute(session)');
+    const captureStartIdx = rebuildBlock.indexOf('try capture.start(');
+    const canContinueIdx = rebuildBlock.indexOf('voiceCallCanContinueLocked(');
     expect(activateIdx).toBeGreaterThan(-1);
     expect(carRouteIdx).toBeGreaterThan(activateIdx);
     expect(captureStartIdx).toBeGreaterThan(carRouteIdx);
     expect(canContinueIdx).toBeGreaterThan(captureStartIdx);
-    expect(recoverBlock.slice(captureStartIdx, canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
-    expect(recoverBlock.slice(canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
+    expect(rebuildBlock.slice(captureStartIdx, canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
+    expect(rebuildBlock.slice(canContinueIdx)).toContain('allowCarRouteFallback: carRouteFallback');
+
+    const canContinueFnStart = iosModule.indexOf('private func voiceCallCanContinueLocked(');
+    const canContinueFnEnd = iosModule.indexOf('private func failVoiceCallRecoveryLocked(', canContinueFnStart);
+    expect(canContinueFnStart).toBeGreaterThan(-1);
+    expect(canContinueFnEnd).toBeGreaterThan(canContinueFnStart);
+    const canContinueFnBlock = iosModule.slice(canContinueFnStart, canContinueFnEnd);
+    expect(canContinueFnBlock).toContain('recoveryState.canContinueVoiceCallRecovery(');
+    expect(canContinueFnBlock).toContain('allowCarRouteFallback: allowCarRouteFallback ?? isCarAudioRoute(AVAudioSession.sharedInstance())');
 
     const carPlayStrings = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/en.lproj/Localizable.strings'),
@@ -250,7 +258,7 @@ describe('mobile native boundary contracts', () => {
     expect(audioCaptureObjC).toContain('AudioCaptureExceptionError(NSException *exception)');
     expect(audioCaptureObjC).toContain('_player.engine != _engine');
     expect(audioCaptureObjC).toContain('_cuePlayer.engine != _engine');
-    expect(audioCaptureObjC).toContain('if (!marker) return NO;');
+    expect(audioCaptureObjC).toContain('if (!marker) return XdtPlaybackEnqueueResultFailed;');
     expect((audioCaptureObjC.match(/@catch \(NSException \*exception\)/g) ?? []).length).toBeGreaterThanOrEqual(8);
 
     const holdToTalkSpeech = readFileSync(
