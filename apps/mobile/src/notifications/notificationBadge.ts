@@ -41,6 +41,7 @@ export function createTaskBadgeSync(read: () => number | undefined, current: () 
           if (disposed || !current()) return;
           const count = read();
           if (count === undefined || count === last || !Number.isSafeInteger(count) || count < 0) return;
+          last = undefined;
           const applied = await write(count);
           if (applied !== false && !disposed && generation === forceGeneration) last = count;
         });

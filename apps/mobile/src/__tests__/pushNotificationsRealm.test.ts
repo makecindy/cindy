@@ -276,6 +276,24 @@ describe('push notification realm routing', () => {
     await Promise.all([firstAttempt, coalescedRetry]);
     expect(retryWritten).toEqual([4, 4]);
     retryController.dispose();
+
+    const restoreWritten: number[] = [];
+    let currentRestoreCount = 1;
+    const restoreController = createTaskBadgeSync(
+      () => currentRestoreCount,
+      () => true,
+      async (next) => {
+        restoreWritten.push(next);
+        return next !== 2;
+      },
+    );
+    await restoreController.sync();
+    currentRestoreCount = 2;
+    await restoreController.sync();
+    currentRestoreCount = 1;
+    await restoreController.sync();
+    expect(restoreWritten).toEqual([1, 2, 1]);
+    restoreController.dispose();
   });
 
   it('does not restore an old account count after sign-out during a native write', async () => {
