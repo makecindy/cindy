@@ -21,6 +21,7 @@ import { projectOrcaLeadInboxSignals } from '@/session/offlineInboxSignals';
 import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from '@/session/orcaLeadRunning';
 import { projectOrcaQuestionRows } from '@/session/orcaQuestionRows';
 import { buildQueuedTextMessage } from '@/session/inputProjection';
+import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { SESSION_STARTING_TTL_MS } from '@/session/sessionStarting';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
@@ -665,6 +666,40 @@ describe('a message just sent from this phone', () => {
 
     resolvePendingRefresh(new Map([['sched-worker-refresh', automation({ running: true })]]));
     await pendingRefresh;
+    clearSessionScheduleIndexCache();
+  });
+
+  it('keeps running state across read/all-read events and rejects older cross-cache schedule loads', async () => {
+    clearSessionScheduleIndexCache();
+    const lead = task('sched-lead-order', { orcaRole: 'lead' });
+    const child = worker('sched-worker-order', 'sched-lead-order');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, lead, child]);
+    getHomeViewSession().write(
+      HOME_SCHEDULE_INDEX_KEY,
+      new Map<string, RemoteSessionScheduleInfo>([['sched-worker-order', automation({ running: true })]]),
+    );
+
+    remoteScheduleEventStore.apply(MAC, { type: 'read', scheduleId: 'sched-1' });
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-order')?.running).toBe(true);
+    remoteScheduleEventStore.apply(MAC, { type: 'all-read' });
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-order')?.running).toBe(true);
+
+    let resolveOlderHistory!: (v: Map<string, RemoteSessionScheduleInfo>) => void;
+    const olderHistory = loadSessionScheduleIndexThrottled(
+      MAC,
+      () => new Promise(resolve => { resolveOlderHistory = resolve; }),
+      { includeHistory: true, force: true },
+    );
+    await loadSessionScheduleIndexThrottled(
+      MAC,
+      async () => new Map([['sched-worker-order', automation({ running: false })]]),
+      { includeHistory: false, force: true },
+    );
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-order')?.running).not.toBe(true);
+
+    resolveOlderHistory(new Map([['sched-worker-order', automation({ running: true })]]));
+    await olderHistory;
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-order')?.running).not.toBe(true);
     clearSessionScheduleIndexCache();
   });
 });

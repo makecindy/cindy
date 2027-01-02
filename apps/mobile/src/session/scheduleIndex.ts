@@ -274,8 +274,10 @@ interface ScheduleRunningCacheState {
   runningSessionIds: ReadonlySet<string> | null;
   invalidatedAll: boolean;
   invalidatedSessions: Set<string>;
+  seq: number;
 }
 const scheduleRunningStateByDevice = new Map<string, ScheduleRunningCacheState>();
+let nextScheduleRunningStateSeq = 0;
 let scheduleIndexCacheGeneration = 0;
 
 function hasRemoteErrorMarker(error: unknown, marker: string): boolean {
@@ -325,6 +327,7 @@ export function loadSessionScheduleIndexThrottled(
     if (withinTtl && !failedUnresponsiveButRecovered) return existing.promise;
   }
   const generation = scheduleIndexCacheGeneration;
+  const loadSeq = ++nextScheduleRunningStateSeq;
   const promise = load();
   const entry: ScheduleIndexThrottleEntry = {
     at: now(),
@@ -348,15 +351,19 @@ export function loadSessionScheduleIndexThrottled(
         entry.at = now();
         entry.acceptedIndex = index;
         if (generation === scheduleIndexCacheGeneration) {
-          const runningSessionIds = new Set<string>();
-          for (const [sessionId, info] of index) {
-            if (info.running) runningSessionIds.add(sessionId);
+          const currentState = scheduleRunningStateByDevice.get(key);
+          if (!currentState || loadSeq > currentState.seq) {
+            const runningSessionIds = new Set<string>();
+            for (const [sessionId, info] of index) {
+              if (info.running) runningSessionIds.add(sessionId);
+            }
+            scheduleRunningStateByDevice.set(key, {
+              runningSessionIds,
+              invalidatedAll: false,
+              invalidatedSessions: new Set(),
+              seq: loadSeq,
+            });
           }
-          scheduleRunningStateByDevice.set(key, {
-            runningSessionIds,
-            invalidatedAll: false,
-            invalidatedSessions: new Set(),
-          });
         }
       }
     },
@@ -447,7 +454,9 @@ export function noteScheduleEventInIndexCache(
         runningSessionIds: null,
         invalidatedAll: false,
         invalidatedSessions: new Set<string>(),
+        seq: 0,
       };
+      runningState.seq = ++nextScheduleRunningStateSeq;
       if (change.sessionId && !change.scheduleListChanged) {
         runningState.invalidatedSessions.add(change.sessionId);
       } else {
