@@ -26,6 +26,7 @@ import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { isSupportedRuntimeEffort, resolveRetainedRuntimeEffort, applyRuntimeSelectionAxesWithRecovery } from './runtimeSelectionAxes.js';
 import { lookupVerifiedContextWindow, hasModelWindowContextToProtect } from './contextOverflowRollover.js';
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent } from '../device-link/broadcast-tap.js';
+import { notifyAgentIslandSessionPatch } from '../localDb/agentIslandSessionPatch.js';
 import { normalizeDeviceLinkSetModelWireArgs } from './setModelWireArgs.js';
 import { CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1 } from '@cindy/device-link';
 import { resolveCurrentSetModelProviderId, resolveSetModelGuardProviderId, resolveExclusiveSetModelReroute } from '../maker-host/model-route-guard.js';
@@ -1991,6 +1992,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           assertTransferOwner();
           if (transferred) {
             try {
+              notifyAgentIslandSessionPatch(
+                sessionId,
+                { providerId: targetRouteProviderId },
+                () => isDataOwnerBroadcastScopeCurrent(transferOwner),
+              );
               broadcastSessionPatched(sessionId, {
                 sdkSessionId: transferred.newSdkSessionId,
                 model, providerId: targetRouteProviderId,

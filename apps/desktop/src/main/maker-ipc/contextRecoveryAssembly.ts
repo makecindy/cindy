@@ -1,6 +1,7 @@
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { SHARED_TASK_REPLAY_AUTHOR } from './sharedTaskReplay.js';
 import { handoffPreviewText } from './agentHandoff.js';
+import { notifyAgentIslandSessionPatch } from '../localDb/agentIslandSessionPatch.js';
 import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './contextOverflowRollover.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { AgentMeta } from '../../renderer/lib/ccAgent.types';
@@ -123,6 +124,13 @@ export async function commitContextRecoveryWithPorts(ports: CommitContextRecover
             : sessionKindRow?.agentKind === 'acp'
               ? 'acp'
               : 'cc';
+      if (meta.replacementRoute) {
+        notifyAgentIslandSessionPatch(
+          sessionId,
+          { providerId: meta.replacementRoute.providerId },
+          () => ports.isDataOwnerBroadcastScopeCurrent(ownerScope),
+        );
+      }
       ports.broadcastSessionPatched(
         sessionId,
         {

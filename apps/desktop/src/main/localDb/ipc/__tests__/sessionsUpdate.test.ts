@@ -247,6 +247,7 @@ import { projectModelGroupSessionListBinding } from '../../../model-groups/sessi
 import { readAgentSwitchSessionRow } from '../../../maker-ipc/agentSwitchDepsCore.js';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../../maker-ipc/sessionRuntimeControl.js';
 import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js';
+import { notifyAgentIslandSessionPatch } from '../../agentIslandSessionPatch';
 
 import {
   applyAgentSwitchToSessionRow,
@@ -5183,6 +5184,158 @@ describe('task snooze persistence', () => {
       sessionId: 'cc-local',
       patch: { status: 'archived', updatedAt: new Date(ts).toISOString() },
     });
+  });
+
+  it('does not forward saved scheduled ACP preference projections to the Agent Island while Codex is running', async () => {
+    const sessionId = 'sched-island-codex-live';
+    const savedAcpBaseline: ScheduledModelBaseline = {
+      scopeId: 'sched-island-1',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'gemini-3-pro',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      effort: 'high',
+      fastMode: false,
+    };
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Scheduled Codex Run', 'active', 'codex', NULL, 'gpt-5.4', 'openai', 'high', 0, ?, 1, 1)`,
+    ).run(sessionId, JSON.stringify(savedAcpBaseline));
+    const notifyIslandMock = vi.mocked(notifyAgentIslandSessionPatch);
+    notifyIslandMock.mockClear();
+
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const updateScheduledPreference = createUpdateScheduledPreference({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+    });
+
+    expect(await updateScheduledPreference(sessionId, { effort: 'low' })).toBe(true);
+    expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
+      sessionId,
+      patch: expect.objectContaining({
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        effort: 'low',
+      }),
+    });
+    expect(notifyIslandMock).not.toHaveBeenCalled();
+
+    notifyIslandMock.mockClear();
+    expect(await updateScheduledPreference(sessionId, null)).toBe(true);
+    expect(notifyIslandMock).toHaveBeenCalledWith(
+      sessionId,
+      { agentKind: 'codex', providerId: 'openai' },
+      expect.any(Function),
+    );
+  });
+
+  it('forwards committed live route instead of projected scheduled baseline on switch and field persistence', async () => {
+    const sessionId = 'sched-island-switch-commit';
+    const savedAcpBaseline: ScheduledModelBaseline = {
+      scopeId: 'sched-island-2',
+      agentKind: 'acp',
+      agentDeviceId: null,
+      model: 'gemini-3-pro',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      effort: 'high',
+      fastMode: false,
+    };
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Scheduled Switch', 'active', 'cc', NULL, 'claude-sonnet-4-6', 'anthropic', 'high', 0, ?, 1, 1)`,
+    ).run(sessionId, JSON.stringify(savedAcpBaseline));
+    const notifyIslandMock = vi.mocked(notifyAgentIslandSessionPatch);
+    notifyIslandMock.mockClear();
+
+    await applyAgentSwitchToSessionRow(sessionId, {
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+    });
+    expect(notifyIslandMock).toHaveBeenCalledTimes(1);
+    expect(notifyIslandMock).toHaveBeenCalledWith(
+      sessionId,
+      { agentKind: 'codex', providerId: 'openai' },
+      expect.any(Function),
+    );
+
+    notifyIslandMock.mockClear();
+    await persistSessionFields(sessionId, { effort: 'low' });
+    expect(notifyIslandMock).not.toHaveBeenCalled();
+
+    await persistSessionFields(sessionId, { providerId: 'codex-alt' });
+    expect(notifyIslandMock).toHaveBeenCalledTimes(1);
+    expect(notifyIslandMock).toHaveBeenCalledWith(
+      sessionId,
+      { providerId: 'codex-alt' },
+      expect.any(Function),
+    );
+  });
+
+  it('forwards restored ACP row route and active runtime override, but ignores deferred baselineOverride and raw broadcast patches', async () => {
+    const acpSessionId = 'island-acp-restored';
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Restored AGY', 'active', 'acp', NULL, 'gemini-3-pro', 'acp-plugin:_root__cindy-antigravity-acp:agy', '', 0, NULL, 1, 1)`,
+    ).run(acpSessionId);
+    const builtinSessionId = 'island-builtin-override';
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Override Builtin', 'active', 'cc', NULL, 'claude-sonnet-4-6', 'anthropic', 'high', 0, NULL, 1, 1)`,
+    ).run(builtinSessionId);
+
+    const notifyIslandMock = vi.mocked(notifyAgentIslandSessionPatch);
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+
+    notifyIslandMock.mockClear();
+    broadcastSessionPatched(acpSessionId, {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    });
+    expect(notifyIslandMock).not.toHaveBeenCalled();
+
+    await projection.broadcastSessionRuntimeProjection(acpSessionId, undefined, { publishRowRoute: true });
+    expect(notifyIslandMock).toHaveBeenCalledTimes(1);
+    expect(notifyIslandMock).toHaveBeenCalledWith(
+      acpSessionId,
+      { agentKind: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy' },
+      expect.any(Function),
+    );
+
+    notifyIslandMock.mockClear();
+    await projection.broadcastSessionRuntimeProjection(builtinSessionId, {
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: false,
+    });
+    expect(notifyIslandMock).not.toHaveBeenCalled();
+
+    clearSessionRuntimeControlState(builtinSessionId);
+    acceptSessionRuntimeMutation({
+      sessionId: builtinSessionId,
+      source: 'fallback',
+      deferred: false,
+      profile: {
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    try {
+      await projection.broadcastSessionRuntimeProjection(builtinSessionId);
+      expect(notifyIslandMock).toHaveBeenCalledTimes(1);
+      expect(notifyIslandMock).toHaveBeenCalledWith(
+        builtinSessionId,
+        { agentKind: 'codex', providerId: 'openai' },
+        expect.any(Function),
+      );
+    } finally {
+      clearSessionRuntimeControlState(builtinSessionId);
+    }
   });
 });
 

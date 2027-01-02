@@ -7,6 +7,7 @@ import {
   writeSessionContextWindowBudget,
 } from '../maker-host/session-context-budget-store.js';
 import { getDbClient } from './client/current';
+import { notifyAgentIslandSessionPatch } from './agentIslandSessionPatch.js';
 import { persistableSessionEffort, projectSessionRuntimeFields, sessionPatchToRow } from './mapper';
 import { sessions } from './schema';
 
@@ -147,11 +148,20 @@ export async function persistSessionFieldsWith(
     }
   }
   assertDelivery();
-  if (isOwnerScopeCurrent(ownerScope)) broadcastSessionPatched(sessionId, {
-    ...clean,
-    ...(commit?.permissionMode !== undefined ? { permissionMode: commit.permissionMode } : {}),
-    ...runtimeProjection,
-  }, ownerScope);
+  if (isOwnerScopeCurrent(ownerScope)) {
+    if (Object.prototype.hasOwnProperty.call(clean, 'providerId')) {
+      notifyAgentIslandSessionPatch(
+        sessionId,
+        { providerId: clean.providerId ?? null },
+        () => isOwnerScopeCurrent(ownerScope),
+      );
+    }
+    broadcastSessionPatched(sessionId, {
+      ...clean,
+      ...(commit?.permissionMode !== undefined ? { permissionMode: commit.permissionMode } : {}),
+      ...runtimeProjection,
+    }, ownerScope);
+  }
   if (budgetWritten && budgetScopeCurrent && isOwnerScopeCurrent(ownerScope)
     && registeredSessionIpcOpts.applyContextWindowBudget) {
     try {

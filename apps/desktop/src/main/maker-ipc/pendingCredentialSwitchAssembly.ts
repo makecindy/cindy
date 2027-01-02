@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { dbToMakerAgentKind, makerToDbAgentKind, type DbEngineKind } from '../../shared/agentKindConversion.js';
 import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../localDb/client/DbTransport.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
+import { notifyAgentIslandSessionPatch } from '../localDb/agentIslandSessionPatch.js';
 import { persistableSessionEffort } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -294,6 +295,10 @@ export function createPendingCredentialSwitchService(ports: PendingCredentialSwi
             fastMode: finalFastMode,
           });
         }
+        notifyAgentIslandSessionPatch(sessionId, {
+          ...(staged ? { agentKind: staged.agentKind } : {}),
+          providerId: route.providerId,
+        });
         broadcastSessionPatched(sessionId, patch);
         if (staged?.onCommitted) await staged.onCommitted();
       } catch (error) {

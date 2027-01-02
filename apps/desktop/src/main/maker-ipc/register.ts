@@ -189,7 +189,7 @@ import { clearSessionAttention, markSessionNeedsAttention } from '../appBadgeSer
 import { createPluginBackgroundTaskHandlers, revealAllPluginHiddenTasks } from './pluginHiddenTasks.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
 import { isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry.js';
-import { notifyAgentIslandBotGroupChanged } from '../localDb/agentIslandSessionPatch.js';
+import { notifyAgentIslandBotGroupChanged, notifyAgentIslandSessionPatch } from '../localDb/agentIslandSessionPatch.js';
 import { ghostDeclaresHiddenTasks } from '../../shared/ghost.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, stopOwnedSessionInput, withdrawOwnedSessionInputs } from './sessionExecutionOwnership.js';
 import { CloudClearRuntimeCoordinator } from '../companion-cloud/clearSessionRuntimeCore.js';
@@ -11720,6 +11720,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function persistProviderGroupRoute(sessionId: string, route: ProviderGroupRoute): Promise<void> {
     await persistProviderGroupRouteRow(sessionId, route);
+    notifyAgentIslandSessionPatch(sessionId, { providerId: route.providerId });
     broadcastSessionPatched(sessionId, { agentDeviceId: route.agentDeviceId, providerId: route.providerId });
   }
 

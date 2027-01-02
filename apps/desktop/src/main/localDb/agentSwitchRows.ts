@@ -9,6 +9,7 @@ import { messageToCamel, persistableSessionEffort, projectSessionRuntimeFields }
 import { dbToMakerEngineKind, isPluginEngineKind, normalizeDbAgentKind, type DbEngineKind } from '../../shared/agentKindConversion.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { notifyAgentIslandSessionPatch } from './agentIslandSessionPatch.js';
 
 type OwnerBroadcastScope = ReturnType<typeof import('../device-link/broadcast-tap.js').captureDataOwnerBroadcastScope>;
 
@@ -160,6 +161,11 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   }
   assertDelivery();
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return;
+  notifyAgentIslandSessionPatch(
+    sessionId,
+    { agentKind: committed.agentKind, providerId: committed.providerId ?? null },
+    () => isOwnerScopeCurrent(ownerScope),
+  );
   broadcastSessionPatched(
     sessionId,
     agentSwitchPatchedFields(patch, nextSdkSessionId, contextTokens, persistableEffort, committed),
@@ -202,6 +208,11 @@ export async function applyAgentSwitchWithBoundaryAtomicallyWithPorts<OwnerScope
   (admission?.assertDeliveryCurrent ?? admission?.assertCurrent)?.();
   const [committed] = await readCommitted();
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return boundaryClientId;
+  notifyAgentIslandSessionPatch(
+    sessionId,
+    { agentKind: committed.agentKind, providerId: committed.providerId ?? null },
+    () => isOwnerScopeCurrent(ownerScope),
+  );
   broadcastSessionPatched(sessionId, agentSwitchPatchedFields(patch, nextSdkSessionId, contextTokens, persistableEffort, committed), ownerScope);
   await rebroadcastAgentSwitchBoundary(sessionId, boundaryClientId, ownerScope).catch((err) => {
     log.warn('agent-switch boundary broadcast failed after atomic commit', {
