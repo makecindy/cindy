@@ -9,6 +9,8 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 import { createBotRemoteMemoryEditor, memoryCopy, type BotRemoteMemoryService } from './botRemoteMemory.js';
 import { createBotRemoteAutomationsEditor, type BotRemoteAutomationService } from './botRemoteAutomations.js';
 import type { BotProjectOption } from '../../../shared/botWorkbench.js';
+import { resolveSystemLocale } from '../../../shared/locale.js';
+import { createMainI18n } from '../../i18n.js';
 
 type Kind = 'skill' | 'mcp' | 'toolset';
 type Capability = { id: string; name: string; description: string; available: boolean; joined: boolean; cindyOfficial?: boolean };
@@ -32,10 +34,10 @@ export interface BotRemoteEditorOptions {
   primitives?: readonly string[];
 }
 const text = (fallback: string, cn: string, tw: string, ja: string, ko: string, additionalTranslations: Record<string, string> = {}): RemoteLocalizedText => ({ fallback, translations: { 'zh-CN': cn, 'zh-TW': tw, ja, ko, ...additionalTranslations } });
+const { t } = createMainI18n(() => []);
 export const editorCopy = {
   projects: text('Linked Projects', '关联项目', '關聯專案', '関連プロジェクト', '연결된 프로젝트', {"es":"Proyectos vinculados","fr":"Projets liés","de":"Verknüpfte Projekte","pt-PT":"Projetos associados","pt-BR":"Projetos vinculados","id":"Proyek tertaut","zh-Hant-x-lzh":"所繫之案","zh-Hans-x-lzh":"所系之案"}),
   projectLinked: text('Link This Project', '关联此项目', '關聯此專案', 'このプロジェクトを関連付ける', '이 프로젝트 연결', {"es":"Vincular este proyecto","fr":"Lier ce projet","de":"Dieses Projekt verknüpfen","pt-PT":"Associar este projeto","pt-BR":"Vincular este projeto","id":"Tautkan proyek ini","zh-Hant-x-lzh":"繫此案","zh-Hans-x-lzh":"系此案"}),
-  projectHelp: text('Read materials when needed. Linking does not assign sessions or start background work.', '需要时读取资料。关联不会接手任务，也不会启动后台工作。', '需要時讀取資料。關聯不會接手任務，也不會啟動背景工作。', '必要なときに資料を読みます。関連付けてもタスクの担当やバックグラウンド作業は開始しません。', '필요할 때 자료를 읽습니다. 연결해도 작업을 맡거나 백그라운드 작업을 시작하지 않습니다.', {"es":"Consulta los materiales cuando sea necesario. Vincular no asigna tareas ni inicia trabajo en segundo plano.","fr":"Consulter les documents au besoin. Lier un projet n’attribue aucune tâche et ne lance aucun travail en arrière-plan.","de":"Materialien bei Bedarf lesen. Durch das Verknüpfen werden weder Aufgaben zugewiesen noch Hintergrundarbeiten gestartet.","pt-PT":"Consulte os materiais quando necessário. A associação não atribui tarefas nem inicia trabalho em segundo plano.","pt-BR":"Consulte materiais quando necessário. Vincular não atribui tarefas nem inicia trabalhos em segundo plano.","id":"Baca materi saat dibutuhkan. Menautkan tidak menugaskan tugas atau memulai kerja di latar belakang.","zh-Hant-x-lzh":"需時方閱資料。繫之不代接差事，亦不啟背景工作。","zh-Hans-x-lzh":"需时方阅资料。系之不代接差事，亦不启背景工作。"}),
   projectRemote: text('On another computer', '位于另一台电脑', '位於另一台電腦', '別のコンピューターにあります', '다른 컴퓨터에 있음', {"es":"En otro equipo","fr":"Sur un autre ordinateur","de":"Auf einem anderen Computer","pt-PT":"Noutro computador","pt-BR":"Em outro computador","id":"Di komputer lain","zh-Hant-x-lzh":"在他機","zh-Hans-x-lzh":"在他机"}),
   projectUnavailable: text('Directory unavailable', '目录暂不可用', '目錄暫不可用', 'ディレクトリを利用できません', '디렉터리를 사용할 수 없습니다', {"es":"Directorio no disponible","fr":"Dossier indisponible","de":"Verzeichnis nicht verfügbar","pt-PT":"Diretório indisponível","pt-BR":"Diretório indisponível","id":"Direktori tidak tersedia","zh-Hant-x-lzh":"目錄暫不可用","zh-Hans-x-lzh":"目录暂不可用"}),
   projectEmpty: text('Add projects to the project list on the buddy’s computer first.', '请先在伙伴所在电脑的项目列表中添加项目。', '請先在夥伴所在電腦的專案列表中新增專案。', '先に仲間のコンピューターのプロジェクト一覧に追加してください。', '먼저 동반자가 실행되는 컴퓨터의 프로젝트 목록에 프로젝트를 추가하세요.', {"es":"Añade primero los proyectos a la lista de proyectos en el equipo del amigo.","fr":"Ajoutez d’abord les projets à la liste des projets sur l’ordinateur de l’ami.","de":"Füge zuerst Projekte zur Projektliste auf dem Computer des Freundes hinzu.","pt-PT":"Adicione primeiro os projetos à lista de projetos no computador do amigo.","pt-BR":"Primeiro, adicione projetos à lista de projetos no computador do amigo.","id":"Tambahkan proyek ke daftar proyek di komputer rekan terlebih dahulu.","zh-Hant-x-lzh":"請先於同伴所在之機，在案錄中增案。","zh-Hans-x-lzh":"请先于同伴所在之机，在案录中增案。"}),
@@ -95,10 +97,11 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
       const [, botId, projectId] = projectMatch;
       const settings = await deps.read(botId); deps.assertOwner(owner);
       const projects = await deps.projects.list(botId); deps.assertOwner(owner);
+      const projectHelp = t('bots.projects.description', resolveSystemLocale(locale));
       const title = (project: BotProjectOption) => `${project.name}${project.deviceId ? ` · ${resolveRemoteText(editorCopy.projectRemote, locale)} (${project.deviceId})` : ''}`;
       const resource: RemoteResource = { ref: ref(id), revision: hash(projects), display: { title: editorCopy.projects }, links: [], blocks: [] };
       if (!projectId) {
-        resource.blocks = [{ id: 'projects', primitive: 'list', fallbackMarkdown: projects.length ? resolveRemoteText(editorCopy.projectHelp, locale) : resolveRemoteText(editorCopy.projectEmpty, locale),
+        resource.blocks = [{ id: 'projects', primitive: 'list', fallbackMarkdown: projects.length ? projectHelp : resolveRemoteText(editorCopy.projectEmpty, locale),
           data: { entries: projects.map(project => ({ id: project.id, title: `${project.linked ? '✓ ' : ''}${title(project)}`, resourceId: `${id}/${project.id}` })) } }];
         return resource;
       }
@@ -106,7 +109,7 @@ export function createBotRemoteEditors(deps: BotRemoteEditorDeps, bind: ReturnTy
       if (!project) throwIpcError('NOT_FOUND', 'Project unavailable');
       resource.display.title = title(project);
       const panel = form('project', editorCopy.projects, [{ id: 'linked', label: editorCopy.projectLinked, kind: 'toggle' }], { linked: project.linked });
-      resource.blocks = [{ ...panel.block, fallbackMarkdown: [resolveRemoteText(editorCopy.projectHelp, locale), project.deviceId ? resolveRemoteText(editorCopy.projectRemote, locale) : !project.available ? resolveRemoteText(editorCopy.projectUnavailable, locale) : ''].filter(Boolean).join('\n\n') }];
+      resource.blocks = [{ ...panel.block, fallbackMarkdown: [projectHelp, project.deviceId ? resolveRemoteText(editorCopy.projectRemote, locale) : !project.available ? resolveRemoteText(editorCopy.projectUnavailable, locale) : ''].filter(Boolean).join('\n\n') }];
       resource.actions = [{ ...panel.action, disabled: settings.source.status !== 'active' }];
       return bind(context, resource, async () => {
         await deps.read(botId); deps.assertOwner(owner);
