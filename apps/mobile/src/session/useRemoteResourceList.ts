@@ -88,7 +88,9 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const localItems = () => hasRemoteCollectionCache(owner, collectionId)
     ? readRemoteCollectionCache(owner, collectionId) : peekRemoteResourceSnapshot(user?.id ?? '')?.items[collectionId] ?? [];
   const [hydrated, setHydrated] = useState('');
-  const [foregroundGeneration, setForegroundGeneration] = useState(0);
+  const [foregroundWindow, setForegroundWindow] = useState(() => ({
+    backgrounded: getEffectiveAppState() === 'background', generation: 0,
+  }));
   const [state, setState] = useState<{
     binding: string; items: HostedRemoteCollectionItem[]; replies: Record<string, number>;
     settled: boolean; settledEpoch: number | null; settledTargetIds: ReadonlySet<string> | null;
@@ -333,7 +335,12 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     });
     const app = subscribeAppForegroundState(next => {
       if (next !== 'active') changes.current++;
-      if (next === 'background') setForegroundGeneration((generation) => generation + 1);
+      if (next === 'background') {
+        setForegroundWindow(current => current.backgrounded
+          ? current : { backgrounded: true, generation: current.generation + 1 });
+      } else if (next === 'active') {
+        setForegroundWindow(current => current.backgrounded ? { ...current, backgrounded: false } : current);
+      }
     });
     return () => { off(); app.remove(); };
   }, [collectionId, onRemoteResourceChanged, requestRefresh, targets]);
@@ -467,9 +474,9 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     };
   }, [collectionId, enabled, status, subscribe, targets, targetsScopeKey, unsubscribe]));
   const ownState = state.binding === binding;
-  const recoveryPendingKey = ownState && status === 'online'
+  const recoveryPendingKey = ownState && status === 'online' && !foregroundWindow.backgrounded
     && state.settledEpoch === connectionEpoch && state.recoveringHosts.size > 0
-    ? JSON.stringify([binding, connectionEpoch, foregroundGeneration])
+    ? JSON.stringify([binding, connectionEpoch, foregroundWindow.generation])
     : null;
   const [expiredRecoveryPending, setExpiredRecoveryPending] = useState<string | null>(null);
   useEffect(() => {

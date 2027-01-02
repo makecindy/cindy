@@ -71,12 +71,12 @@ export function useTeammateRoster(enabled = true) {
   const lastCreateTargets = useRef<{ binding: string; targets: RemoteResourceHostTarget[] }>({ binding: '', targets: NO_TARGETS });
   const lastGroupTargets = useRef<{ binding: string; targets: RemoteResourceHostTarget[] }>({ binding: '', targets: NO_TARGETS });
   const [discovery, setDiscovery] = useState<{
-    binding: string; ready: boolean; loading: boolean; settled: boolean;
+    binding: string; ready: boolean; loading: boolean; loadingHosts: ReadonlySet<string> | null; settled: boolean;
     settledEpoch: number | null; settledForeground: number;
     recoveringAll: boolean; recoveringHosts: ReadonlySet<string>; provisional: boolean;
     targets: RemoteResourceHostTarget[]; createTargets: RemoteResourceHostTarget[];
     groupTargets: RemoteResourceHostTarget[]; error: string | null;
-  }>({ binding: '', ready: false, loading: true, settled: false, settledEpoch: null, settledForeground: 0, recoveringAll: false, recoveringHosts: EMPTY_RECOVERING_HOSTS, provisional: false, targets: NO_TARGETS, createTargets: NO_TARGETS, groupTargets: NO_TARGETS, error: null });
+  }>({ binding: '', ready: false, loading: true, loadingHosts: null, settled: false, settledEpoch: null, settledForeground: 0, recoveringAll: false, recoveringHosts: EMPTY_RECOVERING_HOSTS, provisional: false, targets: NO_TARGETS, createTargets: NO_TARGETS, groupTargets: NO_TARGETS, error: null });
   const discover = useCallback(async (run: RemoteSyncRun) => {
     validatedDiscovery.current = null;
     const expected = ++generation.current;
@@ -84,7 +84,21 @@ export function useTeammateRoster(enabled = true) {
     const signal = focusController.current.signal;
     const current = () => !run.isStale() && !signal.aborted && active.current && getEffectiveAppState() === 'active'
       && ownerRef.current === binding && generation.current === expected;
-    setDiscovery((old) => ({ ...old, loading: true }));
+    const retryHosts = new Set(failedHosts.current);
+    const retryOnly = run.reasons.every(reason => reason === 'retry') && retryHosts.size > 0;
+    setDiscovery((old) => ({
+      ...old,
+      loading: true,
+      loadingHosts: retryOnly
+        && old.binding === binding
+        && old.settled
+        && old.settledEpoch === connectionEpoch
+        && old.settledForeground === expectedForeground
+        && !old.recoveringAll
+        && !old.provisional
+        ? retryHosts
+        : null,
+    }));
     const { value: snapshot } = await startBoundedStartupRead(readRemoteResourceSnapshot(user?.id ?? ''), { home: [], items: {}, read: {} }).initial;
     if (!current()) return;
     let collections: RemoteHomeCollection[] = lastCollections.current.binding === binding ? lastCollections.current.home : snapshot.home;
@@ -120,8 +134,6 @@ export function useTeammateRoster(enabled = true) {
     const failures: unknown[] = [];
     let error: string | null = null;
     let createTargets = NO_TARGETS;
-    const retryHosts = new Set(failedHosts.current);
-    const retryOnly = run.reasons.every(reason => reason === 'retry') && retryHosts.size > 0;
     const isVisibleRefresh = run.reasons.includes('visible');
     if (isVisibleRefresh || validatedHosts.current.key !== baseDiscoveryKey) {
       validatedHosts.current = { key: baseDiscoveryKey, at: new Map() };
@@ -131,12 +143,14 @@ export function useTeammateRoster(enabled = true) {
     if (!retryOnly) failedHosts.current.clear();
     const previousGroupTargets = lastGroupTargets.current.binding === binding ? lastGroupTargets.current.targets : NO_TARGETS;
     let groupTargets = previousGroupTargets;
+    let directoryReadSucceeded = false;
     let directoryProvisional = false;
     let directoryRecovering = false;
     try {
       if (status !== 'online') throw new Error(t('devices.resources.hostOffline'));
       const response = await retryRemoteSyncRead({ signal, isStale: () => !current() }, readDeviceList);
       if (!current()) return;
+      directoryReadSucceeded = true;
       directoryProvisional = response.stale === true || response.partial === true;
       failedHosts.current.clear();
       const devices = toDeviceListItems(response.devices, Date.now(), revoked).map((row) => ({
@@ -205,7 +219,7 @@ export function useTeammateRoster(enabled = true) {
       void cacheRemoteResourceHome(user?.id ?? '', collections);
     } catch (cause) {
       mobileDebugLog('warn', 'recovery', 'companion-roster-refresh', { source: 'computer-directory' });
-      if (isAutoRecoveringRemoteError(cause)) directoryRecovering = true;
+      if (!directoryReadSucceeded && isAutoRecoveringRemoteError(cause)) directoryRecovering = true;
       error = formatRemoteError(cause); failures.push(cause);
     }
     if (!current()) return;
@@ -224,7 +238,7 @@ export function useTeammateRoster(enabled = true) {
     if (!error) lastCreateTargets.current = { binding, targets: createTargets };
     const filtered = targets.filter(host => !revoked.has(host.deviceId));
     const recoveringHosts = new Set(failedHosts.current);
-    setDiscovery(old => ({ binding, ready: true, loading: false, settled: true,
+    setDiscovery(old => ({ binding, ready: true, loading: false, loadingHosts: null, settled: true,
       settledEpoch: connectionEpoch,
       settledForeground: expectedForeground,
       recoveringAll: directoryRecovering,
@@ -294,10 +308,12 @@ export function useTeammateRoster(enabled = true) {
       && discovery.settledForeground === foregroundWindow.generation
       && (discovery.recoveringAll || discovery.provisional || discovery.recoveringHosts.has(host.deviceId));
     if (hostRecoveringExpired) return false;
+    const discoveryLoadingForHost = discovery.loading
+      && (discovery.loadingHosts === null || discovery.loadingHosts.has(host.deviceId));
     if (
       !ready
       || !discovery.settled
-      || discovery.loading
+      || discoveryLoadingForHost
       || discovery.settledEpoch !== connectionEpoch
       || discovery.settledForeground !== foregroundWindow.generation
     ) return true;
@@ -307,7 +323,7 @@ export function useTeammateRoster(enabled = true) {
     ) return true;
     return discovery.targets.some(target => target.deviceId === host.deviceId) && list.isHostPending(host);
   }, [
-    connectionEpoch, discovery.loading, discovery.provisional, discovery.recoveringAll,
+    connectionEpoch, discovery.loading, discovery.loadingHosts, discovery.provisional, discovery.recoveringAll,
     discovery.recoveringHosts, discovery.settled, discovery.settledEpoch,
     discovery.settledForeground, discovery.targets, discoveryRecoveryExpired,
     foregroundWindow.generation, list, ready, relayWaitExpired, relayWaiting, revoked, status,

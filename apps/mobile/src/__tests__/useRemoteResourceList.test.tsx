@@ -707,3 +707,36 @@ it('marks newly added target hosts as pending before their first read settles in
   expect(result.isOnline(targets[0])).toBe(true);
   expect(result.isHostPending(targets[0])).toBe(false);
 });
+
+it('pauses the recovery pending deadline while backgrounded and starts a fresh window on foreground return', async () => {
+  vi.useFakeTimers();
+  h.list.mockImplementation((_invoke, host) => host.deviceId === 'mac'
+    ? Promise.reject(new Error('[DEVICE_UNRESPONSIVE] fast fail'))
+    : Promise.resolve({ items: [item('pc-live')] }));
+  await render();
+  expect(result.isHostPending(targets[0])).toBe(true);
+
+  await act(async () => {
+    h.app.currentState = 'background';
+    h.app.listeners.forEach(fn => fn('background'));
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS * 2));
+  expect(result.isHostPending(targets[0])).toBe(true);
+
+  let resolveResumedMac!: (value: unknown) => void;
+  h.list.mockImplementation((_invoke, host) => host.deviceId === 'mac'
+    ? new Promise(resolve => { resolveResumedMac = resolve; })
+    : Promise.resolve({ items: [item('pc-live')] }));
+  await act(async () => {
+    h.app.currentState = 'active';
+    h.app.listeners.forEach(fn => fn('active'));
+  });
+  expect(result.isHostPending(targets[0])).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(REMOTE_RESOURCE_RECOVERY_PENDING_MS - 1));
+  expect(result.isHostPending(targets[0])).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(result.isHostPending(targets[0])).toBe(false);
+
+  await act(async () => resolveResumedMac({ items: [item('mac-recovered')] }));
+  expect(result.isOnline(targets[0])).toBe(true);
+});

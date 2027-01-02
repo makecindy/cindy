@@ -578,3 +578,28 @@ it('settles foreground pending cleanly when background and active arrive in a si
   });
   expect(result.isHostPending(host)).toBe(false);
 });
+
+it('keeps an already-settled absent home host non-pending while an unrelated host retries its manifest', async () => {
+  vi.useFakeTimers();
+  const absentHome = { deviceId: 'cloud-home', deviceName: 'Cloud Home' };
+  const failingOther = { deviceId: 'other-pc', deviceName: 'Other PC' };
+  h.list.isOnline.mockReturnValue(false);
+  h.list.isHostPending.mockReturnValue(false);
+  h.link.readDeviceList.mockResolvedValue({
+    devices: [{ device: { deviceId: 'other-pc', name: 'Other PC' }, canOpen: true, state: 'online' }],
+  });
+  h.link.invoke.mockRejectedValue(new Error('[DEVICE_UNRESPONSIVE] fast fail'));
+
+  await render();
+  expect(result.isHostPending(failingOther)).toBe(true);
+  expect(result.isHostPending(absentHome)).toBe(false);
+
+  let finishRetryManifest!: (value: unknown) => void;
+  h.link.invoke.mockImplementation(() => new Promise(resolve => { finishRetryManifest = resolve; }));
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(result.isHostPending(failingOther)).toBe(true);
+  expect(result.isHostPending(absentHome)).toBe(false);
+
+  await act(async () => finishRetryManifest({ protocolVersion: 1, collections: [] }));
+  expect(result.isHostPending(absentHome)).toBe(false);
+});
