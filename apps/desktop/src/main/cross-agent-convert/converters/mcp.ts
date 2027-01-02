@@ -9,6 +9,7 @@ import type { MigrationItem, MigrationStepStatus } from '../types.js';
 export interface ConvertOutcome {
   status: MigrationStepStatus;
   detail?: string;
+  needsManualAction?: boolean;
 }
 
 interface McpServer {
@@ -21,6 +22,111 @@ interface McpServer {
 type McpServerMap = Record<string, McpServer>;
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const EXACT_ENV_VAR_RE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
+const BEARER_ENV_VAR_RE = /^Bearer\s+\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/i;
+const UNEXPANDED_ENV_SYNTAX_RE = /\$\{[^}]+\}/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readStringMap(value: unknown): Record<string, string> {
+  if (!isPlainRecord(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === 'string') out[k] = v;
+  }
+  return out;
+}
+
+function setHeader(headers: Record<string, string>, name: string, value?: string): void {
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) delete headers[key];
+  }
+  if (value !== undefined) headers[name] = value;
+}
+
+function isRemoteMcpServer(server: McpServer): boolean {
+  return (
+    typeof server.url === 'string' &&
+    server.url.trim().length > 0 &&
+    !(typeof server.command === 'string' && server.command.trim().length > 0)
+  );
+}
+
+function convertClaudeServerToCodex(server: McpServer): { server: McpServer; needsManual: boolean } {
+  if (!isRemoteMcpServer(server)) return { server, needsManual: false };
+  const out: McpServer = { ...server };
+  if (out.type === 'http' || out.type === 'streamable-http') delete out.type;
+  if (!isPlainRecord(out.headers)) return { server: out, needsManual: false };
+
+  const httpHeaders = readStringMap(out.http_headers);
+  const envHttpHeaders = readStringMap(out.env_http_headers);
+  let bearerEnv =
+    typeof out.bearer_token_env_var === 'string' && out.bearer_token_env_var.trim()
+      ? out.bearer_token_env_var.trim()
+      : undefined;
+
+  for (const [name, raw] of Object.entries(out.headers)) {
+    if (typeof raw !== 'string') continue;
+    const isAuth = name.toLowerCase() === 'authorization';
+    const trimmed = raw.trim();
+    const bearer = isAuth ? BEARER_ENV_VAR_RE.exec(trimmed)?.[1] : undefined;
+    const envVar = bearer ? undefined : EXACT_ENV_VAR_RE.exec(trimmed)?.[1];
+    if (bearer) {
+      setHeader(httpHeaders, name);
+      setHeader(envHttpHeaders, name);
+      bearerEnv = bearer;
+    } else if (envVar) {
+      setHeader(httpHeaders, name);
+      setHeader(envHttpHeaders, name, envVar);
+      if (isAuth) bearerEnv = undefined;
+    } else {
+      setHeader(envHttpHeaders, name);
+      setHeader(httpHeaders, name, raw);
+      if (isAuth) bearerEnv = undefined;
+    }
+  }
+
+  delete out.headers;
+  if (bearerEnv) out.bearer_token_env_var = bearerEnv;
+  else delete out.bearer_token_env_var;
+  if (Object.keys(httpHeaders).length > 0) out.http_headers = httpHeaders;
+  else delete out.http_headers;
+  if (Object.keys(envHttpHeaders).length > 0) out.env_http_headers = envHttpHeaders;
+  else delete out.env_http_headers;
+
+  return { server: out, needsManual: Object.values(httpHeaders).some((v) => UNEXPANDED_ENV_SYNTAX_RE.test(v)) };
+}
+
+function convertCodexServerToClaude(server: McpServer): McpServer {
+  if (!isRemoteMcpServer(server)) return server;
+  const out: McpServer = { ...server };
+  if (typeof out.type !== 'string' || !out.type.trim()) out.type = 'http';
+
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(readStringMap(out.headers))) setHeader(headers, k, v);
+  if (isPlainRecord(out.http_headers)) {
+    for (const [k, v] of Object.entries(readStringMap(out.http_headers))) setHeader(headers, k, v);
+    delete out.http_headers;
+  }
+  if (isPlainRecord(out.env_http_headers)) {
+    for (const [k, v] of Object.entries(readStringMap(out.env_http_headers))) {
+      if (v.trim()) setHeader(headers, k, `\${${v.trim()}}`);
+    }
+    delete out.env_http_headers;
+  }
+  if (typeof out.bearer_token_env_var === 'string') {
+    const envVar = out.bearer_token_env_var.trim();
+    if (envVar && !Object.keys(headers).some((k) => k.toLowerCase() === 'authorization')) {
+      headers.Authorization = `Bearer \${${envVar}}`;
+    }
+    delete out.bearer_token_env_var;
+  }
+  if (Object.keys(headers).length > 0) out.headers = headers;
+  return out;
+}
 
 async function readJsonIfExists(p: string): Promise<unknown | null> {
   try {
@@ -250,13 +356,17 @@ async function importJsonIntoToml(item: MigrationItem, assertBeforeWrite?: () =>
 
   let added = 0;
   let skippedDisabled = 0;
+  const manualServers: string[] = [];
   for (const [name, server] of Object.entries(sourceServers)) {
+    if (!isPlainRecord(server)) continue;
     if (isDisabled(server)) {
       skippedDisabled += 1;
       continue;
     }
     if (Object.hasOwn(existing, name)) continue;
-    addedServers[name] = server;
+    const converted = convertClaudeServerToCodex(server);
+    addedServers[name] = converted.server;
+    if (converted.needsManual) manualServers.push(name);
     added += 1;
   }
 
@@ -273,7 +383,13 @@ async function importJsonIntoToml(item: MigrationItem, assertBeforeWrite?: () =>
   await fs.mkdir(path.dirname(item.target), { recursive: true });
   assertBeforeWrite?.();
   await fs.writeFile(item.target, nextToml, 'utf8');
-  return { status: 'success', detail: `新增 ${added} 个 server` };
+  return manualServers.length > 0
+    ? {
+        status: 'success',
+        detail: `新增 ${added} 个 server（需手动处理请求头: ${manualServers.join(', ')}）`,
+        needsManualAction: true,
+      }
+    : { status: 'success', detail: `新增 ${added} 个 server` };
 }
 
 async function importTomlIntoJson(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
@@ -298,8 +414,9 @@ async function importTomlIntoJson(item: MigrationItem, assertBeforeWrite?: () =>
 
   let added = 0;
   for (const [name, server] of Object.entries(sourceServers)) {
-    if (name in mergedServers) continue;
-    mergedServers[name] = server;
+    if (!isPlainRecord(server)) continue;
+    if (Object.hasOwn(mergedServers, name)) continue;
+    mergedServers[name] = convertCodexServerToClaude(server);
     added += 1;
   }
 

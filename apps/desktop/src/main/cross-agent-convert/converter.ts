@@ -35,11 +35,13 @@ export async function convertAll(
 
     let status: MigrationStepStatus;
     let detail: string | undefined;
+    let needsManualAction: boolean | undefined;
 
     try {
       const outcome = await dispatch(item, assertBeforeWrite && check);
       status = outcome.status;
       detail = outcome.detail;
+      needsManualAction = outcome.needsManualAction;
     } catch (err) {
       if (denied) throw err;
       status = 'failed';
@@ -52,14 +54,17 @@ export async function convertAll(
 
     const verify = status === 'success' && index === items.length - 1 ? assertDeliveryCurrent : assertBeforeWrite;
     verify?.();
-    onStep({ itemId: item.id, status, detail });
+    onStep({ itemId: item.id, status, detail, ...(needsManualAction ? { needsManualAction: true } : {}) });
     verify?.();
   }
 
   return { total: items.length, successCount, skippedCount, failedCount };
 }
 
-async function dispatch(item: MigrationItem, assertBeforeWrite?: () => void): Promise<{ status: MigrationStepStatus; detail?: string }> {
+async function dispatch(
+  item: MigrationItem,
+  assertBeforeWrite?: () => void,
+): Promise<{ status: MigrationStepStatus; detail?: string; needsManualAction?: boolean }> {
   switch (item.kind) {
     case 'agents-md':
       return convertAgentsMd(item, assertBeforeWrite);

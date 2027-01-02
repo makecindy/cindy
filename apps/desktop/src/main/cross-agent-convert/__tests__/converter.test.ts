@@ -220,4 +220,28 @@ describe('convertAll — agents-md kind', () => {
     expect(cb.mock.calls[0][0].status).toBe('running');
     expect(cb.mock.calls[1][0].status).toBe('success');
   });
+
+  it('forwards needsManualAction on MCP step events requiring manual header edits', async () => {
+    const src = path.join(tmpDir, '.mcp.json');
+    const dst = path.join(tmpDir, '.codex', 'config.toml');
+    await fs.writeFile(
+      src,
+      JSON.stringify({
+        mcpServers: {
+          mixed: {
+            type: 'http',
+            url: 'https://mixed.example.test/mcp',
+            headers: { Authorization: 'Bearer ${TOKEN:-fallback}' },
+          },
+        },
+      }),
+    );
+    const events: MigrationStepEvent[] = [];
+    await convertAll(
+      [{ id: 'mcp:0', kind: 'mcp', direction: 'to-codex', label: 'MCP', source: src, target: dst }],
+      (ev) => events.push(ev),
+    );
+    expect(events[1]).toMatchObject({ status: 'success', needsManualAction: true });
+    expect(events[1].detail).toContain('mixed');
+  });
 });

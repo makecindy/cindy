@@ -31,7 +31,9 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
   const [stepMap, setStepMap] = useState<Record<string, { status: CrossAgentStepStatus; detail?: string }>>({});
 
   const resolverRef = useRef<(() => void) | null>(null);
+  const activeItemIdsRef = useRef<Set<string> | null>(null);
   const finishFlow = useCallback(() => {
+    activeItemIdsRef.current = null;
     setOpen(false);
     setPhase('closed');
     if (resolverRef.current) {
@@ -43,8 +45,14 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
   useEffect(() => {
     const unsub = crossAgentConvertService.onStep((ev) => {
       setStepMap((prev) => ({ ...prev, [ev.itemId]: { status: ev.status, detail: ev.detail } }));
+      if (ev.needsManualAction && ev.detail && activeItemIdsRef.current?.delete(ev.itemId)) {
+        toast.warning(ev.detail);
+      }
     });
-    return unsub;
+    return () => {
+      activeItemIdsRef.current = null;
+      unsub();
+    };
   }, []);
 
   const runMigrationFlow = useCallback((nextItems: CrossAgentMigrationItem[]): Promise<void> => {
@@ -62,6 +70,7 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
 
   const handleConfirm = useCallback(() => {
     if (phase !== 'asking' || items.length === 0) return;
+    activeItemIdsRef.current = new Set(items.map((it) => it.id));
     setPhase('running');
     crossAgentConvertService
       .convert(items)

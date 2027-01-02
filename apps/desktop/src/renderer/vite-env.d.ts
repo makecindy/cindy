@@ -1152,6 +1152,7 @@ interface CrossAgentStepEvent {
   itemId: string;
   status: CrossAgentStepStatus;
   detail?: string;
+  needsManualAction?: boolean;
 }
 
 interface PluginListItem {

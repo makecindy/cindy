@@ -286,6 +286,66 @@ describe('convertMcp — to-codex (.mcp.json → config.toml)', () => {
     expect(r.detail).toContain('UTF-8');
     expect((await fs.readFile(dst)).equals(gbkBytes)).toBe(true);
   });
+
+  it('maps remote HTTP transport and auth headers to Codex fields and flags unexpanded expressions without leaking secrets', async () => {
+    const src = path.join(tmpDir, '.mcp.json');
+    const dst = path.join(tmpDir, '.codex', 'config.toml');
+    await fs.writeFile(
+      src,
+      JSON.stringify({
+        mcpServers: {
+          remote: {
+            type: 'streamable-http',
+            url: 'https://api.example.test/mcp',
+            headers: {
+              authorization: 'bearer ${REMOTE_TOKEN}',
+              'X-Api-Key': '${REMOTE_API_KEY}',
+              'X-Static': 'secret-inline-val',
+            },
+          },
+          override: {
+            type: 'http',
+            url: 'https://override.example.test/mcp',
+            bearer_token_env_var: 'STALE_TOKEN',
+            headers: {
+              authorization: 'Bearer ${TEMP_TOKEN}',
+              Authorization: 'Bearer explicit-static-val',
+              'x-api-key': 'old-literal',
+              'X-Api-Key': '${NEW_API_KEY}',
+            },
+          },
+          mixed: {
+            type: 'http',
+            url: 'https://mixed.example.test/mcp',
+            headers: { Authorization: 'Bearer ${TOKEN:-fallback-secret}' },
+          },
+        },
+      }),
+    );
+
+    const r = await convertMcp(item('to-codex', src, dst));
+    expect(r.status).toBe('success');
+    expect(r.needsManualAction).toBe(true);
+    expect(r.detail).toContain('需手动处理请求头: mixed');
+    expect(r.detail).not.toContain('fallback-secret');
+    expect(r.detail).not.toContain('secret-inline-val');
+    const ms = (parseToml(await fs.readFile(dst, 'utf8')) as { mcp_servers: Record<string, unknown> }).mcp_servers;
+    expect(ms.remote).toEqual({
+      url: 'https://api.example.test/mcp',
+      bearer_token_env_var: 'REMOTE_TOKEN',
+      env_http_headers: { 'X-Api-Key': 'REMOTE_API_KEY' },
+      http_headers: { 'X-Static': 'secret-inline-val' },
+    });
+    expect(ms.override).toEqual({
+      url: 'https://override.example.test/mcp',
+      http_headers: { Authorization: 'Bearer explicit-static-val' },
+      env_http_headers: { 'X-Api-Key': 'NEW_API_KEY' },
+    });
+    expect(ms.mixed).toEqual({
+      url: 'https://mixed.example.test/mcp',
+      http_headers: { Authorization: 'Bearer ${TOKEN:-fallback-secret}' },
+    });
+  });
 });
 
 describe('convertMcp — to-claude (config.toml → .mcp.json)', () => {
@@ -313,5 +373,76 @@ describe('convertMcp — to-claude (config.toml → .mcp.json)', () => {
     const json = JSON.parse(await fs.readFile(dst, 'utf8'));
     expect(json.mcpServers.existing.command).toBe('user-kept');
     expect(json.mcpServers.fresh.command).toBe('a');
+  });
+
+  it('adds type="http" and maps Codex auth/header fields into deduplicated Claude headers', async () => {
+    const src = path.join(tmpDir, '.codex', 'config.toml');
+    const dst = path.join(tmpDir, '.mcp.json');
+    await fs.mkdir(path.dirname(src), { recursive: true });
+    await fs.writeFile(
+      src,
+      [
+        '[mcp_servers.remote]',
+        'url = "https://api.example.test/mcp"',
+        'bearer_token_env_var = "REMOTE_TOKEN"',
+        '[mcp_servers.remote.http_headers]',
+        'X-Tenant = "acme"',
+        '[mcp_servers.remote.env_http_headers]',
+        'X-Api-Key = "REMOTE_API_KEY"',
+        '',
+        '[mcp_servers.dedup]',
+        'url = "https://dedup.example.test/mcp"',
+        'bearer_token_env_var = "IGNORED_BEARER"',
+        '[mcp_servers.dedup.http_headers]',
+        'x-api-key = "old-key"',
+        'authorization = "Bearer old-auth"',
+        '[mcp_servers.dedup.env_http_headers]',
+        'X-Api-Key = "ENV_API_KEY"',
+        'Authorization = "ENV_AUTH"',
+      ].join('\n'),
+    );
+
+    const r = await convertMcp(item('to-claude', src, dst));
+    expect(r.status).toBe('success');
+    const json = JSON.parse(await fs.readFile(dst, 'utf8'));
+    expect(json.mcpServers.remote).toEqual({
+      type: 'http',
+      url: 'https://api.example.test/mcp',
+      headers: {
+        'X-Tenant': 'acme',
+        'X-Api-Key': '${REMOTE_API_KEY}',
+        Authorization: 'Bearer ${REMOTE_TOKEN}',
+      },
+    });
+    expect(json.mcpServers.dedup).toEqual({
+      type: 'http',
+      url: 'https://dedup.example.test/mcp',
+      headers: {
+        'X-Api-Key': '${ENV_API_KEY}',
+        Authorization: '${ENV_AUTH}',
+      },
+    });
+  });
+
+  it('round-trips remote HTTP MCP auth fields cleanly between Claude and Codex', async () => {
+    const srcJson = path.join(tmpDir, 'src.mcp.json');
+    const midToml = path.join(tmpDir, '.codex', 'config.toml');
+    const dstJson = path.join(tmpDir, 'dst.mcp.json');
+    const original = {
+      type: 'http',
+      url: 'https://roundtrip.example.test/mcp',
+      headers: {
+        Authorization: 'Bearer ${RT_TOKEN}',
+        'X-Key': '${RT_KEY}',
+        'X-Static': 'v1',
+      },
+    };
+    await fs.writeFile(srcJson, JSON.stringify({ mcpServers: { api: original } }));
+
+    const toCodex = await convertMcp(item('to-codex', srcJson, midToml));
+    expect(toCodex.status).toBe('success');
+    expect(toCodex.needsManualAction).toBeUndefined();
+    expect((await convertMcp(item('to-claude', midToml, dstJson))).status).toBe('success');
+    expect(JSON.parse(await fs.readFile(dstJson, 'utf8')).mcpServers.api).toEqual(original);
   });
 });
