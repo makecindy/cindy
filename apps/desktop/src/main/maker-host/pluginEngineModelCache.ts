@@ -211,19 +211,31 @@ function load(options?: { throwOnReadError?: boolean }): void {
     }
   }
   if (pendingDeletedModelKeys.size || pendingModels.size || pendingResume.size) {
-    for (const key of pendingDeletedModelKeys) harnessModels.delete(key);
-    pendingDeletedModelKeys.clear();
-    for (const [key, value] of pendingModels) {
-      harnessModels.delete(key);
-      harnessModels.set(key, value);
+    const nextModels = new Map(harnessModels);
+    for (const key of pendingDeletedModelKeys) nextModels.delete(key);
+    for (const [key, value] of pendingModels) { nextModels.delete(key); nextModels.set(key, value); }
+    while (nextModels.size > MAX_MODEL_CATALOGS) nextModels.delete(nextModels.keys().next().value!);
+    const nextResume = new Map(harnessResumeSupport);
+    for (const [key, value] of pendingResume) { nextResume.delete(key); nextResume.set(key, value); }
+    while (nextResume.size > MAX_HARNESSES) nextResume.delete(nextResume.keys().next().value!);
+    try {
+      commitModelsUpdate(nextModels, nextResume, true, pendingResume.size > 0);
+      pendingDeletedModelKeys.clear();
+    } catch (error) {
+      if (options?.throwOnReadError) {
+        harnessModelsLoaded = false;
+        harnessModels.clear();
+        for (const [key, value] of pendingModels) harnessModels.set(key, value);
+        harnessResumeSupport.clear();
+        for (const [key, value] of pendingResume) harnessResumeSupport.set(key, value);
+        throw error;
+      }
+      harnessModels.clear();
+      for (const [key, value] of nextModels) harnessModels.set(key, value);
+      harnessResumeSupport.clear();
+      for (const [key, value] of nextResume) harnessResumeSupport.set(key, value);
+      pendingDeletedModelKeys.clear();
     }
-    while (harnessModels.size > MAX_MODEL_CATALOGS) harnessModels.delete(harnessModels.keys().next().value!);
-    for (const [key, value] of pendingResume) {
-      harnessResumeSupport.delete(key);
-      harnessResumeSupport.set(key, value);
-    }
-    while (harnessResumeSupport.size > MAX_HARNESSES) harnessResumeSupport.delete(harnessResumeSupport.keys().next().value!);
-    if (!options?.throwOnReadError) save();
   }
 }
 

@@ -730,6 +730,7 @@ describe('plugin engine model list', () => {
       readSpy.mockRestore();
     }
 
+    expect(cache.prunePluginEngineAccountModels(KEY, new Set(['acct-live', 'acct-new']))).toBe(false);
     expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
     expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-live|d2`)).toHaveLength(1);
     expect(cache.getCachedPluginHarnessModels(`${KEY}|acct-new|d3`)).toHaveLength(2);
