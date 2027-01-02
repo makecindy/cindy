@@ -38,8 +38,10 @@ const MAX_RESULT_BYTES = 256 * 1024;
 // spawn error.
 const SPAWN_ARGV_BUDGET = process.platform === 'win32' ? 30000 : 128000;
 const CONTROL_POLL_MS = 200;
-const STATUS_FLUSH_MS = 50;
-const HEARTBEAT_MS = 2000;
+const STATUS_FLUSH_MS = 500;
+const HEARTBEAT_MS = 5000;
+const TRANSCRIPT_FLUSH_MS = 200;
+const TRANSCRIPT_FLUSH_BYTES = 64 * 1024;
 const CHILD_EXIT_GRACE_MS = 2000;
 const MAX_PROCESSED_CONTROL_IDS = 256;
 const MAX_CONTROL_RECEIPTS = 512;
@@ -230,30 +232,97 @@ function terminateOwnedTree(child, signal) {
   }
 }
 
-function safeAppendTranscript(state, record) {
+function safeAppendTranscript(state, record, flushImmediate) {
   if (state.transcriptTruncated) return false;
   const line = JSON.stringify(record) + '\n';
   const bytes = Buffer.byteLength(line, 'utf8');
   if (state.transcriptBytes + bytes > MAX_TRANSCRIPT_BYTES) {
     const marker = JSON.stringify({ type: 'cindy.subagent.transcript_truncated', at: Date.now() }) + '\n';
     const markerBytes = Buffer.byteLength(marker, 'utf8');
-    // Never push the file past the cap: openTranscriptGeneration treats any
-    // oversize file as unreadable and the user loses the whole conversation,
-    // not just the tail. Skip the marker if it would not fit.
     if (state.transcriptBytes + markerBytes <= MAX_TRANSCRIPT_BYTES) {
-      try { fs.appendFileSync(state.transcriptPath, marker, { encoding: 'utf8', mode: 0o600 }); } catch (_) {}
+      state.transcriptBuffer.push(marker);
+      state.transcriptBufferedBytes += markerBytes;
       state.transcriptBytes += markerBytes;
     }
     state.transcriptTruncated = true;
+    flushTranscriptNow(state, true);
     return false;
   }
-  try {
-    fs.appendFileSync(state.transcriptPath, line, { encoding: 'utf8', mode: 0o600 });
-    state.transcriptBytes += bytes;
-    return true;
-  } catch (_) {
+  if (flushImmediate && state.transcriptRemainder && !flushTranscriptNow(state, false)) return false;
+  state.transcriptBuffer.push(line);
+  state.transcriptBufferedBytes += bytes;
+  state.transcriptBytes += bytes;
+  if (flushImmediate) {
+    if (flushTranscriptNow(state, false)) return true;
+    const pending = state.transcriptRemainder;
+    const controlWriteStarted = pending.length < bytes;
+    if (controlWriteStarted) return true;
+    state.transcriptRemainder = pending.length === bytes ? null : pending.subarray(0, pending.length - bytes);
+    state.transcriptBytes -= bytes;
     return false;
   }
+  if (!state.transcriptRemainder && state.transcriptBufferedBytes >= TRANSCRIPT_FLUSH_BYTES) {
+    return flushTranscriptNow(state, false);
+  }
+  scheduleTranscriptFlush(state);
+  return true;
+}
+
+function scheduleTranscriptFlush(state) {
+  if (state.transcriptFlushTimer || state.transcriptBuffer.length === 0) return;
+  state.transcriptFlushTimer = setTimeout(function () {
+    state.transcriptFlushTimer = undefined;
+    flushTranscriptNow(state, false);
+  }, TRANSCRIPT_FLUSH_MS);
+  if (state.transcriptFlushTimer && typeof state.transcriptFlushTimer.unref === 'function') {
+    state.transcriptFlushTimer.unref();
+  }
+}
+
+function closeTranscriptFd(state) {
+  if (state.transcriptFd === null || state.transcriptFd === undefined) return;
+  const fd = state.transcriptFd;
+  state.transcriptFd = null;
+  try { fs.closeSync(fd); } catch (_) {}
+}
+
+function writeTranscriptBatch(state, buffer) {
+  let offset = 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (state.transcriptFd === null || state.transcriptFd === undefined) {
+        state.transcriptFd = fs.openSync(state.transcriptPath, 'a', 0o600);
+      }
+      while (offset < buffer.length) {
+        const written = fs.writeSync(state.transcriptFd, buffer, offset, buffer.length - offset);
+        if (written <= 0) throw new Error('Transcript write made no progress');
+        offset += written;
+      }
+      return null;
+    } catch (_) {
+      closeTranscriptFd(state);
+    }
+  }
+  return buffer.subarray(offset);
+}
+
+function flushTranscriptNow(state, closeAfter) {
+  if (state.transcriptFlushTimer) {
+    clearTimeout(state.transcriptFlushTimer);
+    state.transcriptFlushTimer = undefined;
+  }
+  if (state.transcriptRemainder) {
+    state.transcriptRemainder = writeTranscriptBatch(state, state.transcriptRemainder);
+    if (state.transcriptRemainder) return false;
+  }
+  if (state.transcriptBuffer.length > 0) {
+    const batch = Buffer.from(state.transcriptBuffer.join(''), 'utf8');
+    state.transcriptBuffer = [];
+    state.transcriptBufferedBytes = 0;
+    state.transcriptRemainder = writeTranscriptBatch(state, batch);
+  }
+  if (closeAfter) closeTranscriptFd(state);
+  return !state.transcriptRemainder;
 }
 
 function main() {
@@ -281,6 +350,7 @@ function main() {
   fs.mkdirSync(config.runDir, { recursive: true, mode: 0o700 });
   try { fs.chmodSync(config.runDir, 0o700); } catch (_) {}
   const statusPath = path.join(config.runDir, 'status.json');
+  const heartbeatPath = path.join(config.runDir, 'heartbeat.json');
   const transcriptPath = path.join(config.runDir, 'transcript.jsonl');
   const resultPath = path.join(config.runDir, 'result.json');
   const controlPath = path.join(config.runDir, 'control.json');
@@ -359,6 +429,12 @@ function main() {
     transcriptPath: transcriptPath,
     transcriptBytes: 0,
     transcriptTruncated: false,
+    transcriptFd: null,
+    transcriptBuffer: [],
+    transcriptRemainder: null,
+    transcriptBufferedBytes: 0,
+    transcriptFlushTimer: undefined,
+    lastStatusDigest: '',
     state: 'queued',
     stopRequested: false,
     timedOut: false,
@@ -369,6 +445,7 @@ function main() {
     receiptCount: 0,
     lastReceiptSweepAt: 0,
     statusTimer: undefined,
+    statusFlushImmediate: undefined,
     heartbeatTimer: undefined,
     controlTimer: undefined,
     timeoutTimer: undefined,
@@ -496,6 +573,39 @@ function main() {
     };
   }
 
+  function statusContentDigest(payload) {
+    return createHash('sha256')
+      .update(JSON.stringify(Object.assign({}, payload, { updatedAt: 0 })))
+      .digest('hex');
+  }
+
+  function writeHeartbeatNow() {
+    if (state.terminal) return;
+    try {
+      fs.writeFileSync(
+        heartbeatPath,
+        JSON.stringify({ version: STATUS_VERSION, runnerInstanceId: runnerInstanceId, at: Date.now() }) + '\n',
+        { encoding: 'utf8', mode: 0o600 },
+      );
+    } catch (_) {}
+  }
+
+  function armHeartbeat() {
+    if (state.heartbeatTimer) {
+      clearTimeout(state.heartbeatTimer);
+      state.heartbeatTimer = undefined;
+    }
+    if (state.terminal) return;
+    state.heartbeatTimer = setTimeout(function () {
+      state.heartbeatTimer = undefined;
+      if (state.terminal) return;
+      writeHeartbeatNow();
+      if (state.transcriptRemainder) flushTranscriptNow(state, state.transcriptTruncated);
+      armHeartbeat();
+    }, HEARTBEAT_MS);
+    if (state.heartbeatTimer && typeof state.heartbeatTimer.unref === 'function') state.heartbeatTimer.unref();
+  }
+
   // Publishing an *interim* status is best effort. It runs from timers, so an
   // escaping error takes down the whole runner (and orphans its children) over a
   // snapshot the next tick rewrites anyway.
@@ -504,8 +614,23 @@ function main() {
       clearTimeout(state.statusTimer);
       state.statusTimer = undefined;
     }
+    if (state.statusFlushImmediate) {
+      clearImmediate(state.statusFlushImmediate);
+      state.statusFlushImmediate = undefined;
+    }
+    if (state.terminal) return;
+    if (state.transcriptRemainder || state.transcriptBuffer.length > 0) flushTranscriptNow(state, false);
+    const payload = statusPayload();
+    const digest = statusContentDigest(payload);
+    if (digest === state.lastStatusDigest) {
+      writeHeartbeatNow();
+      armHeartbeat();
+      return;
+    }
     try {
-      atomicWriteJson(statusPath, statusPayload());
+      atomicWriteJson(statusPath, payload);
+      state.lastStatusDigest = digest;
+      armHeartbeat();
     } catch (_) {
       scheduleStatus();
     }
@@ -525,6 +650,7 @@ function main() {
     for (let attempt = 0; ; attempt += 1) {
       try {
         atomicWriteJson(statusPath, statusPayload());
+        try { fs.unlinkSync(heartbeatPath); } catch (_) {}
         return;
       } catch (error) {
         if (attempt >= TERMINAL_STATUS_ATTEMPTS - 1) {
@@ -558,6 +684,18 @@ function main() {
     if (state.statusTimer || state.terminal) return;
     state.statusTimer = setTimeout(flushStatusNow, STATUS_FLUSH_MS);
     if (state.statusTimer && typeof state.statusTimer.unref === 'function') state.statusTimer.unref();
+  }
+
+  // A parallel tool wave raises one request per tool in the same turn, and the
+  // Host answers a batch of controls within one poll. Publishing on the next
+  // event-loop turn keeps approvals prompt while folding the whole burst into a
+  // single fsynced status write.
+  function scheduleStatusFlushAfterTurn() {
+    if (state.statusFlushImmediate || state.terminal) return;
+    state.statusFlushImmediate = setImmediate(function () {
+      state.statusFlushImmediate = undefined;
+      flushStatusNow();
+    });
   }
 
   function send(childTask, command) {
@@ -640,8 +778,8 @@ function main() {
       }
       return outcome;
     };
-    const recorded = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control });
-    if (recorded && requestId) {
+    const retained = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control }, true);
+    if (retained && requestId) {
       state.recordedControlRequests.add(requestId);
       while (state.recordedControlRequests.size > MAX_PROCESSED_CONTROL_IDS) {
         const oldest = state.recordedControlRequests.values().next().value;
@@ -662,7 +800,7 @@ function main() {
         state.stopRequested = true;
       }
       for (const task of selected) requestStop(task);
-      scheduleStatus();
+      scheduleStatusFlushAfterTurn();
       return complete({ accepted: true });
     }
     if (
@@ -702,7 +840,8 @@ function main() {
           task.pendingApprovals.splice(pendingIndex, 1);
         }
       }
-      scheduleStatus();
+      if (accepted) scheduleStatusFlushAfterTurn();
+      else scheduleStatus();
       return complete({ accepted: accepted, reason: accepted ? undefined : 'approval-unavailable' });
     }
     if ((control.action === 'steer' || control.action === 'follow_up') && typeof control.message === 'string' && control.message.trim()) {
@@ -723,7 +862,7 @@ function main() {
         const command = {
           id: control.action + '-' + randomUUID(),
           type: control.action === 'steer' ? 'steer' : 'follow_up',
-          message: recorded && bridgeKnowsMarker
+          message: retained && bridgeKnowsMarker
             ? controlRequestMarker.append(control.message, requestId)
             : control.message,
         };
@@ -1135,7 +1274,7 @@ function main() {
           });
           if (existing >= 0) task.pendingApprovals[existing] = pending;
           else task.pendingApprovals.push(pending);
-          scheduleStatus();
+          scheduleStatusFlushAfterTurn();
           return;
         }
         if (event.type === 'agent_start') {
@@ -1444,21 +1583,17 @@ function main() {
       if (!parentInstanceAlive()) {
         state.stopRequested = true;
         for (const task of tasks) requestStop(task);
-        scheduleStatus();
+        flushStatusNow();
       }
     }, 1000);
     if (state.parentWatchdogTimer && typeof state.parentWatchdogTimer.unref === 'function') state.parentWatchdogTimer.unref();
   }
-  state.heartbeatTimer = setInterval(function () {
-    if (!state.terminal) flushStatusNow();
-  }, HEARTBEAT_MS);
-  if (state.heartbeatTimer && typeof state.heartbeatTimer.unref === 'function') state.heartbeatTimer.unref();
   state.controlTimer = setInterval(pollControl, CONTROL_POLL_MS);
   if (state.controlTimer && typeof state.controlTimer.unref === 'function') state.controlTimer.unref();
   state.timeoutTimer = setTimeout(function () {
     state.timedOut = true;
     for (const task of tasks) requestStop(task);
-    scheduleStatus();
+    flushStatusNow();
   }, timeoutMs);
   if (state.timeoutTimer && typeof state.timeoutTimer.unref === 'function') state.timeoutTimer.unref();
 
@@ -1467,14 +1602,20 @@ function main() {
   // runner owns may still be alive at that moment, so every terminal path goes
   // through these two helpers first — kill and disarm, then publish.
   function clearRunnerTimers() {
+    if (state.statusTimer) clearTimeout(state.statusTimer);
+    if (state.statusFlushImmediate) clearImmediate(state.statusFlushImmediate);
     if (state.controlTimer) clearInterval(state.controlTimer);
-    if (state.heartbeatTimer) clearInterval(state.heartbeatTimer);
+    if (state.heartbeatTimer) clearTimeout(state.heartbeatTimer);
     if (state.parentWatchdogTimer) clearInterval(state.parentWatchdogTimer);
     if (state.timeoutTimer) clearTimeout(state.timeoutTimer);
+    if (state.transcriptFlushTimer) clearTimeout(state.transcriptFlushTimer);
+    state.statusTimer = undefined;
+    state.statusFlushImmediate = undefined;
     state.controlTimer = undefined;
     state.heartbeatTimer = undefined;
     state.parentWatchdogTimer = undefined;
     state.timeoutTimer = undefined;
+    state.transcriptFlushTimer = undefined;
   }
 
   // Terminate every child this runner actually spawned, plus its process group.
@@ -1536,6 +1677,7 @@ function main() {
   // signal kills the process, so this cannot be relied on for SIGTERM — the
   // explicit signal handlers below are what make that path real.
   process.on('exit', function () {
+    flushTranscriptNow(state, true);
     for (const task of tasks) {
       if (task.child) terminateOwnedTree(task.child, 'SIGKILL');
     }
@@ -1554,6 +1696,7 @@ function main() {
     state.stopRequested = true;
     terminateOwnedChildren('Runner stopped by ' + signalName + ' before this child finished.');
     clearRunnerTimers();
+    flushTranscriptNow(state, true);
     if (!state.terminal) {
       state.terminal = true;
       state.state = 'stopped';
@@ -1572,6 +1715,7 @@ function main() {
   runAll().then(function () {
     terminateOwnedChildren('Runner stopped this child before publishing its terminal status.');
     clearRunnerTimers();
+    flushTranscriptNow(state, true);
     state.terminal = true;
     state.state = state.stopRequested
       ? 'stopped'
@@ -1590,6 +1734,7 @@ function main() {
     // before the handover, and report the killed children in the same status.
     terminateOwnedChildren('Runner failed before this child finished: ' + String(error));
     clearRunnerTimers();
+    flushTranscriptNow(state, true);
     state.terminal = true;
     state.state = 'failed';
     writeResultArtifact(terminalResultPayload('failed', { error: String(error) }));

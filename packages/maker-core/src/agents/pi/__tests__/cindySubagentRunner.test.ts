@@ -190,12 +190,20 @@ async function makeFixture(options: {
   gateFinishOnPidCount?: number;
   poisonResultPath?: boolean;
   profilePrompt?: string;
+  proxySessionAuth?: boolean;
   keepEventLoopAlive?: boolean;
   echoSteer?: boolean;
   legacyBridge?: boolean;
   bridgeFileMissing?: boolean;
   taskText?: string;
   exitBeforeReading?: { code: number; stderr: string };
+  instrumentFs?: boolean;
+  transcriptWriteFault?: 'partial' | 'zero' | 'open' | 'control' | 'partial-control' | 'idle-result';
+  burstToolWaves?: { waves: number; perWave: number; intervalMs: number; toolNamePrefix?: string };
+  toolLifecycleBurst?: number;
+  sigtermBufferedBurst?: number;
+  maxTranscriptBytesOverride?: number;
+  heartbeatMsOverride?: number;
 } = {}) {
   const root = await tempRoot();
   const runId = randomUUID();
@@ -205,7 +213,15 @@ async function makeFixture(options: {
   await mkdir(sessions, { recursive: true });
   await mkdir(childConfigHome, { recursive: true });
   await writeFile(path.join(childConfigHome, 'models.json'), '{"providers":{}}\n');
-  const runnerFile = options.ignoreStopControl || options.failChildTermination || options.transientControlReadFailures
+  const needsCustomRunner = Boolean(
+    options.ignoreStopControl
+    || options.failChildTermination
+    || options.transientControlReadFailures
+    || options.instrumentFs
+    || options.maxTranscriptBytesOverride !== undefined
+    || options.heartbeatMsOverride !== undefined,
+  );
+  const runnerFile = needsCustomRunner
     ? path.join(runDir, 'runner.cjs')
     : await sharedRunnerFile();
   const fakePiFile = path.join(root, 'fake-pi.cjs');
@@ -218,9 +234,26 @@ async function makeFixture(options: {
   const exitReleaseFile = path.join(root, 'release-exit');
   const tokensFile = path.join(root, 'tokens.jsonl');
   const pidsFile = path.join(root, 'child-pids.jsonl');
+  const fsMetricsFile = path.join(root, 'fs-metrics.jsonl');
+  const burstAckFile = path.join(root, 'burst-ack');
   const poisonedSessionDir = path.join(root, 'poisoned-session-dir');
-  if (options.failChildTermination) {
-    await writeFile(runnerFile, `
+  if (needsCustomRunner && !options.ignoreStopControl) {
+    let source = CINDY_SUBAGENT_RUNNER_SOURCE;
+    if (options.maxTranscriptBytesOverride !== undefined) {
+      source = source.replace(
+        /const MAX_TRANSCRIPT_BYTES = [^;]+;/,
+        `const MAX_TRANSCRIPT_BYTES = ${options.maxTranscriptBytesOverride};`,
+      );
+    }
+    if (options.heartbeatMsOverride !== undefined) {
+      source = source.replace(
+        /const HEARTBEAT_MS = \d+;/,
+        `const HEARTBEAT_MS = ${options.heartbeatMsOverride};`,
+      );
+    }
+    let preamble = '';
+    if (options.failChildTermination) {
+      preamble += `
 const cp = require('node:child_process');
 const originalSpawn = cp.spawn;
 cp.spawn = function (...args) {
@@ -233,10 +266,10 @@ process.kill = function (pid, signal) {
   if (pid < 0) throw Object.assign(new Error('injected EPERM'), { code: 'EPERM' });
   return originalKill(pid, signal);
 };
-` + CINDY_SUBAGENT_RUNNER_SOURCE, { mode: 0o700 });
-  }
-  if (options.transientControlReadFailures) {
-    await writeFile(runnerFile, `
+`;
+    }
+    if (options.transientControlReadFailures) {
+      preamble += `
 const injectedFs = require('node:fs');
 const injectedPath = require('node:path');
 const originalReadFileSync = injectedFs.readFileSync.bind(injectedFs);
@@ -250,7 +283,85 @@ injectedFs.readFileSync = function (file, ...rest) {
   }
   return originalReadFileSync(file, ...rest);
 };
-` + CINDY_SUBAGENT_RUNNER_SOURCE, { mode: 0o700 });
+`;
+    }
+    if (options.instrumentFs) {
+      preamble += `
+(() => {
+  const r = require('node:fs');
+  const mf = process.env.CINDY_TEST_FS_METRICS;
+  if (!mf) return;
+  const oOpen = r.openSync.bind(r), oWrite = r.writeSync.bind(r), oWFile = r.writeFileSync.bind(r);
+  const oAppend = r.appendFileSync.bind(r), oFsync = r.fsyncSync.bind(r), oRename = r.renameSync.bind(r), oClose = r.closeSync.bind(r);
+  const fds = new Map();
+  const log = (entry) => oAppend(mf, JSON.stringify(entry) + '\\n', 'utf8');
+  let failedResultWrites = 0;
+  let failedControlWrites = 0;
+  let fault = ${JSON.stringify(options.transcriptWriteFault ?? '')};
+  r.openSync = function (t, ...a) {
+    const p = String(t);
+    if (p.endsWith('transcript.jsonl') && fault === 'open') {
+      fault = '';
+      log({ op: 'fault_open' });
+      throw Object.assign(new Error('open failed'), { code: 'EIO' });
+    }
+    const fd = oOpen(t, ...a);
+    fds.set(fd, p);
+    if (p.endsWith('transcript.jsonl')) log({ op: 'transcript_open', target: p });
+    return fd;
+  };
+  r.writeSync = function (fd, ...a) {
+    const p = fds.get(fd);
+    if (!p || !p.endsWith('transcript.jsonl')) return oWrite(fd, ...a);
+    log({ op: 'transcript_write', target: p });
+    if (fault === 'idle-result' && a[0].includes('tool_execution_end') && failedResultWrites++ < 2) {
+      log({ op: 'fault_result' });
+      throw Object.assign(new Error('tool result unavailable'), { code: 'EIO' });
+    }
+    if (fault === 'partial-control' && a[0].includes('cindy.subagent.control')) {
+      const [buffer, offset] = a;
+      fault = 'control';
+      log({ op: 'started_control' });
+      return oWrite(fd, buffer, offset, buffer.indexOf('cindy.subagent.control') + 1 - offset);
+    }
+    if (fault === 'control' && a[0].includes('cindy.subagent.control') && failedControlWrites++ < 2) {
+      log({ op: 'fault_control' });
+      throw Object.assign(new Error('transcript unavailable'), { code: 'EIO' });
+    }
+    if (fault === 'zero') {
+      fault = '';
+      log({ op: 'fault_zero' });
+      return 0;
+    }
+    if (fault === 'partial') {
+      const [buffer, offset, length] = a;
+      const split = buffer.subarray(offset, offset + length).findIndex(byte => byte >= 0xc0);
+      if (split >= 0) {
+        fault = 'eio';
+        return oWrite(fd, buffer, offset, split + 1);
+      }
+    } else if (fault === 'eio') {
+      fault = '';
+      log({ op: 'fault_partial' });
+      throw Object.assign(new Error('write failed'), { code: 'EIO' });
+    }
+    return oWrite(fd, ...a);
+  };
+  r.writeFileSync = function (t, d, ...a) {
+    const bytes = typeof d === 'string' ? Buffer.byteLength(d, 'utf8') : Buffer.isBuffer(d) ? d.byteLength : 0;
+    if (typeof t === 'string' && t.endsWith('heartbeat.json')) log({ op: 'heartbeat_write', target: t, bytes });
+    else if (typeof t === 'number' && (fds.get(t) || '').includes('status.json.tmp-')) log({ op: 'status_bytes', target: fds.get(t), bytes });
+    return oWFile(t, d, ...a);
+  };
+  r.appendFileSync = function (t, ...a) { const p = String(t); if (p.endsWith('transcript.jsonl')) log({ op: 'transcript_append', target: p }); return oAppend(t, ...a); };
+  r.fsyncSync = function (fd) { log({ op: 'fsync', target: fds.get(fd) || null }); return oFsync(fd); };
+  r.renameSync = function (f, t) { log({ op: 'rename', from: String(f), to: String(t) }); return oRename(f, t); };
+  r.closeSync = function (fd) { const p = fds.get(fd); if (p && p.endsWith('transcript.jsonl')) log({ op: 'transcript_close', target: p }); fds.delete(fd); return oClose(fd); };
+})();
+`;
+    }
+    await writeFile(runnerFile, preamble + source, { mode: 0o700 });
+    await chmod(runnerFile, 0o700);
   }
   if (options.ignoreStopControl) {
     await writeFile(runnerFile, `
@@ -294,6 +405,18 @@ setTimeout(() => process.exit(0), 60000).unref();
   const approvalIds = options.approvalIds ?? (options.approval ? ['approval-1'] : []);
   const fixtureLifecycle = options.commentaryThenHang
     ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'Inspecting the files now' }, { type: 'toolCall', id: 'inspect', name: 'read', arguments: { path: 'a.txt' } }] } }) + '\\n');`
+    : options.transcriptWriteFault === 'idle-result'
+    ? `const statusPath = path.join(subagentRunDir, 'status.json');
+      const finishFirstTool = () => {
+        if (JSON.parse(fs.readFileSync(statusPath, 'utf8')).tasks[0]?.toolUses !== 2) return;
+        fs.unwatchFile(statusPath, finishFirstTool);
+        process.stdout.write(JSON.stringify({
+          type: 'tool_execution_end', toolName: 'burst-tool-1',
+          result: { content: [{ type: 'text', text: 'first result' }] },
+        }) + '\\n');
+      };
+      fs.watchFile(statusPath, { interval: 50 }, finishFirstTool);
+      finishFirstTool();`
     : options.outputThenHang
     ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: ${fixtureOutput} }], usage: { input: 3, output: 2, cost: { total: 0.01 } } } }) + '\\n');`
     : options.hang
@@ -440,7 +563,40 @@ process.stdin.on('data', (chunk) => {
       fs.appendFileSync(process.env.CINDY_TEST_PI_PROMPTS, JSON.stringify(command.message) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'response', command: 'prompt', success: true }) + '\\n');
       ${options.cacheQueries ? `cacheQuery('steer'); continue;` : ''}
-      ${approvalIds.length > 0
+      ${options.burstToolWaves
+    ? `const burst = ${JSON.stringify(options.burstToolWaves)};
+      let emitted = 0;
+      const emitWave = () => {
+        for (let i = 0; i < burst.perWave; i += 1) {
+          emitted += 1;
+          process.stdout.write(JSON.stringify({ type: 'tool_execution_start', toolName: ${JSON.stringify(options.burstToolWaves.toolNamePrefix ?? 'burst-tool-')} + emitted }) + '\\n');
+        }
+      };
+      if (burst.intervalMs <= 0) {
+        for (let w = 0; w < burst.waves; w += 1) emitWave();
+        ${fixtureLifecycle}
+      } else {
+        let wave = 0;
+        const timer = setInterval(() => {
+          emitWave();
+          wave += 1;
+          if (wave >= burst.waves) {
+            clearInterval(timer);
+            ${fixtureLifecycle}
+          }
+        }, burst.intervalMs);
+      }`
+    : options.toolLifecycleBurst
+    ? `const lifecycleRequests = [];
+      for (let i = 1; i <= ${options.toolLifecycleBurst}; i += 1) {
+        lifecycleRequests.push(JSON.stringify({
+          type: 'extension_ui_request', id: 'lifecycle-' + i, method: 'input',
+          title: 'cindy:tool-lifecycle',
+          placeholder: JSON.stringify({ phase: 'call', toolName: 'read', toolCallId: 'call-' + i, input: { path: 'file-' + i + '.txt' } }),
+        }) + '\\n');
+      }
+      process.stdout.write(lifecycleRequests.join(''));`
+    : approvalIds.length > 0
     ? `for (const id of expectedApprovals) {
         process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id, method: ${JSON.stringify(approvalMethod)}, title: ${JSON.stringify(options.approvalTitle ?? 'cindy:permission')}, ${approvalMethod === 'input' ? 'placeholder' : 'message'}: ${JSON.stringify(JSON.stringify(options.approvalPayload ?? { toolName: 'write', input: { path: 'a.txt' } }))} }) + '\\n');
       }`
@@ -450,6 +606,17 @@ process.stdin.on('data', (chunk) => {
       ${fixtureLifecycle}
       ${options.hangOnMessage ? '}' : ''}`}
     }
+    ${options.sigtermBufferedBurst ? `if (command.type === 'steer') {
+      for (let i = 1; i <= ${options.sigtermBufferedBurst}; i += 1) {
+        process.stdout.write(JSON.stringify({ type: 'tool_execution_start', toolName: 'sigterm-burst-' + i }) + '\\n');
+      }
+      process.stdout.write(JSON.stringify({
+        type: 'extension_ui_request', id: 'sigterm-burst-ack', method: 'input', title: 'cindy:cache-input', placeholder: '{}',
+      }) + '\\n');
+    }
+    if (command.type === 'extension_ui_response' && command.id === 'sigterm-burst-ack') {
+      if (process.env.CINDY_TEST_PI_BURST_ACK) fs.writeFileSync(process.env.CINDY_TEST_PI_BURST_ACK, '1');
+    }` : ''}
     ${options.cacheQueries ? `if (command.type === 'extension_ui_response' && command.id === 'cache-query') {
       const receipt = JSON.parse(command.value);
       if (receipt.followUp !== (cacheQueryStage === 1)) process.exit(14);
@@ -523,6 +690,7 @@ process.stdin.on('end', () => {
       tools: 'read,grep,find,ls',
       profilePrompt: options.profilePrompt ?? 'fixture prompt',
       provider: 'fixture',
+      ...(options.proxySessionAuth ? { proxySessionAuth: true } : {}),
       model: 'fixture-model',
       thinking: 'high',
       cwd: root,
@@ -551,6 +719,8 @@ process.stdin.on('end', () => {
       CINDY_TEST_PI_STDIN_ENDED: stdinEndedFile,
       CINDY_TEST_PI_EXIT_RELEASE: exitReleaseFile,
       CINDY_TEST_PI_TOKENS: tokensFile,
+      CINDY_TEST_FS_METRICS: fsMetricsFile,
+      CINDY_TEST_PI_BURST_ACK: burstAckFile,
       CINDY_PI_SESSION_TOKEN: 'parent-session-token-must-not-reach-direct-child',
       CINDY_PI_REMOTE_MCP_SECRET_FIXTURE: 'must-not-reach-child',
       CINDY_PI_TASK_SYSTEM_PROMPT_FILE: path.join(root, 'parent-task-system-prompt.md'),
@@ -562,7 +732,7 @@ process.stdin.on('end', () => {
   child.stderr.on('data', (chunk) => { stderr += chunk; });
   const fixture = {
     root, runId, runDir, runnerFile, argsFile, promptsFile, commandsFile, stdinEndedFile, exitReleaseFile,
-    tokensFile, pidsFile,
+    tokensFile, pidsFile, fsMetricsFile, burstAckFile,
     child, stderr: () => stderr,
   };
   activeFixtures.push(fixture);
@@ -2312,8 +2482,7 @@ describe('Cindy durable PI Subagent runner', () => {
     await waitForClose(fixture.child, fixture.stderr);
   });
 
-  it('shows a steered instruction once when the child echoes it back', async () => {
-    const fixture = await makeFixture({ hang: true, echoSteer: true });
+  async function checkSteeredEcho(fixture: Awaited<ReturnType<typeof makeFixture>>) {
     const running = await waitFor(async () => {
       const [run] = await listPiSubagentRuns(fixture.root);
       return run?.state === 'running' ? run : null;
@@ -2330,12 +2499,18 @@ describe('Cindy durable PI Subagent runner', () => {
       expect(shown.filter((content) => content === 'check the billing totals')).toHaveLength(1);
       expect(transcript).not.toContain('CINDY_CONTROL_REQUEST_ID');
       const commands = await readCommandsIfPresent(fixture.commandsFile);
-      expect(commands?.find((command) => command.type === 'steer')?.message)
-        .toMatch(/^check the billing totals\n<<CINDY_CONTROL_REQUEST_ID:[0-9a-f-]{36}:[0-9a-f]{16}>>$/);
+      return { transcript, commands };
     } finally {
       await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
       await waitForClose(fixture.child, fixture.stderr);
     }
+  }
+
+  it('shows a steered instruction once when the child echoes it back', async () => {
+    const fixture = await makeFixture({ hang: true, echoSteer: true });
+    const { commands } = await checkSteeredEcho(fixture);
+    expect(commands?.find((command) => command.type === 'steer')?.message)
+      .toMatch(/^check the billing totals\n<<CINDY_CONTROL_REQUEST_ID:[0-9a-f-]{36}:[0-9a-f]{16}>>$/);
   });
 
   it('keeps two steered instructions with the same words apart', async () => {
@@ -2440,5 +2615,427 @@ describe('Cindy durable PI Subagent runner', () => {
       await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
       await waitForClose(fixture.child, fixture.stderr);
     }
+  });
+
+  describe('disk write amplification guards', () => {
+    async function readFsMetrics(
+      file: string,
+    ): Promise<Array<{ op: string; target?: string | null; to?: string; bytes?: number }>> {
+      const text = await readFile(file, 'utf8');
+      return text.trim().split('\n').filter(Boolean).map((line) => (
+        JSON.parse(line) as { op: string; target?: string | null; to?: string; bytes?: number }
+      ));
+    }
+
+    it('coalesces bursty status and transcript writes while preserving durable status fsync', async () => {
+      const fixture = await makeFixture({
+        instrumentFs: true,
+        burstToolWaves: { waves: 12, perWave: 5, intervalMs: 15 },
+      });
+      const completed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'completed' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
+
+      expect(completed.tasks[0]?.toolUses).toBe(60);
+      expect(completed.tasks[0]?.output).toBe('fixture result');
+
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const resultFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('result.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      const transcriptOpens = metrics.filter((entry) => entry.op === 'transcript_open').length;
+      const transcriptWrites = metrics.filter((entry) => entry.op === 'transcript_write').length;
+      const transcriptAppends = metrics.filter((entry) => entry.op === 'transcript_append').length;
+      const transcriptCloses = metrics.filter((entry) => entry.op === 'transcript_close').length;
+
+      expect(statusRenames).toBeLessThanOrEqual(6);
+      expect(statusFsyncs).toBe(statusRenames);
+      expect(resultFsyncs).toBe(1);
+      expect(transcriptAppends).toBe(0);
+      expect(transcriptOpens).toBe(1);
+      expect(transcriptCloses).toBe(1);
+      expect(transcriptWrites).toBeGreaterThanOrEqual(1);
+      expect(transcriptWrites).toBeLessThanOrEqual(10);
+
+      const transcriptLines = (await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8'))
+        .trim().split('\n').filter(Boolean)
+        .map((line) => JSON.parse(line) as { type?: string; event?: { type?: string; toolName?: string } });
+      const burstToolNames = transcriptLines
+        .filter((entry) => entry.type === 'cindy.subagent.child_event' && entry.event?.type === 'tool_execution_start')
+        .map((entry) => entry.event?.toolName);
+      expect(burstToolNames).toHaveLength(60);
+      expect(burstToolNames[0]).toBe('burst-tool-1');
+      expect(burstToolNames[59]).toBe('burst-tool-60');
+      expect(transcriptLines.some((entry) => entry.event?.type === 'agent_settled')).toBe(true);
+    });
+
+    it('coalesces a parallel wave of tool lifecycle requests into one status write', async () => {
+      const fixture = await makeFixture({
+        instrumentFs: true,
+        toolLifecycleBurst: 60,
+      });
+      const pending = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        const requests = run?.tasks[0]?.pendingInternalRequests;
+        return run?.state === 'running' && requests?.length === 60 ? requests : null;
+      }, undefined, 'all lifecycle requests to be published in one batch');
+      expect(new Set(pending.map((request) => request.id)).size).toBe(60);
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(4);
+      expect(statusFsyncs).toBe(statusRenames);
+
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'stop')).resolves.toBe(1);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'stopped' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
+    });
+
+    it('coalesces a batch of tool lifecycle answers into one status write', async () => {
+      const fixture = await makeFixture({
+        instrumentFs: true,
+        toolLifecycleBurst: 60,
+      });
+      const pending = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        const requests = run?.tasks[0]?.pendingInternalRequests;
+        return run?.state === 'running' && requests?.length === 60 ? run : null;
+      }, undefined, 'all lifecycle requests to be published before answering');
+      const before = await readFsMetrics(fixture.fsMetricsFile);
+      const renamesBefore = before
+        .filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+
+      await publishControlsAtomically(fixture.runDir, pending.tasks[0]!.pendingInternalRequests!.map((request) => ({
+        action: 'approval',
+        childId: pending.tasks[0]!.childId,
+        approvalId: request.id,
+        value: JSON.stringify({ decision: 'allow' }),
+      })));
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.tasks[0] && !run.tasks[0].pendingInternalRequests ? run : null;
+      }, undefined, 'the batch of lifecycle answers to clear the pending requests');
+
+      const after = await readFsMetrics(fixture.fsMetricsFile);
+      const renamesDelta = after
+        .filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length - renamesBefore;
+      expect(renamesDelta).toBe(1);
+
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'stop')).resolves.toBe(1);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'stopped' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
+    });
+
+    it('does not rewrite status.json for each parallel lane launch', async () => {
+      const fixture = await makeFixture({
+        tasks: 4,
+        concurrency: 4,
+        hang: true,
+        instrumentFs: true,
+        timeoutMs: 30_000,
+      });
+      const running = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'running' && run.tasks.length === 4
+          && run.tasks.every((task) => task.toolUses === 1) ? run : null;
+      }, undefined, 'all parallel tasks to report their first tool use');
+      expect(running.tasks.every((task) => task.status === 'running')).toBe(true);
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(2);
+      expect(statusFsyncs).toBe(statusRenames);
+
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'stop')).resolves.toBe(1);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'stopped' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
+    });
+
+    it('does not rewrite status.json for each parallel task completion', async () => {
+      const outputText = 'parallel result '.repeat(2_048);
+      const fixture = await makeFixture({
+        tasks: 4,
+        concurrency: 4,
+        gateFinishOnPidCount: 4,
+        outputText,
+        instrumentFs: true,
+        timeoutMs: 30_000,
+      });
+      const completed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'completed' ? run : null;
+      }, undefined, 'all parallel tasks to complete');
+      await waitForClose(fixture.child, fixture.stderr);
+      expect(completed.tasks).toHaveLength(4);
+      expect(completed.tasks.every((task) => task.status === 'completed' && task.output === outputText)).toBe(true);
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(4);
+      expect(statusFsyncs).toBe(statusRenames);
+    });
+
+    it('does not rewrite status.json for each parallel task rejected at launch', async () => {
+      const fixture = await makeFixture({
+        tasks: 4,
+        concurrency: 4,
+        profilePrompt: 'profile prompt. '.repeat(process.platform === 'win32' ? 3_000 : 9_000),
+        instrumentFs: true,
+      });
+      const failed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'failed' ? run : null;
+      }, undefined, 'all oversized parallel tasks to be rejected');
+      await waitForClose(fixture.child, fixture.stderr);
+      expect(failed.tasks).toHaveLength(4);
+      expect(failed.tasks.every((task) => task.status === 'failed' && /spawn budget/i.test(task.error ?? ''))).toBe(true);
+      expect(await readCommandsIfPresent(fixture.commandsFile)).toBeNull();
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(2);
+      expect(statusFsyncs).toBe(statusRenames);
+    });
+
+    it('does not rewrite status.json for each parallel task failing proxy authentication', async () => {
+      const fixture = await makeFixture({
+        tasks: 4,
+        concurrency: 4,
+        proxySessionAuth: true,
+        instrumentFs: true,
+      });
+      const failed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'failed' ? run : null;
+      }, undefined, 'all parallel tasks to fail proxy authentication');
+      await waitForClose(fixture.child, fixture.stderr);
+      expect(failed.tasks).toHaveLength(4);
+      expect(failed.tasks.every((task) => task.status === 'failed' && /proxy authentication/i.test(task.error ?? ''))).toBe(true);
+      expect(await readCommandsIfPresent(fixture.argsFile)).toBeNull();
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(2);
+      expect(statusFsyncs).toBe(statusRenames);
+    });
+
+    it.each(['partial', 'zero', 'open'] as const)('keeps complete transcript lines after a transient %s write fault', async (fault) => {
+      const fixture = await makeFixture({
+        instrumentFs: true,
+        transcriptWriteFault: fault,
+        burstToolWaves: { waves: 2, perWave: 2, intervalMs: 320, toolNamePrefix: '工具-' },
+        outputText: '最终结果',
+      });
+      const completed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'completed' ? run : null;
+      }, undefined, 'the run to complete after the transient transcript write failure');
+      await waitForClose(fixture.child, fixture.stderr);
+
+      expect(completed.tasks[0]?.toolUses).toBe(4);
+      expect(completed.tasks[0]?.output).toBe('最终结果');
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      expect(metrics.filter((entry) => entry.op === 'fault_' + fault)).toHaveLength(1);
+
+      const raw = await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8');
+      expect(raw.endsWith('\n')).toBe(true);
+      const lines = raw.slice(0, -1).split('\n');
+      expect(raw).not.toContain('\uFFFD');
+      const parsed = lines.map((line) => JSON.parse(line) as {
+        type?: string;
+        event?: { type?: string; toolName?: string; command?: string };
+      });
+      expect(parsed.filter(({ event }) => event?.type === 'response' && event.command === 'prompt')).toHaveLength(1);
+      const toolNames = parsed
+        .filter((entry) => entry.type === 'cindy.subagent.child_event' && entry.event?.type === 'tool_execution_start')
+        .map((entry) => entry.event?.toolName);
+      expect(toolNames).toEqual(['工具-1', '工具-2', '工具-3', '工具-4']);
+      expect(parsed.filter((entry) => entry.event?.type === 'agent_settled')).toHaveLength(1);
+    });
+
+    it.each(['control', 'partial-control'] as const)('shows a steer once after repeated %s write failures', async (fault) => {
+      const fixture = await makeFixture({ hang: true, echoSteer: true, instrumentFs: true, transcriptWriteFault: fault });
+      const { transcript, commands } = await checkSteeredEcho(fixture);
+      const message = commands?.find((command) => command.type === 'steer')?.message;
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      if (fault === 'control') {
+        expect(message).toBe('check the billing totals');
+        expect(transcript).not.toContain('cindy.subagent.control');
+      } else {
+        expect(metrics.filter((entry) => entry.op === 'started_control')).toHaveLength(1);
+        expect(message).toContain('<<CINDY_CONTROL_REQUEST_ID:');
+        expect(transcript.trim().split('\n').map(line => JSON.parse(line).type)
+          .filter(type => type === 'cindy.subagent.control')).toHaveLength(1);
+      }
+      expect(metrics.filter((entry) => entry.op === 'fault_control')).toHaveLength(2);
+    });
+
+    it('retries a failed transcript flush while a parallel tool stays idle', async () => {
+      const fixture = await makeFixture({
+        burstToolWaves: { waves: 1, perWave: 2, intervalMs: 0 },
+        instrumentFs: true,
+        transcriptWriteFault: 'idle-result',
+        heartbeatMsOverride: 250,
+      });
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.tasks[0]?.toolUses === 2 ? run : null;
+      });
+      const metrics = await waitFor(async () => {
+        const entries = await readFsMetrics(fixture.fsMetricsFile);
+        const fault = entries.findIndex(entry => entry.op === 'fault_result');
+        return fault >= 0 && entries.slice(fault).filter(entry => entry.op === 'heartbeat_write').length >= 3
+          ? entries : null;
+      }, undefined, 'idle heartbeats after a failed result write');
+      expect(metrics.filter(entry => entry.op === 'fault_result')).toHaveLength(2);
+      const [run] = await listPiSubagentRuns(fixture.root);
+      expect(run.state).toBe('running');
+      const page = await readPiSubagentTranscriptPage(fixture.root, fixture.runId, { limit: 20 });
+      expect(page.entries.filter(entry => entry.toolPhase === 'end').map(entry => entry.content)).toEqual(['first result']);
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'stop')).resolves.toBe(1);
+      await waitForClose(fixture.child, fixture.stderr);
+    });
+
+    it('decouples idle heartbeats from status.json while advancing projected updatedAt', async () => {
+      const fixture = await makeFixture({
+        outputThenHang: true,
+        outputText: 'idle payload '.repeat(2_048),
+        instrumentFs: true,
+        heartbeatMsOverride: 250,
+      });
+      const settled = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'running' && run.tasks[0]?.output?.startsWith('idle payload') ? run : null;
+      });
+      const metricsBeforeIdle = await readFsMetrics(fixture.fsMetricsFile);
+      const statusRenamesBeforeIdle = metricsBeforeIdle
+        .filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+
+      const advanced = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run && run.updatedAt >= settled.updatedAt + 600 ? run : null;
+      }, undefined, 'decoupled idle heartbeats to advance projected updatedAt');
+      expect(advanced.updatedAt).toBeGreaterThan(settled.updatedAt);
+
+      const metricsDuringIdle = await readFsMetrics(fixture.fsMetricsFile);
+      const statusRenamesDuringIdle = metricsDuringIdle
+        .filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      const heartbeatWrites = metricsDuringIdle.filter((entry) => entry.op === 'heartbeat_write');
+      const heartbeatFsyncs = metricsDuringIdle
+        .filter((entry) => entry.op === 'fsync' && entry.target?.includes('heartbeat.json')).length;
+
+      expect(statusRenamesDuringIdle).toBe(statusRenamesBeforeIdle);
+      expect(heartbeatWrites.length).toBeGreaterThanOrEqual(2);
+      expect(heartbeatFsyncs).toBe(0);
+
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'stop')).resolves.toBe(1);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'stopped' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
+      await expect(readFile(path.join(fixture.runDir, 'heartbeat.json'), 'utf8'))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('skips rewriting status.json on no-op intermediate status flushes', async () => {
+      const fixture = await makeFixture({
+        hang: true,
+        instrumentFs: true,
+        heartbeatMsOverride: 5_000,
+      });
+      const initial = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'running' && run.tasks[0]?.toolUses === 1 ? run : null;
+      });
+      const statusRenamesBefore = (await readFsMetrics(fixture.fsMetricsFile))
+        .filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+
+      await expect(controlPiSubagentRuns(fixture.root, initial.runId, 'steer', {
+        message: 'noop-status-check-1',
+      })).resolves.toBe(1);
+      await expect(controlPiSubagentRuns(fixture.root, initial.runId, 'steer', {
+        message: 'noop-status-check-2',
+      })).resolves.toBe(1);
+      await waitFor(async () => {
+        const metrics = await readFsMetrics(fixture.fsMetricsFile);
+        return metrics.some((entry) => entry.op === 'heartbeat_write') ? true : null;
+      }, undefined, 'debounced no-op flush to touch heartbeat instead of rewriting status.json');
+
+      const statusRenamesAfter = (await readFsMetrics(fixture.fsMetricsFile))
+        .filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenamesAfter).toBe(statusRenamesBefore);
+
+      await expect(controlPiSubagentRuns(fixture.root, initial.runId, 'stop')).resolves.toBe(1);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'stopped' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
+    });
+
+    it.skipIf(process.platform === 'win32')('flushes buffered transcript lines before exiting on SIGTERM', async () => {
+      const fixture = await makeFixture({ hang: true, sigtermBufferedBurst: 25 });
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'running' ? run : null;
+      });
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'steer', {
+        message: 'emit-sigterm-burst',
+      })).resolves.toBe(1);
+      await waitFor(
+        async () => readFile(fixture.burstAckFile, 'utf8').catch(() => null),
+        undefined,
+        'the runner to ingest the buffered burst before SIGTERM',
+      );
+      process.kill(fixture.child.pid!, 'SIGTERM');
+      await waitForClose(fixture.child, fixture.stderr);
+
+      const [stopped] = await listPiSubagentRuns(fixture.root);
+      expect(stopped?.state).toBe('stopped');
+      const transcriptLines = (await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8'))
+        .trim().split('\n').filter(Boolean)
+        .map((line) => JSON.parse(line) as { type?: string; event?: { type?: string; toolName?: string } });
+      const burstToolNames = transcriptLines
+        .filter((entry) => entry.type === 'cindy.subagent.child_event' && entry.event?.type === 'tool_execution_start')
+        .map((entry) => entry.event?.toolName);
+      for (let i = 1; i <= 25; i += 1) {
+        expect(burstToolNames).toContain(`sigterm-burst-${i}`);
+      }
+    });
+
+    it('enforces MAX_TRANSCRIPT_BYTES and emits a valid truncation marker when transcript appends are buffered', async () => {
+      const fixture = await makeFixture({
+        burstToolWaves: { waves: 1, perWave: 40, intervalMs: 0 },
+        maxTranscriptBytesOverride: 2048,
+      });
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'completed' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
+
+      const raw = await readFile(path.join(fixture.runDir, 'transcript.jsonl'));
+      expect(raw.byteLength).toBeGreaterThan(0);
+      expect(raw.byteLength).toBeLessThanOrEqual(2048);
+      const parsed = raw.toString('utf8').trim().split('\n').filter(Boolean)
+        .map((line) => JSON.parse(line) as { type?: string });
+      expect(parsed.at(-1)?.type).toBe('cindy.subagent.transcript_truncated');
+
+      const page = await readPiSubagentTranscriptPage(fixture.root, fixture.runId, { limit: 100 });
+      expect(page.supported).toBe(true);
+      expect(page.entries.some((entry) => entry.systemEvent?.kind === 'transcript-truncated')).toBe(true);
+    });
   });
 });
