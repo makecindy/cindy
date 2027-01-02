@@ -5,6 +5,9 @@ import { isPiRequestSizeError } from '../manualCompactFeedback';
 describe('manual compaction after a rejected Pi request', () => {
   it.each([
     'PI_REQUEST_BODY_RECOVERY_EXHAUSTED: Pi cannot compact the request',
+    '400 Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes',
+    'HTTP 400: decoded body exceeds 1024 bytes',
+    'OpenAI API error (400): decoded body exceeds 1024 bytes',
     'HTTP 413',
     'HTTP/1.1 413',
     '413 Payload Too Large',
@@ -20,6 +23,14 @@ describe('manual compaction after a rejected Pi request', () => {
   it.each([null, '', 'Nothing to compact', 'context_length_exceeded', 'HTTP 4130', 'request ID 413'])(
     'does not infer an oversized request from %s',
     (error) => {
+      expect(isPiRequestSizeError('pi', { error, lastStopWasSideTask: false })).toBe(false);
+    },
+  );
+
+  it.each(['', 'HTTP 500: ', '4000 ', 'OpenAI API error (403): '])(
+    'requires a 400 response for a decoded body limit (%s)',
+    (prefix) => {
+      const error = prefix + 'decoded body exceeds 50331648 bytes';
       expect(isPiRequestSizeError('pi', { error, lastStopWasSideTask: false })).toBe(false);
     },
   );
