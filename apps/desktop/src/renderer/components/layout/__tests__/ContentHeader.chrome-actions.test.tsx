@@ -12,6 +12,24 @@ import { CHROME_ACTIONS_GEOMETRY } from '../chromeActionsGeometry';
 import { ContentHeader, ContentHeaderSlot } from '../ContentHeader';
 
 describe('ContentHeader rail ChromeActions hit hole', () => {
+  it('keeps the conditional sidebar spacer on pages that do not request a drag band', () => {
+    const { container } = render(
+      <FeatureSidebarSlotProvider isCollapsed={false}>
+        <ContentHeaderSlot
+          sidebarVisible
+          showCollapsedActions={false}
+          isSidebarRail={false}
+          rightSidebarAvailable={false}
+        >
+          <div>Page</div>
+        </ContentHeaderSlot>
+      </FeatureSidebarSlotProvider>,
+    );
+    expect(container.firstElementChild?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.queryByTestId('content-header-drag-band')).toBeNull();
+    expect(container.firstElementChild?.getAttribute('style')).toContain('--docked-sidebar-chrome-overlap');
+  });
+
   it('retains an otherwise empty header for trailing actions and hides it again after removal', () => {
     const click = vi.fn();
     const draw = (withAction: boolean) => <FeatureSidebarSlotProvider isCollapsed={false}>

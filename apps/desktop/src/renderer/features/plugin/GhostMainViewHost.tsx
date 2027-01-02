@@ -5,13 +5,7 @@ import { useGhostMainViews } from '@/cindy-brain/ghostMainViews';
 import { acceptPluginViewIntent, takePluginViewNavigation } from '@/cindy-brain/pluginViewUsage';
 import { GhostPanelError, GhostWebviewBody } from '@/cindy-brain/ghostPanelBody';
 import { useGhostRuntimeState } from '@/cindy-brain/runtimeStates';
-import {
-  CONTENT_HEADER_HEIGHT_PX,
-  useIsContentHeaderHidden,
-} from '@/components/layout/ContentHeader';
-import { WINDOW_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useSingleInstanceViewGuard } from '@/features/right-sidebar/pluginPlacement';
-import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 export function GhostMainViewHost() {
@@ -23,8 +17,6 @@ export function GhostMainViewHost() {
   const runtimeState = useGhostRuntimeState(
     item ? item.instanceId : ghostId,
   );
-  const isContentHeaderHidden = useIsContentHeaderHidden();
-  const { isFullscreen } = useMacFullscreen();
   useSingleInstanceViewGuard(item?.installedGhost ?? null);
 
   useEffect(() => {
@@ -45,14 +37,6 @@ export function GhostMainViewHost() {
       className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-content-area"
       aria-label={item.title}
     >
-      {isContentHeaderHidden && !isFullscreen && (
-        <div
-          aria-hidden="true"
-          data-testid="ghost-main-view-drag-band"
-          className="shrink-0"
-          style={{ height: CONTENT_HEADER_HEIGHT_PX, ...WINDOW_DRAG_STYLE }}
-        />
-      )}
       {broken ? (
         <GhostPanelError ghost={installedGhost} state={runtimeState} />
       ) : (
