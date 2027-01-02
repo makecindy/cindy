@@ -7,6 +7,7 @@ import {
   buildPermissionDecision,
   buildPermissionReviewPresentation,
   describePermissionAction,
+  isHighRiskShellCommand,
   permissionInput,
   permissionPreviewTextWithin,
   permissionRiskSummary,
@@ -70,9 +71,6 @@ function parseTimestampMs(raw: unknown): number {
   return 0;
 }
 
-const WATCH_EXTRA_HIGH_RISK_COMMAND_RE =
-  /(^|[;&|]\s*)(rm\s+-[a-zA-Z]*r[a-zA-Z]*|sudo|git\s+reset\s+--hard|git\s+push|chmod\s+-R|chown\s+-R|mkfs\b|dd\s+if=)/i;
-
 function resolveWatchRiskSummary(
   request: PendingInteractionLike['request'],
   fallbackCommandText?: string | null,
@@ -88,7 +86,7 @@ function resolveWatchRiskSummary(
       : typeof input?.cmd === 'string'
         ? input.cmd
         : (fallbackCommandText ?? '');
-  if (rawCmd && WATCH_EXTRA_HIGH_RISK_COMMAND_RE.test(rawCmd)) {
+  if (rawCmd && isHighRiskShellCommand(rawCmd)) {
     return 'High-risk command may modify system or repository state. Confirm before allowing.';
   }
   return null;
