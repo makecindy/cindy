@@ -67,6 +67,10 @@ function takeRegistrationLock(profile: string) {
   if (status !== 'acquired') throw new AdmissionError('HANDOVER_UNVERIFIED');
 }
 
+function waitUntilWatching(profile: string) {
+  watch(profile, { persistent: false }, () => {}).close();
+}
+
 async function clearLeftoverJournal(profile: string) {
   const leftovers = registrationNames.slice(1, 4);
   const inode = (name: string) => lstatSync(join(profile, name), { bigint: true, throwIfNoEntry: false })?.ino;
@@ -82,6 +86,7 @@ async function clearLeftoverJournal(profile: string) {
     else if (name == null || name !== registrationLock && (!kept.has(name) || kept.get(name) !== inode(name))) touched = true;
   });
   watcher.on('error', () => { touched = true; });
+  waitUntilWatching(profile);
   const before = lstatSync(profile, { bigint: true });
   try {
     takeRegistrationLock(profile);
