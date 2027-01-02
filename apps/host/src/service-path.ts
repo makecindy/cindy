@@ -64,7 +64,7 @@ export function withServicePath<T extends AuthAdapter>(adapter: T, ready: Promis
   if (!ready) return adapter;
   return {
     ...adapter,
-    peekState: options => adapter.getState(options),
+    peekState: options => (adapter.peekState ? adapter.peekState(options) : adapter.getState(options)),
     async getState(options?: AuthAdapterOptions) {
       await ready;
       return adapter.getState(options);

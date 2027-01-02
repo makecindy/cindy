@@ -293,12 +293,14 @@ export function readClaudeApiKey(): string | null {
 
 const CLAUDE_CLI_STATUS_MAX_AGE_MS = 60_000;
 
-async function claudeNativeLoginState(): Promise<AuthState> {
-  const login = await readClaudeNativeLogin(
-    peekClaudeCliLoginStatus() !== null
+async function claudeNativeLoginState(mode: 'strict' | 'peek' = 'strict'): Promise<AuthState> {
+  const cached = peekClaudeCliLoginStatus();
+  const options = mode === 'peek'
+    ? (cached !== null
       ? { maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS, staleWhileRevalidate: true }
-      : { maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS },
-  );
+      : { maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS })
+    : { maxAgeMs: cached?.loggedIn === false ? 0 : CLAUDE_CLI_STATUS_MAX_AGE_MS };
+  const login = await readClaudeNativeLogin(options);
   return login
     ? { authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth' }
     : { authenticated: false, errorReason: 'no_oauth' };
@@ -343,7 +345,7 @@ export class DesktopClaudeAuthAdapter implements AuthAdapter {
     await this.sharedGlobalSkills.ensureSharedGlobalSkills();
   }
 
-  async getState(options?: AuthAdapterOptions): Promise<AuthState> {
+  private async resolveState(mode: 'strict' | 'peek', options?: AuthAdapterOptions): Promise<AuthState> {
     if (options?.nativeSubscriptionAccount && options.providerId === 'openai' && !isAnthropicCompatProxyHandleReady())
       return { authenticated: false, errorReason: 'proxy_not_ready' };
     if (options?.nativeSubscriptionAccount) return options.nativeSubscriptionAccount.readState();
@@ -369,12 +371,20 @@ export class DesktopClaudeAuthAdapter implements AuthAdapter {
       return { authenticated: true, identity: 'Provider · Proxy', authSource: 'api-key' };
     }
     if (options?.credentialMode === 'oauth-bearer') {
-      return claudeNativeLoginState();
+      return claudeNativeLoginState(mode);
     }
     if (readClaudeApiKey()) return { authenticated: true };
-    const native = await claudeNativeLoginState();
+    const native = await claudeNativeLoginState(mode);
     if (!native.authenticated) return { authenticated: false, errorReason: 'no_key' };
     return claudeSubscriptionServesModel(options?.model) ? native : { authenticated: true };
+  }
+
+  async getState(options?: AuthAdapterOptions): Promise<AuthState> {
+    return this.resolveState('strict', options);
+  }
+
+  async peekState(options?: AuthAdapterOptions): Promise<AuthState> {
+    return this.resolveState('peek', options);
   }
 
   async triggerLogin(): Promise<AuthState> {
