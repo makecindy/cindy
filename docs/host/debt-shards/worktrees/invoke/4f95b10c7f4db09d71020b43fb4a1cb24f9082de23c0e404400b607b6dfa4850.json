@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "git-review:commit-diff:v2",
+  "row": "| `git-review:commit-diff:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

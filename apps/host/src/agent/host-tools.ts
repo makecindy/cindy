@@ -13,6 +13,7 @@ import { readChannelToolScope } from '../../../desktop/src/main/im/shared/channe
 import fs from 'node:fs';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import { hostModelPriceOverrides } from './modelPriceOverridesCore.js';
+import { hostProviderInfo } from './pluginProviderInfoCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -29,7 +30,7 @@ import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHo
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
-import { summarizeDirectGroupAttachments } from '../../../desktop/src/main/maker-ipc/chatServerGroupAttachmentsCore.js';
+import { directAttachmentTargetResolver, summarizeDirectGroupAttachments } from '../../../desktop/src/main/maker-ipc/chatServerGroupAttachmentsCore.js';
 import { hostBlobStore } from '../media-store.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
 import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
@@ -124,6 +125,16 @@ interface Options {
   t(key: string): string;
 }
 
+export function hostAttachmentTargetResolver(
+  groupChat: Options['groupChat'],
+  withAccountDataAccess: GroupChatToolCallbackDeps['withAccountDataAccess'],
+) {
+  return directAttachmentTargetResolver({
+    ...(groupChat && 'getService' in groupChat ? groupChat : { getService: () => groupChat }),
+    withAccountDataAccess,
+  });
+}
+
 export function createHostToolService(options: Options) {
   const sendToSessionCreateDeduplicator = createSendToSessionCreateDeduplicator({
     getScopeKey: () => activeOwnerScopeKey(),
@@ -163,19 +174,7 @@ export function createHostToolService(options: Options) {
       summarizeDirectGroupAttachments: (sessionId, thread, args) =>
         summarizeDirectGroupAttachments(sessionId, thread, args, {
           blobStore: hostBlobStore,
-          resolveGroupName: async (callerSessionId, selector) => {
-            const groupChat = options.groupChat;
-            const service = !groupChat
-              ? undefined
-              : 'getService' in groupChat
-                ? groupChat.getService()
-                : groupChat;
-            if (!service) return undefined;
-            const target = selector ?? service.defaultGroupForSession(callerSessionId);
-            if (!target) return undefined;
-            const group = await service.getGroup({ groupId: target });
-            return group.ok && typeof group.name === 'string' && group.name ? group.name : undefined;
-          },
+          resolveTarget: hostAttachmentTargetResolver(options.groupChat, withAccountDataAccess),
         }),
     }) : async () => ({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Task input authority is unavailable.' }),
   });
@@ -584,6 +583,7 @@ export function createHostToolService(options: Options) {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         modelPriceOverrides: hostModelPriceOverrides,
+        providerInfo: hostProviderInfo(),
         createRuntime: (server, caller) => {
           if (!supportsPluginServer(server)) return null;
           const root = server === 'cindy_docs' ? ownerScopedPath(options.profileDir, options.ownerId, 'ghost-fs', caller.pluginId) : '';

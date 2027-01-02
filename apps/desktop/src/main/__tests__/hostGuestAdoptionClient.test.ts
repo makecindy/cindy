@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { GuestAdoptionOffer } from '../../shared/guestAdoption.js';
 import {
   requestHostLocalDbEnsureReady,
   type HostGuestAdoptionProgress,
@@ -37,6 +38,23 @@ describe('requestHostLocalDbEnsureReady', () => {
       { phase: 'files', fraction: 0, resumed: false },
       { phase: 'copying', fraction: 0.5, resumed: false },
     ]);
+  });
+
+  it('preserves the checkout reselection offer from Host', async () => {
+    const offer: GuestAdoptionOffer = {
+      counts: { tasks: 1, projects: 0, schedules: 1, memory: 0, partners: 1, customProviders: 0, nativeSubscriptions: 0 },
+      reselection: {
+        reason: 'unmigrated-checkout',
+        selection: { tasks: true, projects: false, schedules: true, memory: false, partners: true, customProviders: false, nativeSubscriptions: false },
+      },
+    };
+    const reply = { ready: false, guestAdoption: offer };
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(reply), {
+      headers: { 'content-type': 'application/json' },
+    }));
+    await expect(requestHostLocalDbEnsureReady(
+      { baseUrl: 'http://127.0.0.1:1234', token: 'tok' }, { userId: 'cloud-1' }, undefined, fetchMock,
+    )).resolves.toEqual(reply);
   });
 
   it('treats 404 from an older Host as ready for backward compatibility', async () => {

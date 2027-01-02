@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { classifyCodexError } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
+import { decideProviderGroupFailure } from '../../provider-group/failurePolicy.js';
 import * as openaiCompletions from '@earendil-works/pi-ai/api/openai-completions';
 import * as bedrockAdapter from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 import { SseTranslator } from '@cindy/anthropic-responses-bridge';
@@ -939,6 +940,23 @@ describe('native provider failure diagnostics', () => {
   });
 
   it.each([
+    [400, { action: 'stay', why: 'invalid-request' }],
+    [503, { action: 'switch', cause: 'failed', cool: false, connection: null }],
+  ])('handles a native HTTP %i rejection using the existing Codex routing policy', async (status, decision) => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: {
+      type: 'invalid_request_error', message: 'Synthetic upstream error',
+    } }), { status, headers: { 'content-type': 'application/json' } }));
+    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', fetchImpl });
+    const text = await (await send('https://unused.invalid', request())).text();
+    const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const failure = events.find(event => event.type === 'response.failed');
+    const message = `stream disconnected before completion: ${failure.response.error.message}`;
+    const { data } = classifyCodexError({ message, codexErrorInfo: 'other' });
+    expect(decideProviderGroupFailure(data, 'run')).toEqual(decision);
+    expect(classifyCodexError({ message: `Unrelated error quoted ${message}` }).errorStatus).toBeUndefined();
+  });
+
+  it.each([
     { code: 'context_length_exceeded', type: 'invalid_request_error' },
     { type: 'context_length_exceeded' },
   ])('preserves explicit context rejection without forwarding private text: %j', async error => {
@@ -959,7 +977,9 @@ describe('native provider failure diagnostics', () => {
     const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
     const failure = events.find(event => event.type === 'response.failed');
     expect(failure).toBeTruthy();
-    expect(classifyCodexError({ message: failure.response.error.message }).reason).toBe('context-overflow');
+    const { data } = classifyCodexError({ message: failure.response.error.message });
+    expect(data).toMatchObject({ reason: 'context-overflow', errorStatus: 400 });
+    expect(decideProviderGroupFailure(data, 'run')).toEqual({ action: 'stay', why: 'context' });
     expect(text).toContain('HTTP 400');
     const claude = new SseTranslator(row.id);
     const claudeEvents = events.flatMap(event => claude.push(event));
@@ -971,14 +991,42 @@ describe('native provider failure diagnostics', () => {
   });
 
   it.each([
+    { code: 'context_length_exceeded', type: 'invalid_request_error', message: 'private prompt' },
+    { type: 'context_length_exceeded', message: 'private prompt' },
+    { error: { code: 'context_length', message: 'private prompt' } },
+    { error: { type: 'context_length', message: 'private prompt' } },
+    { error: { message: 'Your input exceeds the context window of this model.' } },
+    { error: { message: 'Prompt is too long: 250000 tokens > 200000 maximum' } },
+    { error: { message: "This model's maximum context length is 128000 tokens. However, your messages resulted in 131072 tokens." } },
+  ])('normalizes alternate context rejection fields only for opted-in callers: %j', async body => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify(body), { status: 400 }));
+    for (const acceptAlternateContextErrors of [false, true]) {
+      const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', acceptAlternateContextErrors, fetchImpl });
+      const text = await (await send('https://unused.invalid', request())).text();
+      const events = text.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+      const failure = events.find(event => event.type === 'response.failed');
+      expect(classifyCodexError({ message: failure.response.error.message }).reason)
+        .toBe(acceptAlternateContextErrors ? 'context-overflow' : undefined);
+      expect(text).toContain('HTTP 400');
+      expect(text).not.toContain('private prompt');
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
     JSON.stringify({ error: { type: 'invalid_request_error', message: 'context_length_exceeded private prompt' } }),
+    JSON.stringify({ error: { code: 'invalid_request_error', message: 'Invalid tool schema in private prompt: "Your input exceeds the context window of this model."' } }),
+    JSON.stringify({ type: 'invalid_request_error', param: 'context_length', message: 'context_length_exceeded private prompt' }),
+    JSON.stringify({ type: 'invalid_request_error', message: 'Your input exceeds the context window of this model.' }),
+    JSON.stringify({ code: 'context_length_exceeded', error: { type: 'invalid_request_error' } }),
+    JSON.stringify({ error: { code: 'CONTEXT_TOO_LONG', message: 'private prompt' } }),
     JSON.stringify({ error: { code: 'secret-fixture-key', type: 'private_type', message: 'private prompt' } }),
     JSON.stringify({ error: [{ code: 'context_length_exceeded' }] }),
     '{"error":{"code":"context_length_exceeded"},"private":"' + 'x'.repeat(NATIVE_ADAPTER_ERROR_BODY_LIMIT) + '"}',
     '{"error":{"code":"context_length_exceeded"}',
   ])('keeps unproven or incomplete rejection reasons generic (%#)', async body => {
     const fetchImpl = vi.fn(async () => new Response(body, { status: 400, headers: { 'content-type': 'application/json' } }));
-    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', fetchImpl });
+    const send = createPiProviderFetch({ row, providerId: 'together', apiKey: 'fixture-key', acceptAlternateContextErrors: true, fetchImpl });
     const text = await (await send('https://unused.invalid', request())).text();
     expect(text).toContain('category=request_rejected');
     expect(text).not.toMatch(/context_length_exceeded|secret-fixture-key|private_type|private prompt/);

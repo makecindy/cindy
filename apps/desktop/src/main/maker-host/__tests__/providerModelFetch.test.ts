@@ -389,6 +389,34 @@ describe('import discovery limits', () => {
     expect(filtered).toHaveBeenCalledExactlyOnceWith(filteredUrl, expect.anything());
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('treats Arka discovery as public in %s', async agent => {
+    const runtime = BUNDLED_CATALOG.presets!.find(preset => preset.id === 'builditomi')!.runtimes[agent]!;
+    const model = 'arka-1.3-max';
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      fakeResponse(200, JSON.stringify({ object: 'list', data: [{ id: model }] })));
+
+    expect(await fetchProviderModels(spec({ agent, ...runtime }), fetcher)).toMatchObject({
+      ok: true, complete: false, models: [{ id: model }],
+    });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.builditomi.com/v1/models', expect.anything());
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer sk-test');
+  });
+
+  it.each([
+    [200, { object: 'list', data: [] }, true],
+    [200, { object: 'list', data: [], error: { code: 'invalid_api_key' } }, false],
+    [200, { object: 'list', data: [{}] }, false],
+    [401, { error: { code: 'invalid_api_key' } }, false],
+  ])('distinguishes an empty Arka catalogue from errors (%i %j)', async (status, body, ok) => {
+    const fetcher = vi.fn(async () => fakeResponse(status, JSON.stringify(body)));
+    const route = spec({ agent: 'pi', baseUrl: 'https://api.builditomi.com/v1', wireProtocol: 'openai-chat' });
+
+    expect(await fetchProviderModels(route, fetcher)).toMatchObject(
+      ok ? { ok: true, complete: false, models: [] } : { ok: false },
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['claude-code', 'codex', 'pi'] as const)('keeps ModelScope public discovery separate from %s account inventory', async agent => {
     const runtime = BUNDLED_CATALOG.presets!.find(preset => preset.id === 'modelscope')!.runtimes[agent]!;
     const url = 'https://api-inference.modelscope.cn/v1/models';

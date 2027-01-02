@@ -241,6 +241,10 @@
       "value": "Stop"
     },
     {
+      "name": "stopping",
+      "value": "Stopping…"
+    },
+    {
       "name": "resume",
       "value": "Resume queue"
     },

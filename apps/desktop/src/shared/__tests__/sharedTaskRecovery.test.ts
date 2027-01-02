@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
 import { createResponsivenessTracker } from '../../main/device-link/responsivenessTracker';
 import { ensureInvokeLinkReady } from '../../main/device-link/linkRecovery';
-import { canRecoverUndeliveredOrcaReport, canSwitchSharedHistoryOnRestoreFailure, isRemoteStartupRestartRecoverableError, probeSharedTask, sharedTaskFailureReason, sharedTaskRecoveryError, sharedTaskRecoveryStage } from '../sharedTaskRecovery.js';
+import { canRecoverUndeliveredOrcaReport, canSwitchSharedHistoryOnRestoreFailure, isRemoteStartupRestartRecoverableError, probeSharedTask, sharedTaskFailureReason, sharedTaskRecoveryError, sharedTaskRecoveryI18nKey, sharedTaskRecoveryStage } from '../sharedTaskRecovery.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 describe('shared task report preparation recovery', () => {
@@ -290,4 +290,15 @@ describe('shared task bounded diagnostic cause', () => {
       ),
     ).toBe(false);
   });
+});
+
+it.each([
+  ['executor', true], ['capability', true], ['allocation', false], ['owner', false],
+] as const)('keeps only a controlled marker when the app is not running at the %s stage', (stage, marked) => {
+  const source = Object.assign(new Error('CINDY_UPSTREAM_DISCONNECTED private-detail'), { code: 'IPC_ERROR' });
+  const error = sharedTaskRecoveryError(stage, sharedTaskFailureReason(source), source);
+  expect(error.message.includes('[SHARED_TASK_CODE_APP_NOT_RUNNING]')).toBe(marked);
+  expect(error.message).not.toMatch(/CINDY_UPSTREAM_DISCONNECTED|private-detail/);
+  expect(sharedTaskRecoveryI18nKey(error)).toBe(marked
+    ? 'ccAgent.remoteSession.agentAppNotRunning' : 'sharedTaskRecovery.reason.unknown');
 });

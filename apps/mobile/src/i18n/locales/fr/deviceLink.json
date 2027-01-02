@@ -109,6 +109,8 @@
     "taskBusyArchiveBlocked": "Cette tâche est encore en cours d'exécution ou a un travail en arrière-plan. Arrêtez-la avant de l'archiver.",
     "preconditionFailed": "Les conditions de l'opération ont changé. Actualisez et confirmez à nouveau.",
     "transient": "Le réseau ou l'ordinateur distant est temporairement indisponible. Resynchronisez plus tard.",
+    "appNotRunning": "{{appName}} n’est pas ouvert sur l’autre ordinateur. Ouvrez-le là-bas.",
+    "agentAppNotRunning": "{{appName}} n’est pas ouvert sur l’ordinateur qui exécute l’Agent. Ouvrez-le sur cet ordinateur.",
     "callFailed": "L'appel distant n'a pas abouti. Réessayez dans un instant.",
     "unclassified": "Cette action n'a pas abouti. Réessayez dans un instant.",
     "notFound": "Cet élément n'existe plus. Revenez à la liste et actualisez-la avant de réessayer."
