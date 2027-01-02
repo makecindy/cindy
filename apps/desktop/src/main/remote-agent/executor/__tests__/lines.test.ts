@@ -34,6 +34,18 @@ it('does not emit an extra line after a trailing newline', async () => {
   expect(lines).toEqual(['a', '', 'b']);
 });
 
+it('preserves an isolated CR at EOF while stripping CRLF delimiters', async () => {
+  const stream = new PassThrough();
+  const lines: string[] = [];
+  const done = onLines(stream, (line) => { lines.push(line); });
+  stream.write('first\r');
+  stream.write('\nsecond\r');
+  stream.end();
+
+  await done;
+  expect(lines).toEqual(['first', 'second\r']);
+});
+
 it('stops reading when the callback returns false', async () => {
   const stream = new PassThrough();
   const lines: string[] = [];

@@ -4,7 +4,7 @@ export function onLines(stream: Readable, onLine: (line: string) => boolean | vo
   return new Promise((resolve, reject) => {
     let pending = '';
     let settled = false;
-    const emit = (line: string): boolean => onLine(line.endsWith('\r') ? line.slice(0, -1) : line) !== false;
+    const emit = (line: string): boolean => onLine(line) !== false;
     const cleanup = (): void => {
       stream.off('data', handleData);
       stream.off('end', handleEnd);
@@ -28,7 +28,7 @@ export function onLines(stream: Readable, onLine: (line: string) => boolean | vo
         const line = pending + chunk.slice(start, end);
         pending = '';
         start = end + 1;
-        if (!emit(line)) {
+        if (!emit(line.endsWith('\r') ? line.slice(0, -1) : line)) {
           stop();
           return;
         }
