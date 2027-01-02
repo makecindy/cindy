@@ -101,6 +101,7 @@ export interface MenubarCollectDeps {
   readBailianCoding?(providerId: string): Promise<ProviderAccountUsageResult>;
   readKimi?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
   readPlanUsage?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
+  readMeteredBalance?(providerId: string): Promise<ProviderAccountUsageResult>;
   readOpenCodeGo?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
   readZhipu?(providerId: string, agent: AgentKind): Promise<ProviderAccountUsageResult>;
   readCodex(providerId: string): Promise<CodexAccountUsagePayload | RateLimitSnapshot | null>;
@@ -242,7 +243,19 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
       const snapshot = await safe(`xai:${provider.id}`, () => deps.readXai(provider.id), null);
       return xaiSource(provider, snapshot, deps.nowMs);
     }
-    return paygSource(provider);
+    const source = paygSource(provider);
+    const read = deps.readMeteredBalance;
+    if (source?.billing !== 'api' || !read) return source;
+    const result = await safe('metered:' + provider.id, () => read(provider.id), null);
+    if (!result || result.status === 'unsupported') return source;
+    source.meteredBalance = null;
+    if (result.status === 'ready' && !result.stale && result.snapshot.kind === 'deepseek-balance') {
+      const balances = result.snapshot.balances
+        .map(({ currency, totalBalance }) => ({ currency, amount: Number(totalBalance) }))
+        .filter(row => Number.isFinite(row.amount));
+      if (balances.length) source.meteredBalance = { balances, fetchedAt: result.snapshot.fetchedAt };
+    }
+    return source;
   });
   const pluginEngineReads = pluginEngines.map(async (engine) => {
     if (engine.suspended || engine.availability.state === 'unavailable' || !engine.reportsUsage) return { engine, pool: null, sources: [] as MenubarSubscriptionInput[] };
@@ -340,7 +353,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
 
   let updatedAtMs: number | null = null;
   for (const source of sources) {
-    const at = source.kind === 'subscription' ? source.updatedAtMs : source.kind === 'balance' ? source.observedAtMs : null;
+    const at = source.kind === 'subscription' ? source.updatedAtMs : source.kind === 'balance' ? source.observedAtMs : source.meteredBalance?.fetchedAt ?? null;
     if (at !== null && (updatedAtMs === null || at > updatedAtMs)) updatedAtMs = at;
   }
 

@@ -684,6 +684,10 @@ export class QuotaOverviewService {
       readBailianPersonal: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readBailianCoding: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readPlanUsage: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
+      readMeteredBalance: async (providerId) => {
+        if (!supportsMeteredBalance(providerId)) return { status: 'unsupported' };
+        return readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }, undefined, false);
+      },
       readOpenCodeGo: (providerId, agent) => readOpenCodeGoAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readZhipu: (providerId, agent) => readZhipuCodingPlanAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),
