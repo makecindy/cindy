@@ -92,6 +92,13 @@ import { CODEX_HISTORY_OVERSIZED_REASON, CODEX_LIVE_TAIL_OVERSIZED_BYTES } from 
 import { createHostContextRecoveryRollover } from './context-recovery-assembly.ts';
 import { createHostAgentHandoffPending } from './handoff-pending.ts';
 import { rotateOversizedBotCanonicalSessions, DEFAULT_BOT_CANONICAL_ROTATION_POLICY } from '../../../desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts';
+import { createBotCanonicalSessionCore } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.ts';
+import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
+import {
+  configureBotCanonicalReplacementCoordinator,
+  createBotCanonicalReplacementCoordinator,
+} from '../../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.ts';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { createHostSessionHandoff } from './session-handoff.ts';
 import { markCodexPlanInterrupted, writeCodexPlanUpdate } from '../../../desktop/src/main/localDb/codexPlanState.ts';
 import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
@@ -6057,6 +6064,116 @@ for (const scenario of ['empty', 'consumed', 'post-commit lookup failed']) {
     assert.equal(current.sent[1], 'next');
   });
 }
+
+test('missing canonical session recovery restores persisted queue before locking and blocks with SESSION_RUNNING when queued input exists', async t => {
+  const persisted = new Map();
+  let dbRef;
+  const clearBoundaryCalls = [];
+  const { db, h } = await assembledRecovery(t, {
+    loadQueueSnapshot: async id => persisted.get(id) ?? [],
+    loadClearBoundary: async id => {
+      clearBoundaryCalls.push(id);
+      const row = dbRef.db.prepare('SELECT cleared_at FROM sessions WHERE id = ?').get(id);
+      return row?.cleared_at ?? null;
+    },
+  });
+  dbRef = db;
+  const owner = getCurrentDbClientSnapshot();
+  const now = Date.now();
+
+  const seedMissingCanonical = (botId, missingSessionId) => {
+    db.db.prepare(
+      "INSERT INTO bot_profiles (id, display_name, status, current_version, canonical_session_id, created_at, updated_at) VALUES (?, ?, 'active', 1, ?, ?, ?)",
+    ).run(botId, botId, missingSessionId, now, now);
+    db.db.prepare(
+      'INSERT INTO bot_profile_versions (id, bot_id, version, capabilities_json, created_at) VALUES (?, ?, 1, ?, ?)',
+    ).run(`${botId}-v1`, botId, JSON.stringify({ permissions: 'ask' }), now);
+  };
+
+  db.db.pragma('foreign_keys = OFF');
+  try {
+    seedMissingCanonical('bot-queued', 'missing-queued');
+    seedMissingCanonical('bot-empty', 'missing-empty');
+  } finally {
+    db.db.pragma('foreign_keys = ON');
+  }
+  persisted.set('missing-queued', [{
+    clientId: 'queued-1',
+    text: 'pending user turn',
+    chatMessage: { clientId: 'queued-1', role: 'user', content: 'pending user turn' },
+    createOpts: { agentKind: 'claude-code', model: 'stored-model', workingDir: db.root },
+  }]);
+
+  t.after(() => {
+    configureBotCanonicalReplacementCoordinator(async (_id, op) => op());
+    setSessionOpeningModelAdmission(null);
+  });
+  setSessionOpeningModelAdmission(async body => body);
+  configureBotCanonicalReplacementCoordinator(createBotCanonicalReplacementCoordinator({
+    ensureQueueRestored: id => h.queue.schedulerQueue().ensureQueueRestored(id),
+    withSessionLock: withSendToSessionLock,
+    isActiveBusy: id => h.queue.isTurnRunning(id) || h.queue.isTurnSettling(id) || h.queue.isTurnRecovering(id),
+    isQueueBusy: id => h.queue.schedulerQueue().isSessionBusy(id)
+      || h.queue.hasPendingQueuedWork(id)
+      || h.queue.schedulerQueue().hasPendingInput(id),
+    onBusy: () => throwIpcError('SESSION_RUNNING', 'Companion task is still running'),
+  }));
+
+  const createCanonical = createBotCanonicalSessionCore({
+    captureOwner: () => ({
+      client: owner.client,
+      userDataDir: db.root,
+      assertCurrent: () => assert.equal(getCurrentDbClientSnapshot(), owner),
+    }),
+    readPrimaryRoute: async () => ({ harness: 'claude', model: 'stored-model', providerId: null, effort: '', fastMode: false }),
+    reconcileProfileFolder: async () => db.root,
+    closeSession: h.maker.closeSession,
+    warn() {},
+    onChanged() {},
+  });
+
+  await assert.rejects(
+    createCanonical({
+      botId: 'bot-queued',
+      expectedProfileVersion: 1,
+      expectedCanonicalSessionId: 'missing-queued',
+      recoverMissingOnly: true,
+    }),
+    err => err?.code === 'SESSION_RUNNING',
+  );
+  assert.ok(clearBoundaryCalls.includes('missing-queued'));
+  assert.equal(db.db.prepare('SELECT COUNT(*) FROM sessions').pluck().get(), 0);
+  assert.equal(
+    db.db.prepare("SELECT canonical_session_id FROM bot_profiles WHERE id = 'bot-queued'").pluck().get(),
+    'missing-queued',
+  );
+  assert.deepEqual(
+    db.db.prepare("SELECT session_id FROM bot_session_links WHERE bot_id = 'bot-queued' AND role = 'canonical'").pluck().all(),
+    [],
+  );
+
+  const recovered = await createCanonical({
+    botId: 'bot-empty',
+    expectedProfileVersion: 1,
+    expectedCanonicalSessionId: 'missing-empty',
+    recoverMissingOnly: true,
+  });
+  assert.ok(clearBoundaryCalls.includes('missing-empty'));
+  assert.equal(recovered.created, true);
+  assert.notEqual(recovered.canonicalSessionId, 'missing-empty');
+  assert.equal(
+    db.db.prepare("SELECT canonical_session_id FROM bot_profiles WHERE id = 'bot-empty'").pluck().get(),
+    recovered.canonicalSessionId,
+  );
+  assert.deepEqual(
+    db.db.prepare("SELECT session_id FROM bot_session_links WHERE bot_id = 'bot-empty' AND role = 'canonical'").pluck().all(),
+    [recovered.canonicalSessionId],
+  );
+  assert.equal(
+    db.db.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get(recovered.canonicalSessionId),
+    'active',
+  );
+});
 
 test('context usage: a turn\'s end writes the task\'s context tokens and window to its row', { timeout: 30_000 }, async t => {
   const db = await recoveryDatabase(t);

@@ -567,7 +567,7 @@ import { createUserInputEnqueue } from './agent/user-input.ts';
 import { resolveSessionReferencesWithPorts } from '../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
 import { readSwitchOptionsAgentDeviceId, readSwitchOptionsConfirmedContextWindow } from '../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
-import { configureBotCanonicalReplacementCoordinator } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.js';
+import { configureBotCanonicalReplacementCoordinator, createBotCanonicalReplacementCoordinator } from '../../desktop/src/main/maker-ipc/botCanonicalReplacementCoordinator.js';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
@@ -4157,29 +4157,23 @@ bindOrcaTeamStoreOutput({
   compactSessionToolResults: input => compactHostToolResults({ ...input, drainWrites: () => inputQueue.drainHistories() },
     () => captureHostTaskWriteAdmission(taskWriteAdmission)),
 });
-configureBotCanonicalReplacementCoordinator(async (id, operation, options) => {
-  const checkPendingQueue = options?.allowPendingQueuedInput !== true;
-  if (checkPendingQueue && !(await inputQueue.schedulerQueue().ensureQueueRestored(id))) {
-    throwIpcError('SESSION_RUNNING', 'Companion task is still running');
-  }
-  return withSendToSessionLock(id, async () => {
+configureBotCanonicalReplacementCoordinator(createBotCanonicalReplacementCoordinator({
+  ensureQueueRestored: id => inputQueue.schedulerQueue().ensureQueueRestored(id),
+  withSessionLock: withSendToSessionLock,
+  isActiveBusy: id => {
     const live = agentGraph?.maker.getSession(id);
-    const activeBusy = inputQueue.isTurnRunning(id)
+    return inputQueue.isTurnRunning(id)
       || inputQueue.isTurnSettling(id)
       || inputQueue.isTurnRecovering(id)
       || live?.isTurnRunning() === true
       || (live?.listBackgroundTasks().length ?? 0) > 0
       || hostHasPendingInteraction(id);
-    const queueBusy = checkPendingQueue && (
-      inputQueue.schedulerQueue().isSessionBusy(id)
-      || inputQueue.hasPendingQueuedWork(id)
-      || inputQueue.schedulerQueue().hasPendingInput(id)
-    );
-    if (activeBusy || queueBusy)
-      throwIpcError('SESSION_RUNNING', 'Companion task is still running');
-    return operation();
-  });
-});
+  },
+  isQueueBusy: id => inputQueue.schedulerQueue().isSessionBusy(id)
+    || inputQueue.hasPendingQueuedWork(id)
+    || inputQueue.schedulerQueue().hasPendingInput(id),
+  onBusy: () => throwIpcError('SESSION_RUNNING', 'Companion task is still running'),
+}));
 configureBotModelSelectionCoordinator(createBotModelSelectionCoordinator({
   acquireSessionLock: acquireSendToSessionLock,
   cancelRecovery: () => {},
