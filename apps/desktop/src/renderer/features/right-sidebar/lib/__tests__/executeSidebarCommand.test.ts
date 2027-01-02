@@ -117,12 +117,15 @@ describe('executeSidebarCommand', () => {
     expect(requestRevealSessionTab).toHaveBeenCalledExactlyOnceWith('lead', 'review-1');
   });
 
-  it('reveals background tasks over the restored global page', async () => {
-    bucket.mockReturnValue({
-      tabs: [{ id: 'tasks', kind: 'background-tasks' }], activeTabId: 'tasks',
-    });
-    await executeSidebarCommand({ type: 'open-background-tasks-tab', sessionId: 's1' });
-    expect(requestRevealSessionTab).toHaveBeenCalledExactlyOnceWith('s1', 'tasks');
+  it('passes target guard into openBackgroundTasksTab without duplicating reveal', async () => {
+    let selectionCurrent = true;
+    vi.mocked(captureSidebarSelection).mockReturnValueOnce(() => selectionCurrent);
+    await executeSidebarCommand({ type: 'open-background-tasks-tab', sessionId: 's1' }, undefined, id => id === 's1');
+    const opts = vi.mocked(openBackgroundTasksTab).mock.calls[0]?.[1] as { isTargetCurrent?: (sessionId: string) => boolean };
+    expect(requestRevealSessionTab).not.toHaveBeenCalled();
+    expect(opts.isTargetCurrent?.('s1')).toBe(true);
+    selectionCurrent = false;
+    expect(opts.isTargetCurrent?.('s1')).toBe(false);
   });
 
   it('does not reveal after the user changes selection or the host goes away', async () => {
@@ -333,7 +336,10 @@ describe('executeSidebarCommand', () => {
       sessionId: 's1',
       focusTaskId: 'wf-1',
     });
-    expect(openBackgroundTasksTab).toHaveBeenLastCalledWith('s1', { focusTaskId: 'wf-1' });
+    expect(openBackgroundTasksTab).toHaveBeenLastCalledWith('s1', {
+      focusTaskId: 'wf-1',
+      isTargetCurrent: expect.any(Function),
+    });
 
     await executeSidebarCommand({
       type: 'open-background-tasks-tab',
@@ -348,6 +354,7 @@ describe('executeSidebarCommand', () => {
       focusTaskKind: 'bash',
       focusTaskTitle: 'Build',
       focusTaskCommand: 'pnpm build',
+      isTargetCurrent: expect.any(Function),
     });
   });
 });

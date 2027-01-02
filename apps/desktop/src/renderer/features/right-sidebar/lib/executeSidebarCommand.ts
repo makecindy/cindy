@@ -36,7 +36,7 @@ export async function executeSidebarCommand(
   const host = command.type === 'open-turn-review' ? command.hostSessionId ?? command.sessionId : command.sessionId;
   const selectionCurrent = captureSidebarSelection();
   const canReveal = () => selectionCurrent() && (isTargetCurrent?.(host) ?? true);
-  const revealActive = (kind: 'review' | 'background-tasks' | 'mail-preview' | 'file-browser' | 'web-browser') => {
+  const revealActive = (kind: 'review' | 'mail-preview' | 'file-browser' | 'web-browser') => {
     if (!canReveal()) return;
     const bucket = getBucket(host);
     const tab = bucket.tabs.find(item => item.id === bucket.activeTabId && item.kind === kind);
@@ -109,8 +109,8 @@ export async function executeSidebarCommand(
       ...(command.focusTaskKind ? { focusTaskKind: command.focusTaskKind } : {}),
       ...(command.focusTaskTitle ? { focusTaskTitle: command.focusTaskTitle } : {}),
       ...(command.focusTaskCommand ? { focusTaskCommand: command.focusTaskCommand } : {}),
+      isTargetCurrent: () => canReveal(),
     });
-    revealActive('background-tasks');
     return;
   }
   if (command.type === 'open-subagents-tab') {
