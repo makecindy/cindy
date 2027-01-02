@@ -23,22 +23,68 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-@SuppressLint("MissingPermission")
-internal class XdtAudioCapture(
-  private val openRecord: (Int, Int, Int, Int, Int) -> AudioRecord = ::AudioRecord,
-) {
-  private class AudioSlot {
-    val samples = ShortArray(MAX_FRAMES)
+internal class XdtCaptureBuffer(capacity: Int) {
+  class Slot(capacity: Int) {
+    val samples = ShortArray(capacity)
     var frames: Int = 0
     var monoTimeNs: Long = 0L
     var muteState: Long = 0L
     var crossesMute: Boolean = false
   }
 
-  private val slots = Array(SLOT_COUNT) { AudioSlot() }
+  private val slots = Array(SLOT_COUNT) { Slot(capacity) }
   private val written = AtomicInteger(0)
   private val read = AtomicInteger(0)
   private val overflowFlag = AtomicBoolean(false)
+  private var sealed = false
+  private var sealedWritten = 0
+  private var sealedOverflow = false
+
+  val overflowed: Boolean
+    get() = if (sealed) sealedOverflow else overflowFlag.get()
+
+  fun write(samples: ShortArray, frames: Int, monoTimeNs: Long, muteState: Long, crossesMute: Boolean) {
+    val currentWritten = written.get()
+    if (currentWritten - read.get() >= SLOT_COUNT) {
+      overflowFlag.set(true)
+      return
+    }
+    val slot = slots[Math.floorMod(currentWritten, SLOT_COUNT)]
+    System.arraycopy(samples, 0, slot.samples, 0, frames)
+    slot.frames = frames
+    slot.monoTimeNs = monoTimeNs
+    slot.muteState = muteState
+    slot.crossesMute = crossesMute
+    written.set(currentWritten + 1)
+  }
+
+  fun seal() {
+    if (sealed) return
+    sealedWritten = written.get()
+    sealedOverflow = overflowFlag.get()
+    sealed = true
+  }
+
+  fun consume(onSlot: (Slot) -> Unit) {
+    val end = if (sealed) sealedWritten else written.get()
+    var currentRead = read.get()
+    while (currentRead != end) {
+      onSlot(slots[Math.floorMod(currentRead, SLOT_COUNT)])
+      currentRead += 1
+      read.set(currentRead)
+    }
+  }
+
+  private companion object {
+    const val SLOT_COUNT = 256
+  }
+}
+
+@SuppressLint("MissingPermission")
+internal class XdtAudioCapture(
+  private val openRecord: (Int, Int, Int, Int, Int) -> AudioRecord = ::AudioRecord,
+) {
+  private var buffer: XdtCaptureBuffer? = null
   private val running = AtomicBoolean(false)
 
   @Volatile private var audioRecord: AudioRecord? = null
@@ -72,7 +118,7 @@ internal class XdtAudioCapture(
   private var pendingMuteState: Long = 0L
 
   val overflowed: Boolean
-    get() = overflowFlag.get()
+    get() = buffer?.overflowed == true
 
   val isRunning: Boolean
     get() = running.get()
@@ -152,9 +198,8 @@ internal class XdtAudioCapture(
       }
     }
 
-    written.set(0)
-    read.set(0)
-    overflowFlag.set(false)
+    val captureBuffer = XdtCaptureBuffer(prepared.readFrames)
+    buffer = captureBuffer
     sourceFrames = 0L
     outputFrames = 0L
     chunkIndex = 0
@@ -179,7 +224,7 @@ internal class XdtAudioCapture(
     val readFrames = prepared.readFrames
     val actualRate = prepared.actualSampleRate
     val thread = Thread(
-      { runReaderLoop(record, readFrames, actualRate, initialMuteState, onReadError) },
+      { runReaderLoop(record, captureBuffer, readFrames, actualRate, initialMuteState, onReadError) },
       "xdt-realtime-audio-capture",
     )
     readerThread = thread
@@ -206,6 +251,7 @@ internal class XdtAudioCapture(
     if (thread != null && thread !== Thread.currentThread()) {
       runCatching { thread.join(500L) }
     }
+    buffer?.seal()
     audioRecord = null
     if (record != null) {
       runCatching { record.release() }
@@ -230,16 +276,13 @@ internal class XdtAudioCapture(
 
   fun drain(): List<Map<String, Any>> {
     val packets = ArrayList<Map<String, Any>>()
-    var currentRead = read.get()
-    val currentWritten = written.get()
     val inRate = inputSampleRate
     val outRate = targetRate
     val currentMuteState = muteState.get()
     val muted = currentMuteState and 1L == 1L
     if (currentMuteState != pendingMuteState) pending.reset()
     pendingMuteState = currentMuteState
-    while (currentRead != currentWritten) {
-      val slot = slots[Math.floorMod(currentRead, SLOT_COUNT)]
+    buffer?.consume { slot ->
       val frames = slot.frames
       val keep = !muted && !slot.crossesMute && slot.muteState == currentMuteState
       val end = sourceFrames + frames
@@ -264,8 +307,6 @@ internal class XdtAudioCapture(
         outputFrames += 1L
       }
       sourceFrames = end
-      currentRead += 1
-      read.set(currentRead)
     }
     if (!running.get() && pending.size() > 0) {
       packets.add(takePending())
@@ -289,6 +330,7 @@ internal class XdtAudioCapture(
 
   private fun runReaderLoop(
     record: AudioRecord,
+    captureBuffer: XdtCaptureBuffer,
     readFrames: Int,
     actualSampleRate: Int,
     initialMuteState: Long,
@@ -332,21 +374,7 @@ internal class XdtAudioCapture(
         } else {
           max(0, staleFrames - framesRead)
         }
-        if (audioRecord !== record) break
-
-        val currentWritten = written.get()
-        val currentRead = read.get()
-        if (framesRead > MAX_FRAMES || currentWritten - currentRead >= SLOT_COUNT) {
-          overflowFlag.set(true)
-          continue
-        }
-        val slot = slots[Math.floorMod(currentWritten, SLOT_COUNT)]
-        System.arraycopy(scratch, 0, slot.samples, 0, framesRead)
-        slot.frames = framesRead
-        slot.monoTimeNs = slotMonoNs
-        slot.muteState = currentMuteState
-        slot.crossesMute = crossesMute
-        written.set(currentWritten + 1)
+        captureBuffer.write(scratch, framesRead, slotMonoNs, currentMuteState, crossesMute)
       } else if (framesRead == 0) {
         staleFrames = 0
       } else {
@@ -462,7 +490,6 @@ internal class XdtAudioCapture(
   )
 
   private companion object {
-    const val SLOT_COUNT = 256
     const val MAX_FRAMES = 4096
     const val MAX_TIMESTAMP_DRIFT_NS = 5_000_000_000L
   }
