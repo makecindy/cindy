@@ -92,3 +92,176 @@ it('returns the view budget after a later block fails and charges the retry once
   expect(urls[3]).toBeUndefined();
   expect(read.mock.calls.slice(0, 3)).toEqual([[tokens[0], 0], [tokens[0], MCP_APP_FILE_BLOCK_BYTES], [tokens[0], 0]]);
 });
+
+it('ramps to bounded concurrency after validating the first two blocks, preserves out-of-order bytes, and caps multi-resource concurrency at 3', async () => {
+  const viewId = 'view-window';
+  const size = MCP_APP_FILE_BLOCK_BYTES * 6;
+  const tokens = [
+    '10000000-0000-4000-8000-000000000001',
+    '10000000-0000-4000-8000-000000000002',
+  ];
+  const raw = new Uint8Array(size);
+  for (let i = 0; i < size; i++) {
+    const blockIdx = Math.floor(i / MCP_APP_FILE_BLOCK_BYTES);
+    raw[i] = (i * 17 + blockIdx * 53 + 3) & 0xff;
+  }
+  const blockData = (offset: number) => Buffer.from(raw.subarray(offset, offset + MCP_APP_FILE_BLOCK_BYTES)).toString('base64');
+
+  let active = 0;
+  let peak = 0;
+  const seen: string[] = [];
+  const pending = new Map<string, () => void>();
+
+  const read = vi.fn(async (fileToken: string, offset: number) => {
+    const key = `${fileToken}:${offset}`;
+    seen.push(key);
+    active += 1;
+    if (active > peak) peak = active;
+    if (offset >= MCP_APP_FILE_BLOCK_BYTES * 2) {
+      await new Promise<void>((resolve) => {
+        pending.set(key, resolve);
+      });
+    }
+    active -= 1;
+    return { offset, size, mimeType: 'application/octet-stream', data: blockData(offset) };
+  });
+
+  const files = new McpAppRemoteFiles(viewId, read);
+  const p1 = files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokens[0]}`));
+  const p2 = files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokens[1]}`));
+
+  await vi.waitFor(() => expect(pending.size).toBe(3));
+  expect(peak).toBe(3);
+
+  let released = 0;
+  while (released < 8) {
+    await vi.waitFor(() => expect(pending.size).toBeGreaterThan(0));
+    const key = [...pending.keys()].reverse()[0];
+    const done = pending.get(key)!;
+    pending.delete(key);
+    done();
+    released += 1;
+  }
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+  const expectedUrl = `data:application/octet-stream;base64,${Buffer.from(raw).toString('base64')}`;
+  expect(fileOf(r1)['cindy/file']?.url).toBe(expectedUrl);
+  expect(fileOf(r2)['cindy/file']?.url).toBe(expectedUrl);
+  expect(peak).toBeLessThanOrEqual(3);
+  expect(active).toBe(0);
+  expect(seen.length).toBe(12);
+});
+
+it.each(['reject', 'invalid'] as const)(
+  'does not dispatch queued blocks after a sibling block fails via %s before slot handoff',
+  async (mode) => {
+    const viewId = 'view-handoff-fail';
+    const size = MCP_APP_FILE_BLOCK_BYTES * 4;
+    const tokenA = '20000000-0000-4000-8000-000000000001';
+    const tokenB = '20000000-0000-4000-8000-000000000002';
+    const raw = new Uint8Array(size);
+    for (let i = 0; i < size; i++) {
+      const blockIdx = Math.floor(i / MCP_APP_FILE_BLOCK_BYTES);
+      raw[i] = (i * 17 + blockIdx * 53 + 3) & 0xff;
+    }
+    const blockData = (offset: number) => Buffer.from(raw.subarray(offset, offset + MCP_APP_FILE_BLOCK_BYTES)).toString('base64');
+
+    let active = 0;
+    let peak = 0;
+    let bBlock4Dispatched = false;
+    const pending = new Map<string, { resolve: () => void; reject: (err: Error) => void }>();
+
+    const read = vi.fn(async (fileToken: string, offset: number) => {
+      if (fileToken === tokenB && offset === MCP_APP_FILE_BLOCK_BYTES * 3) {
+        bBlock4Dispatched = true;
+      }
+      active += 1;
+      if (active > peak) peak = active;
+      const key = `${fileToken}:${offset}`;
+      if (offset >= MCP_APP_FILE_BLOCK_BYTES * 2) {
+        try {
+          await new Promise<void>((resolve, reject) => pending.set(key, { resolve, reject }));
+        } finally {
+          active -= 1;
+        }
+        if (mode === 'invalid' && fileToken === tokenB && offset === MCP_APP_FILE_BLOCK_BYTES * 2) {
+          return { offset, size, mimeType: 'application/octet-stream', data: 'AA==' };
+        }
+        return { offset, size, mimeType: 'application/octet-stream', data: blockData(offset) };
+      }
+      active -= 1;
+      return { offset, size, mimeType: 'application/octet-stream', data: blockData(offset) };
+    });
+
+    const files = new McpAppRemoteFiles(viewId, read);
+    const pA = files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokenA}`));
+    const pB = files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokenB}`));
+
+    await vi.waitFor(() => expect(pending.size).toBe(3));
+    expect(peak).toBe(3);
+
+    const bKey = `${tokenB}:${MCP_APP_FILE_BLOCK_BYTES * 2}`;
+    const bEntry = pending.get(bKey)!;
+    pending.delete(bKey);
+    if (mode === 'reject') bEntry.reject(new Error('MCP_APP_FILE_NOT_AUTHORIZED'));
+    else bEntry.resolve();
+
+    const rB = await pB;
+    expect(fileOf(rB)['cindy/file']).toBeUndefined();
+    expect(bBlock4Dispatched).toBe(false);
+
+    for (const [key, entry] of pending) {
+      pending.delete(key);
+      entry.resolve();
+    }
+    const rA = await pA;
+    expect(fileOf(rA)['cindy/file']?.url).toBe(`data:application/octet-stream;base64,${Buffer.from(raw).toString('base64')}`);
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(active).toBe(0);
+  },
+);
+
+it.each([
+  ['undefined', undefined],
+  ['error', new Error('FIRST_HIGH_OFFSET')],
+] as const)(
+  'waits for all in-flight rejections before refunding budget and allows retry when higher offset fails first with %s',
+  async (_label, firstReason) => {
+    const viewId = 'view-dual-reject';
+    const size = MCP_APP_FILE_BLOCK_BYTES * 5;
+    const tokenA = '30000000-0000-4000-8000-000000000001';
+    const tokenB = '30000000-0000-4000-8000-000000000002';
+    const data = () => 'A'.repeat(Math.ceil(MCP_APP_FILE_BLOCK_BYTES / 3) * 4);
+    const pending = new Map<number, (err: unknown) => void>();
+    let allowSuccess = false;
+    let callsAfterFirstFail = 0;
+    let firstFailed = false;
+
+    const read = vi.fn(async (fileToken: string, offset: number) => {
+      if (firstFailed && !allowSuccess && fileToken === tokenA) callsAfterFirstFail += 1;
+      if (!allowSuccess && fileToken === tokenA && (offset === MCP_APP_FILE_BLOCK_BYTES * 2 || offset === MCP_APP_FILE_BLOCK_BYTES * 3)) {
+        await new Promise<void>((_res, rej) => pending.set(offset, rej));
+      }
+      return { offset, size, mimeType: 'application/octet-stream', data: data() };
+    });
+
+    const files = new McpAppRemoteFiles(viewId, read);
+    const pA = files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokenA}`));
+    await vi.waitFor(() => expect(pending.size).toBe(2));
+
+    firstFailed = true;
+    pending.get(MCP_APP_FILE_BLOCK_BYTES * 3)!(firstReason);
+    await Promise.resolve();
+    pending.get(MCP_APP_FILE_BLOCK_BYTES * 2)!(new Error('LATER_LOW_OFFSET'));
+
+    const rA = await pA;
+    expect(fileOf(rA)['cindy/file']).toBeUndefined();
+    expect(callsAfterFirstFail).toBe(0);
+
+    allowSuccess = true;
+    const retryA = await files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokenA}`));
+    const rB = await files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${tokenB}`));
+    expect(fileOf(retryA)['cindy/file']?.url).toMatch(/^data:application\/octet-stream;base64,A+$/);
+    expect(fileOf(rB)['cindy/file']?.url).toMatch(/^data:application\/octet-stream;base64,A+$/);
+  },
+);
