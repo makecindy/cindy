@@ -10,6 +10,7 @@ import { WorktreeSubmoduleError, type WorktreeSubmoduleErrorCode } from './resou
 const MAX_REPOSITORIES = 256;
 const MAX_REPOSITORY_DEPTH = 16;
 const MAX_EVIDENCE_COMMITS = 1_000;
+const MAX_EVIDENCE_ENTRIES = 20_000;
 const IN_PROGRESS_ENTRIES = ['worktrees', 'rebase-merge', 'rebase-apply'] as const;
 const READ_OPTS = {
   disableFsMonitor: true,
@@ -84,9 +85,29 @@ async function populatedCheckout(root: string, relative: string): Promise<'empty
   return (await fs.readdir(current)).length === 0 ? 'empty' : 'populated';
 }
 
-async function fileEvidence(checkout: string, files: readonly string[]): Promise<unknown[]> {
+// Git reports an untracked nested repository as one directory entry, so editing a file inside it leaves the
+// directory's own metadata unchanged. Fingerprint what is inside it, and refuse what is too large to fingerprint.
+async function treeEvidence(root: string, relative: string, budget: { left: number }): Promise<unknown[]> {
+  const stat = await lstatOrNull(path.join(root, relative));
+  const entry: unknown[] = [relative, stat ? [stat.size, stat.mtimeMs, stat.ctimeMs] : null];
+  if (!stat?.isDirectory()) return [entry];
+  const evidence: unknown[] = [entry];
+  const names = (await fs.readdir(path.join(root, relative))).sort();
+  for (const name of names) {
+    if (--budget.left < 0) throw new WorktreeSubmoduleError();
+    evidence.push(...await treeEvidence(root, path.posix.join(relative, name), budget));
+  }
+  return evidence;
+}
+
+async function fileEvidence(checkout: string, files: readonly string[], deep = false): Promise<unknown[]> {
   const evidence: unknown[] = [];
+  const budget = { left: MAX_EVIDENCE_ENTRIES };
   for (const file of files) {
+    if (deep) {
+      evidence.push(...await treeEvidence(checkout, file.replace(/\/+$/, ''), budget));
+      continue;
+    }
     const stat = await lstatOrNull(path.join(checkout, file));
     evidence.push([file, stat ? [stat.size, stat.mtimeMs, stat.ctimeMs] : null]);
   }
@@ -135,6 +156,10 @@ export async function inspectWorktreeSubmodules(worktreePath: string): Promise<W
     try {
       await run();
     } catch (error) {
+      if (error instanceof WorktreeSubmoduleError) {
+        block(error.code, label);
+        return;
+      }
       if (!(error instanceof GitExecError) || error.aborted) throw error;
       block('WORKTREE_SUBMODULE_UNSUPPORTED', label);
     }
@@ -165,7 +190,7 @@ export async function inspectWorktreeSubmodules(worktreePath: string): Promise<W
       );
       const masked = await listTrackedPathsMaskedByIndex(checkout, READ_OPTS);
       if (status || masked.length > 0) {
-        block('WORKTREE_SUBMODULE_DIRTY', label, status, await fileEvidence(checkout, [...changedFiles(status), ...masked]));
+        block('WORKTREE_SUBMODULE_DIRTY', label, status, await fileEvidence(checkout, [...changedFiles(status), ...masked], true));
       }
       await visit(checkout, `${label}/`);
     });

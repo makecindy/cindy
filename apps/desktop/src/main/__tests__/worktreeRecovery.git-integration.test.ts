@@ -1259,6 +1259,25 @@ process.stdin.on('end', () => process.exit(0));
     expect((await readRecycleRecord(meta.path))!.discardSubmodules).toBeUndefined();
   }, 30_000);
 
+  it('drops a delete confirmation when a file inside an untracked nested repository changes', async () => {
+    const { meta, child } = await createSubmoduleFixture('submodule-discard-nested');
+    const nested = path.join(child, 'scratch');
+    await fs.mkdir(nested);
+    await git(nested, 'init', '-q');
+    await fs.writeFile(path.join(nested, 'notes.txt'), 'first\n');
+    expect(await recycle(meta)).toBe(false);
+    const paused = (await readRecycleRecord(meta.path))!;
+    expect(paused.reason).toBe('submodule-dirty');
+    await controlWorktreeRecycle({ id: paused.id, generation: paused.generation, action: 'discard' });
+
+    await fs.writeFile(path.join(nested, 'notes.txt'), 'edited after confirming\n');
+    const later = new Date(Date.now() + 60_000);
+    await fs.utimes(path.join(nested, 'notes.txt'), later, later);
+    expect(await recycle(meta)).toBe(false);
+    expect(await fs.readFile(path.join(nested, 'notes.txt'), 'utf8')).toBe('edited after confirming\n');
+    expect((await readRecycleRecord(meta.path))!).toMatchObject({ reason: 'submodule-dirty', retryPolicy: { state: 'paused' } });
+  }, 30_000);
+
   it('drops an earlier delete confirmation when the user keeps the directory or retries', async () => {
     const { meta, child } = await createSubmoduleFixture('submodule-keep');
     await fs.writeFile(path.join(child, 'child.txt'), 'edit\n');
