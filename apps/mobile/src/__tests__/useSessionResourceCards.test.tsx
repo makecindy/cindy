@@ -360,6 +360,91 @@ describe('host task cards on Mobile', () => {
       expect(h.action).toHaveBeenCalledTimes(choice === 'confirm' ? 1 : 0);
     },
   );
+  it.each(['task-return', 'background-return', 'inactive-return', 'same-task-refresh'] as const)(
+    'only delivers a confirmation from the same foreground visit after %s',
+    async (transition) => {
+      const card = resource();
+      card.actions = [{ id: 'start', label: 'Start', confirmation: { title: 'Start?' } }];
+      h.get.mockResolvedValue(card);
+      await render();
+      let pending!: Promise<void>;
+      act(() => { pending = views.get('mac')!.act(card, 'start'); });
+      const accept = h.alert.mock.calls[0][2][1].onPress;
+      if (transition === 'task-return') {
+        await render('another');
+        await render();
+      } else if (transition === 'background-return' || transition === 'inactive-return') {
+        foreground(transition === 'background-return' ? 'background' : 'inactive');
+        foreground('active');
+        await advance();
+      } else {
+        h.get.mockResolvedValue({ ...card, revision: 'progress' });
+        push();
+        await advance();
+      }
+      expect(views.get('mac')?.fresh).toBe(true);
+      await act(async () => {
+        accept();
+        await pending;
+      });
+      const invalidated = transition === 'task-return' || transition === 'background-return';
+      expect(h.action).toHaveBeenCalledTimes(invalidated ? 0 : 1);
+      if (invalidated) expect(views.get('mac')?.fresh).toBe(true);
+      expect(views.get('mac')?.pending).toBeNull();
+    },
+  );
+
+  it.each(['refreshing', 'replaced', 'background', 'unmount'] as const)(
+    'ignores late card presses and links after %s',
+    async (transition) => {
+      const card = resource();
+      const link = {
+        rel: 'merge-task',
+        label: 'Open merge task',
+        target: { kind: 'session' as const, sessionId: 'resolver' },
+      };
+      card.links = [link];
+      h.get.mockResolvedValue(card);
+      await render();
+      const previous = views.get('mac')!;
+      if (transition === 'unmount') {
+        await act(async () => root!.unmount());
+        root = undefined;
+      } else if (transition === 'background') {
+        foreground('background');
+      } else {
+        h.get.mockResolvedValue({ ...resource('2'), actions: [] });
+        push();
+        if (transition === 'replaced') await advance();
+      }
+      await act(async () => {
+        previous.openLink(card, link);
+        await previous.act(card, 'start');
+      });
+      expect(h.action).not.toHaveBeenCalled();
+      expect(h.navigate).not.toHaveBeenCalled();
+      expect(h.alert).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not show an old failure in a later visit to the same task', async () => {
+    await render();
+    const delayed = deferred<{ effects: [] }>();
+    h.action.mockReturnValueOnce(delayed.promise);
+    const initial = views.get('mac')!;
+    let pending!: Promise<void>;
+    act(() => { pending = initial.act(initial.resources[0], 'start'); });
+    await render('another');
+    await render();
+    await act(async () => {
+      delayed.reject(new Error('not available'));
+      await pending;
+    });
+    expect(h.action).toHaveBeenCalledOnce();
+    expect(h.alert).not.toHaveBeenCalled();
+    expect(views.get('mac')?.pending).toBeNull();
+  });
+
   it('opens the retained merge task on the same device without invoking a build action', async () => {
     const card = resource();
     const link = {
