@@ -136,4 +136,49 @@ describe('resolveProviderModelContextWindow effective windows', () => {
       }),
     ).toBe(500_000);
   });
+
+  it('honors custom user provider contextWindowOverride for Pi while capping non-custom providers', () => {
+    const declared = model({
+      id: 'Qwen3.8-FN-NVFP4-DQ6_K',
+      contextWindow: 262_144,
+      contextWindowMax: 262_144,
+      contextWindowVerified: true,
+      contextWindowOverride: 524_288,
+    });
+    const basalt: ProviderView = {
+      ...provider('pi', [declared], 'basalt'),
+      source: 'user',
+      auth: { method: 'apiKey' },
+    };
+    const builtin: ProviderView = {
+      ...provider('pi', [declared], 'xd'),
+      source: 'builtin',
+      auth: { method: 'apiKey' },
+    };
+    expect(
+      resolveProviderModelContextWindow({
+        providers: [basalt],
+        providerId: 'basalt',
+        modelId: declared.id,
+        agentKind: 'pi',
+      }),
+    ).toBe(524_288);
+    expect(
+      resolveProviderModelContextWindow({
+        providers: [basalt],
+        providerId: 'basalt',
+        modelId: declared.id,
+        agentKind: 'pi',
+        sessionBudget: 300_000,
+      }),
+    ).toBe(300_000);
+    expect(
+      resolveProviderModelContextWindow({
+        providers: [builtin],
+        providerId: 'xd',
+        modelId: declared.id,
+        agentKind: 'pi',
+      }),
+    ).toBe(262_144);
+  });
 });

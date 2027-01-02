@@ -15,8 +15,12 @@ function unavailable(): never {
   throw createIpcError('PRECONDITION_FAILED', 'Desktop settings observation unavailable');
 }
 
+export interface SettingsObservationOptions {
+  readonly onStop?: (reason: unknown, settled: Promise<void>) => void;
+}
+
 export async function openSettingsObservation(proxy: Pick<HostIpcProxy, 'supports' | 'invoke'>, source: DesktopControlCommits,
-  document: { id: string; signal: AbortSignal }, check: () => void) {
+  document: { id: string; signal: AbortSignal }, check: () => void, options?: SettingsObservationOptions) {
   check();
   if (await proxy.supports(deviceLinkSettingsObservation) !== true) unavailable();
   check();
@@ -37,6 +41,7 @@ export async function openSettingsObservation(proxy: Pick<HostIpcProxy, 'support
     const closing = epoch;
     epoch = undefined;
     if (closing) chain = chain.then(() => send({ operation: 'close', epoch: closing, ...handback ? { handback: true } : {} }).then(() => {}, () => {}));
+    try { options?.onStop?.(reason, chain); } catch {}
   }
   async function send(message: object) {
     document.signal.throwIfAborted();
@@ -61,10 +66,12 @@ export async function openSettingsObservation(proxy: Pick<HostIpcProxy, 'support
     if (attested) pump(commit);
     else queued.push(commit);
   });
-  if (document.signal.aborted) aborted();
-  else document.signal.addEventListener('abort', aborted, { once: true });
-  const first = source.latest();
+  if (!stopped) {
+    if (document.signal.aborted) aborted();
+    else document.signal.addEventListener('abort', aborted, { once: true });
+  }
   try {
+    const first = source.latest();
     if (!first || stopped) unavailable();
     const reply = await send({ operation: 'open', observer: first.observer, seq: first.seq, pid: process.pid });
     if (!reply || typeof reply !== 'object' || !('epoch' in reply && 'seq' in reply) ||

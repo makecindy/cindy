@@ -10,13 +10,15 @@ import {
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { parseDesktopAccountDeletionConfirmInput } from '../../../../desktop/src/shared/authIpc.js';
 import { hostAccountVaultLock } from '../../auth/refresh.mjs';
+import { clearUnreadableLoginBackups } from '../../auth/unreadable-login-recovery.ts';
 import type { createCredentialStore } from '../../credentials/store.mjs';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { beginDeletionWrite } from './accountDeletionFlightCore.js';
 import { createAccountRuntime, type AccountRuntimePorts } from './accountRuntime.js';
 
 type Account = Parameters<NonNullable<AccountRuntimePorts['commitSignedOut']>>[0];
-type Store = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'read' | 'write' | 'remove' | 'decrypt' | 'revision'>;
+type Store = Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'read' | 'write' | 'remove' | 'decrypt' | 'revision'>
+  & Partial<Pick<Awaited<ReturnType<typeof createCredentialStore>>, 'pruneRawBackups'>>;
 type Request = HostIpcHandlerContext;
 type Check = () => void;
 type Receipt = { activate(request: Request): Check };
@@ -175,6 +177,7 @@ function settlement(ports: Inputs, request: Request, scope: ReturnType<typeof ca
       if (scope.original()) compensate();
       throw error;
     }
+    clearUnreadableLoginBackups(store);
     let used = false;
     receipt = Object.freeze({
       activate(target: Request) {

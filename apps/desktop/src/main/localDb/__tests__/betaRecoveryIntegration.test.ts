@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,8 +14,11 @@ import { planBetaRecovery } from '../betaPlan';
 import { BetaRestore } from '../betaRestore';
 import { acquirePendingBetaProfile } from '../../betaRecoveryAdmission';
 import { ownerScopedPath } from '../../dataOwnerPath';
+import { configureUserDataDir } from '../../userDataPath';
 import { NETWORK_RECOVERY_WAITS_FILENAME } from '../../maker-ipc/recoveryWaitFiles';
 import { createBetterSqliteDatabase } from '../betterSqliteFactory';
+import { configureLocalDbHostUi } from '../hostUi';
+import { closeDb, ensureReady } from '../index';
 import { configureMigrationRuntime } from '../migrationRuntime';
 import { listMigrations, migrationRuntimeManifestPath, prepareMigrationRuntimeManifest, runMigrationReplay } from '../migrationRunner';
 import { configureSqliteVecExtPath } from '../sqliteVecLoader';
@@ -252,4 +256,181 @@ it.each([true, false])('真实迁移从 Beta 恢复正式版，封存新增历�
   expect(fingerprint(file)).toEqual(restored);
   expect(fingerprint(history.saved)).toEqual(original);
   if (snapshot) expect(fingerprint(snapshot)).toEqual(before);
+});
+
+function installIntegrationDevRenumbering(targetRoot: string) {
+  const realDev = fs.lstatSync(targetRoot, { bigint: true }).dev;
+  let shift = 0n;
+  const translatePath = (value: unknown): unknown => {
+    if (shift === 0n || process.platform !== 'darwin') return value;
+    const shiftedPrefix = `/.vol/${realDev + shift}/`;
+    const realPrefix = `/.vol/${realDev}/`;
+    if (typeof value === 'string' && value.startsWith(shiftedPrefix)) {
+      return realPrefix + value.slice(shiftedPrefix.length);
+    }
+    if (Buffer.isBuffer(value)) {
+      const text = value.toString('utf8');
+      if (text.startsWith(shiftedPrefix)) {
+        return Buffer.from(realPrefix + text.slice(shiftedPrefix.length), 'utf8');
+      }
+    }
+    return value;
+  };
+  const rewriteStat = <T>(stat: T): T => {
+    if (shift === 0n || !stat || typeof stat !== 'object' || !('dev' in stat)) return stat;
+    const entry = stat as { dev: bigint | number };
+    if (BigInt(entry.dev) !== realDev) return stat;
+    entry.dev = typeof entry.dev === 'bigint' ? realDev + shift : Number(realDev + shift);
+    return stat;
+  };
+  const originals: Array<[object, string, unknown]> = [];
+  const patch = (owner: object, name: string, wrap: (orig: (...args: unknown[]) => unknown) => (...args: unknown[]) => unknown) => {
+    const orig = Reflect.get(owner, name) as (...args: unknown[]) => unknown;
+    originals.push([owner, name, orig]);
+    Reflect.set(owner, name, wrap(orig));
+  };
+  for (const name of ['lstatSync', 'statSync'] as const) {
+    patch(fs, name, orig => function (this: unknown, ...args: unknown[]) {
+      if (args.length > 0) args[0] = translatePath(args[0]);
+      return rewriteStat(Reflect.apply(orig, this, args));
+    });
+  }
+  patch(fs, 'fstatSync', orig => function (this: unknown, ...args: unknown[]) {
+    return rewriteStat(Reflect.apply(orig, this, args));
+  });
+  for (const name of ['lstat', 'stat'] as const) {
+    patch(fs.promises, name, orig => function (this: unknown, ...args: unknown[]) {
+      if (args.length > 0) args[0] = translatePath(args[0]);
+      return Promise.resolve(Reflect.apply(orig, this, args)).then(rewriteStat);
+    });
+  }
+  const origRealpath = fs.realpathSync;
+  const origRealpathNative = fs.realpathSync.native;
+  originals.push([fs, 'realpathSync', origRealpath]);
+  Reflect.set(fs, 'realpathSync', Object.assign(
+    function (this: unknown, ...args: unknown[]) {
+      if (args.length > 0) args[0] = translatePath(args[0]);
+      return Reflect.apply(origRealpath, this, args);
+    },
+    {
+      native(this: unknown, ...args: unknown[]) {
+        if (args.length > 0) args[0] = translatePath(args[0]);
+        return Reflect.apply(origRealpathNative, this, args);
+      },
+    },
+  ));
+  for (const [owner, name] of [
+    [fs, 'openSync'], [fs, 'mkdirSync'], [fs, 'readdirSync'], [fs, 'unlinkSync'], [fs, 'rmSync'],
+    [fs, 'renameSync'], [fs, 'linkSync'], [fs, 'writeFileSync'], [fs, 'readFileSync'],
+    [fs.promises, 'mkdir'], [fs.promises, 'readdir'], [fs.promises, 'unlink'], [fs.promises, 'rm'],
+    [fs.promises, 'rename'], [fs.promises, 'writeFile'], [fs.promises, 'readFile'], [fs.promises, 'realpath'],
+  ] as Array<[object, string]>) {
+    patch(owner, name, orig => function (this: unknown, ...args: unknown[]) {
+      if (args.length > 0) args[0] = translatePath(args[0]);
+      if ((name === 'renameSync' || name === 'linkSync' || name === 'rename') && args.length > 1) args[1] = translatePath(args[1]);
+      return Reflect.apply(orig, this, args);
+    });
+  }
+  patch(fs.promises, 'open', orig => async function (this: unknown, ...args: unknown[]) {
+    if (args.length > 0) args[0] = translatePath(args[0]);
+    const handle = await (Reflect.apply(orig, this, args) as Promise<fs.promises.FileHandle>);
+    const origStat = handle.stat.bind(handle);
+    handle.stat = ((...statArgs: Parameters<typeof handle.stat>) =>
+      Promise.resolve(origStat(...statArgs)).then(rewriteStat)) as typeof handle.stat;
+    return handle;
+  });
+  syncBuiltinESMExports();
+  return {
+    restore() {
+      for (const [owner, name, orig] of originals.reverse()) Reflect.set(owner, name, orig);
+      syncBuiltinESMExports();
+    },
+    bump(files: readonly string[]) {
+      const before = files.map(target => fs.lstatSync(target, { bigint: true }));
+      shift += 3n;
+      for (const [index, target] of files.entries()) {
+        const after = fs.lstatSync(target, { bigint: true });
+        expect(after.dev).not.toBe(before[index]!.dev);
+        expect([after.ino, after.birthtimeNs]).toEqual([before[index]!.ino, before[index]!.birthtimeNs]);
+      }
+    },
+  };
+}
+
+it.skipIf(process.platform === 'win32')('ensureReady opens an armed Beta recovery after reboot st_dev change and still blocks when the database is replaced', async () => {
+  const { root, file, stable, snapshot } = await setup(true);
+  const plans = await planBetaRecovery(root, targetSchema);
+  new BetaRestore(protection).arm(root, version, targetSchema, plans);
+
+  configureMigrationRuntime({ drizzleDir: stable, isPackaged: false });
+  configureUserDataDir(root);
+  const recovery = new BetaRestore(protection);
+  configureLocalDbHostUi({
+    isPackaged: () => false, reportFatal: vi.fn(), broadcast: vi.fn(), exitApp: vi.fn(),
+    showMessageBoxSync: () => 1, showInfo: vi.fn(),
+    prepareBetaRecovery: async (targetFile, writer) => {
+      await recovery.apply(targetFile, version, writer);
+    },
+  });
+
+  const dev = installIntegrationDevRenumbering(root);
+  onTestFinished(() => {
+    closeDb();
+    dev.restore();
+  });
+
+  dev.bump([file, snapshot!]);
+  const lease = acquirePendingBetaProfile(root)!;
+  try {
+    configureUserDataDir(path.join(root, '__reboot_beta_ensure__'));
+    configureUserDataDir(root);
+    await expect(ensureReady('local-v1')).resolves.toEqual({ ready: true });
+    closeDb();
+  } finally {
+    lease.release();
+  }
+  expect(readContents(file)).toEqual({ version: targetSchema, messages: ['原有内容'] });
+  const saved = recovery.history(file)!.saved;
+  expect(readContents(saved).messages).toEqual(['原有内容', '测试版的补充回答', '测试版的新问题']);
+
+  dev.bump([file, saved]);
+  expect(recovery.history(file)?.prompt).toBe(true);
+  recovery.dismiss(file);
+  expect(recovery.history(file)?.prompt).toBe(false);
+  recovery.discard(file);
+  expect(recovery.history(file)).toBeUndefined();
+  dev.restore();
+
+  const { root: root2, file: file2, stable: stable2, snapshot: snapshot2 } = await setup(true);
+  const plans2 = await planBetaRecovery(root2, targetSchema);
+  new BetaRestore(protection).arm(root2, version, targetSchema, plans2);
+  configureMigrationRuntime({ drizzleDir: stable2, isPackaged: false });
+  configureUserDataDir(root2);
+  const recovery2 = new BetaRestore(protection);
+  configureLocalDbHostUi({
+    isPackaged: () => false, reportFatal: vi.fn(), broadcast: vi.fn(), exitApp: vi.fn(),
+    showMessageBoxSync: () => 1, showInfo: vi.fn(),
+    prepareBetaRecovery: async (targetFile, writer) => {
+      await recovery2.apply(targetFile, version, writer);
+    },
+  });
+  const dev2 = installIntegrationDevRenumbering(root2);
+  onTestFinished(() => {
+    closeDb();
+    dev2.restore();
+  });
+  dev2.bump([file2, snapshot2!]);
+  const lease2 = acquirePendingBetaProfile(root2)!;
+  try {
+    configureUserDataDir(path.join(root2, '__reboot_beta_replace__'));
+    configureUserDataDir(root2);
+    fs.renameSync(file2, `${file2}.orig`);
+    fs.copyFileSync(`${file2}.orig`, file2);
+    await expect(ensureReady('local-v1')).resolves.toMatchObject({
+      ready: false,
+      error: { code: 'DB_INIT_FAILED', message: expect.stringContaining('BETA_RECOVERY_BLOCKED') },
+    });
+  } finally {
+    lease2.release();
+  }
 });

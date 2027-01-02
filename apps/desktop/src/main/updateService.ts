@@ -12,7 +12,7 @@ import {
   requestStopAllPiSubagentRunsSync,
   stopAllPiSubagentRunsForExit,
 } from '@cindy/maker-core/pi-subagent-runs';
-import { BRAND_IDENTITY } from '@cindy/maker-shared/brand-identity';
+import { BRAND_IDENTITY, brandExecutableName } from '@cindy/maker-shared/brand-identity';
 
 import { supportsBetaUpdateChannel } from '../shared/updateChannelCapability';
 import {
@@ -25,7 +25,8 @@ import {
   clearCachedManifest,
 } from './manifestService';
 import { isRunningUnderArm64Translation } from './arm64Translation';
-import type { Manifest } from './manifestService';
+import type { Manifest, PlatformAsset } from './manifestService';
+import { packageHasManagedHost } from './updateHostPackage';
 import { download, DownloadError } from './downloader/index';
 import { stageBetaRelease, verifyBetaRelease, type PreparedBetaRelease } from './betaRelease';
 import { sameBetaBuild } from './betaBuildState';
@@ -36,7 +37,7 @@ import { compareAppUpdateVersions } from './updateVersionPolicy';
 import { CURRENT_APP_ID } from '../shared/brandRegion';
 import { syncWindowsVersionAfterUpdate, windowsInstallKey } from './windowsInstallationVersion';
 import { writeStartupBinaryUpdateMarker } from './agent-binaries/startup-update';
-import { hotUpdate as hotUpdateAgentBinary } from './agent-binaries/index.js';
+import { hotUpdate as hotUpdateAgentBinary, isManagedCliDisabled } from './agent-binaries/index.js';
 import { getVendorAsset } from './agent-binaries/manifest.js';
 
 import {
@@ -82,6 +83,7 @@ import { promptScheduledRelaunch } from './updateScheduledRelaunchPrompt';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
 import { freezeSessionActiveTurnMarkers } from './localDb/sessionActiveTurn';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 import { handoffMacOSUpdate, MacUpdateHandoffError } from './updateMacOSHandoff';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
@@ -100,6 +102,7 @@ import { disposeAndroidAdb } from './mcp-integrations/android';
 import { getGhostNodeRuntimeBroker } from './cindy-brain/index';
 import { prepareRemoteDaemonForDesktopUpgrade } from './remote-daemon-bridge/index.desktop.js';
 import { cleanOldUpdateFiles } from './updateArtifacts';
+import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
 import { computeHash } from './downloader/integrity';
 import { deleteMeta, partPath, readMeta } from './downloader/resume';
 import {
@@ -112,6 +115,7 @@ import {
 const log = createLogger('updateService');
 let cancelStartupBinaryUpdateCheck: (() => void) | undefined;
 let cancelStartupInterruptedResume: (() => void) | undefined;
+let readUpdateOwnerId: () => string | null = () => null;
 
 function cancelStartupUpdateMarkers(): void {
   cancelStartupBinaryUpdateCheck?.();
@@ -125,9 +129,13 @@ type UpdateStatus = 'idle' | 'checking' | 'downloading' | 'ready' | 'superseding
 interface UpdateStatusPayload {
   status: UpdateStatus;
   version?: string;
+  downloadingVersion?: string;
   progress?: number;
   errorCode?: string;
 }
+
+type UpdateBusyProbe = (ignoredViewerDeviceId?: string) => boolean | Promise<boolean>;
+type UpdateBusySource = 'task' | 'remote';
 
 interface PatchInfo {
   version: string;
@@ -182,6 +190,7 @@ let currentStatus: UpdateStatus = 'idle';
 let readyVersion: string | undefined;
 let interruptedMacUpdate: { version: string; channelEpoch: number; applyAttempts: number } | undefined;
 let downloadingVersion: string | undefined;
+let lastDownloadProgress: DownloadProgress | undefined;
 let readyFilePath: string | undefined;
 let readyChannelEpoch: number | undefined;
 let readyTargetArch: string | undefined;
@@ -202,10 +211,11 @@ let pendingChannelChangeHolds = 0;
 let committedChannelChangeInvalidation = false;
 let lastAutoRelaunchBlockReason: AutoRelaunchBlockReason | null = null;
 let lastBusyAtMs: number | null = null;
+let lastTaskBusyAtMs: number | null = null;
 let lastResumeAtMs: number | null = null;
 let startupUpdateCheckInProgress = false;
 let resolvedRelaunchTheme: 'light' | 'dark' = 'dark';
-let busyProbe: () => boolean | Promise<boolean> = () => false;
+let busyProbe: UpdateBusyProbe = () => false;
 let scheduledRelaunchArm: ScheduledRelaunchArm | null = null;
 let scheduledRelaunchPrompt: AbortController | null = null;
 let scheduledRelaunchPromptKey: string | null = null;
@@ -244,9 +254,16 @@ function broadcastChannelSettings(): void {
 
 function setStatus(status: UpdateStatus, extra?: Partial<UpdateStatusPayload>): void {
   currentStatus = status;
-  if (status !== 'downloading' && status !== 'superseding') downloadingVersion = undefined;
+  if (status !== 'downloading' && status !== 'superseding') {
+    downloadingVersion = undefined;
+    lastDownloadProgress = undefined;
+  }
   lastErrorCode = extra?.errorCode;
-  broadcastStatus({ status, ...extra });
+  broadcastStatus({
+    status,
+    ...extra,
+    ...(downloadingVersion ? { downloadingVersion } : {}),
+  });
   if (status === 'ready' && !startupUpdateCheckInProgress && !extra?.errorCode) {
     void evaluateAutoRelaunch('status-ready');
   }
@@ -347,8 +364,18 @@ function rememberInterruptedMacUpdate(version: string, channelEpoch: number, app
   interruptedMacUpdate = { version, channelEpoch, applyAttempts: Math.max(knownAttempts, recordedAttempts) };
 }
 
+function isInterruptedMacUpdateForReadyPatch(): boolean {
+  return getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) !== undefined;
+}
+
+function isInterruptedMacUpdateForPeerTarget(targetVersion?: string): boolean {
+  return targetVersion === undefined || readyVersion === targetVersion
+    ? isInterruptedMacUpdateForReadyPatch()
+    : false;
+}
+
 function hasUserActionInstallBlocker(): boolean {
-  return getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) !== undefined
+  return isInterruptedMacUpdateForReadyPatch()
     || lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
     || lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE;
 }
@@ -393,9 +420,9 @@ function readSystemIdleTimeSeconds(): number {
   }
 }
 
-async function hasBusyTasks(): Promise<boolean> {
+async function hasBusyTasks(ignoredViewerDeviceId?: string): Promise<boolean> {
   try {
-    return await busyProbe();
+    return await busyProbe(ignoredViewerDeviceId);
   } catch (err) {
     log.warn('auto relaunch busy probe failed; treating app as busy', {
       error: err instanceof Error ? err.message : String(err),
@@ -410,7 +437,6 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
   if (!initialSettings.autoRelaunchOnIdle) return 'disabled';
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
-  if (hasUserActionInstallBlocker()) return 'not-ready';
   if (isRelaunching || autoRelaunchInProgress) return 'relaunching';
   if (
     initialSettings.autoUpdateWindow
@@ -431,6 +457,11 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     lastBusyAtMs = nowMs;
     return 'busy';
   }
+  if (!enabled) return 'disabled';
+  if (dev) return 'dev';
+  if (status !== 'ready') return 'not-ready';
+  if (hasUserActionInstallBlocker()) return 'not-ready';
+  if (relaunching) return 'relaunching';
 
   return getAutoRelaunchBlockReason({
     enabled,
@@ -445,6 +476,32 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     lastResumeAtMs,
     requiresInteractiveAuth: !supportsUnattendedAppUpdate(),
     autoUpdateWindow: currentSettings.autoUpdateWindow,
+  });
+}
+
+export async function readIdleInstallBlockReasonForPeer(
+  requesterDeviceId?: string,
+  targetVersion?: string,
+): Promise<AutoRelaunchBlockReason | null> {
+  if (isSleepWorkHeld()) return 'busy';
+  if (await hasBusyTasks(requesterDeviceId)) {
+    lastTaskBusyAtMs = Date.now();
+    return 'busy';
+  }
+  if (isSleepWorkHeld()) return 'busy';
+  if (isInterruptedMacUpdateForPeerTarget(targetVersion)) return 'not-ready';
+  return getAutoRelaunchBlockReason({
+    enabled: true,
+    isDev: false,
+    status: 'ready',
+    isRelaunching: false,
+    hasBusyTasks: false,
+    idleTimeSeconds: readSystemIdleTimeSeconds(),
+    idleState: readSystemIdleState(),
+    nowMs: Date.now(),
+    lastBusyAtMs: lastTaskBusyAtMs,
+    lastResumeAtMs,
+    requiresInteractiveAuth: !supportsUnattendedAppUpdate(),
   });
 }
 
@@ -554,6 +611,7 @@ async function requestAutoRelaunch(
     }
 
     if (isSleepWorkHeld()) return { accepted: false, blockReason: 'busy' };
+    if (hasUserActionInstallBlocker()) return { accepted: false, blockReason: 'not-ready' };
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
@@ -575,8 +633,9 @@ function markRecentResume(): void {
   lastResumeAtMs = Date.now();
 }
 
-function markRecentBusyActivity(): void {
+function markRecentBusyActivity(source: UpdateBusySource = 'task'): void {
   lastBusyAtMs = Date.now();
+  if (source === 'task') lastTaskBusyAtMs = lastBusyAtMs;
 }
 
 function handlePowerMonitorActivity(): void {
@@ -679,7 +738,7 @@ function formatBytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-function broadcastUpdateProgress(payload: {
+interface UpdateProgressPayload {
   progress: number;
   received: number;
   total: number;
@@ -687,19 +746,30 @@ function broadcastUpdateProgress(payload: {
   failed?: boolean;
   error?: string;
   download?: DownloadProgress;
-}): void {
-  log.info(
-    '[diag] broadcastUpdateProgress p=%d recv=%d total=%d failed=%s',
-    payload.progress,
-    payload.received,
-    payload.total,
-    payload.failed === true ? 'yes' : 'no',
-  );
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('app-update-progress', payload);
+}
+
+function createUpdateProgressBroadcaster() {
+  let lastProgress: number | undefined;
+  let lastPhase: DownloadProgress['phase'] | undefined;
+  return (payload: UpdateProgressPayload) => {
+    const phase = payload.failed ? 'failed' : payload.download?.phase;
+    if (payload.progress !== lastProgress || phase !== lastPhase) {
+      lastProgress = payload.progress;
+      lastPhase = phase;
+      log.info(
+        '[diag] broadcastUpdateProgress p=%d recv=%d total=%d failed=%s',
+        payload.progress,
+        payload.received,
+        payload.total,
+        payload.failed === true ? 'yes' : 'no',
+      );
     }
-  }
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send('app-update-progress', payload);
+      }
+    }
+  };
 }
 
 const PATCH_INFO_FILE = 'patch-info.json';
@@ -713,15 +783,13 @@ export function isUpdateRelaunchImminent(): boolean {
   return isRelaunching || autoRelaunchInProgress;
 }
 
-export function setUpdateAutoRelaunchBusyProbe(
-  probe: () => boolean | Promise<boolean>,
-): void {
+export function setUpdateAutoRelaunchBusyProbe(probe: UpdateBusyProbe): void {
   busyProbe = probe;
   void evaluateAutoRelaunch('busy-probe-installed');
 }
 
-export function notifyUpdateAutoRelaunchBusyStateChanged(): void {
-  markRecentBusyActivity();
+export function notifyUpdateAutoRelaunchBusyStateChanged(source?: UpdateBusySource): void {
+  markRecentBusyActivity(source);
 }
 
 export function getUpdateLockPath(): string {
@@ -1147,7 +1215,18 @@ function isMacAppTranslocated(): boolean {
   return !isDev() && process.platform === 'darwin' && !app.isInApplicationsFolder();
 }
 
-function resolveUpdateAsset(manifest: Manifest): { file: string; sha256: string; size: number } | undefined {
+let requiresManagedHost = false;
+const hostlessPackageHashes = new Set<string>();
+
+function resolveUpdateAsset(manifest: Manifest): PlatformAsset | undefined {
+  const asset = resolveManifestAsset(manifest);
+  if (!asset || !requiresManagedHost) return asset;
+  if (asset.managedHost === true && !hostlessPackageHashes.has(asset.sha256.toLowerCase())) return asset;
+  log.warn('ignoring update %s: this computer needs a package with the managed Host', asset.file);
+  return undefined;
+}
+
+function resolveManifestAsset(manifest: Manifest): PlatformAsset | undefined {
   if (process.platform === 'linux') {
     const installer = manifest.app.installer;
     if (!installer?.file || !installer.sha256) return undefined;
@@ -1217,6 +1296,15 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   }
 
   const manifest = manifestOverride ?? await fetchAppUpdateManifest();
+  if (
+    wasReady && (
+      currentStatus !== 'ready' || readyVersion !== previousReadyVersion
+      || readyFilePath !== previousReadyFilePath || readyChannelEpoch !== previousReadyChannelEpoch
+    )
+  ) {
+    log.info('staged patch changed while checking for updates — abandoning stale check result');
+    return 'idle';
+  }
   if (!manifest) {
     log.info('Manifest fetch failed');
     if (!wasReady) currentStatus = 'idle';
@@ -1290,6 +1378,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   const destPath = path.join(getUpdatesDir(), fileName);
 
   downloadingVersion = latestVersion;
+  lastDownloadProgress = undefined;
   if (!wasReady) {
     cleanOldFiles(fileName);
     setStatus('downloading', { version: latestVersion, progress: 0 });
@@ -1301,25 +1390,36 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   let lastTotal = typeof asset.size === 'number' ? asset.size : 0;
   let lastSpeed: string | undefined;
   let lastBar = 0;
-  let lastPushedPhase: DownloadProgress['phase'] = 'downloading';
+  const broadcastUpdateProgress = createUpdateProgressBroadcaster();
+  let pendingBytes = false;
+  const pushProgress = (download: DownloadProgress, speed?: string) => {
+    pendingBytes = false;
+    broadcastUpdateProgress({
+      progress: lastBar,
+      received: lastReceived,
+      total: lastTotal,
+      speed,
+      download,
+    });
+  };
   const reporter = createDownloadProgressReporter({
     initialPhase: 'downloading',
     total: lastTotal > 0 ? lastTotal : null,
     emit: (download) => {
-      if (download.phase === lastPushedPhase || download.phase === 'completed') return;
-      lastPushedPhase = download.phase;
-      broadcastUpdateProgress({
-        progress: lastBar,
-        received: lastReceived,
-        total: lastTotal,
-        speed: download.phase === 'downloading' ? lastSpeed : undefined,
-        download,
-      });
+      lastDownloadProgress = download;
+      if (download.phase === 'downloading') pendingBytes = true;
+      else if (download.phase !== 'completed') pushProgress(download);
     },
   });
+  lastDownloadProgress = reporter.snapshot();
 
   if (!wasReady) {
-    broadcastUpdateProgress({ progress: 0, received: 0, total: lastTotal });
+    broadcastUpdateProgress({
+      progress: 0,
+      received: 0,
+      total: lastTotal,
+      download: reporter.snapshot(),
+    });
   }
 
   const normalizer = new ProgressNormalizer({
@@ -1328,17 +1428,12 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         broadcastStatus({
           status: 'downloading',
           version: latestVersion,
+          downloadingVersion: latestVersion,
           progress,
         });
       }
       lastBar = progress;
-      broadcastUpdateProgress({
-        progress,
-        received: lastReceived,
-        total: lastTotal,
-        speed: lastSpeed,
-        download: reporter.snapshot(),
-      });
+      pushProgress(reporter.snapshot(), lastSpeed);
     },
   });
 
@@ -1354,7 +1449,9 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
         if (e.total !== null) lastTotal = e.total;
         lastSpeed = e.speedBps > 0 ? `${formatBytes(e.speedBps)}/s` : undefined;
         reporter.callbacks.onProgress(e);
+        lastDownloadProgress = reporter.snapshot();
         normalizer.handle(e);
+        if (pendingBytes) pushProgress(lastDownloadProgress, lastSpeed);
       },
       onRetry: (e) => {
         log.warn(
@@ -1457,6 +1554,8 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
       return 'ready';
     }
 
+    lastDownloadProgress = undefined;
+    downloadingVersion = undefined;
     broadcastUpdateProgress({
       progress: normalizer.getCurrent(),
       received: lastReceived,
@@ -1470,12 +1569,14 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 }
 
 function keepsInterruptedMacRecord(reason: string): boolean {
-  if (process.platform !== 'darwin' || reason !== 'subagent_reclaim_unconfirmed' || inFlightCheck || !readyFilePath
-    || getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) === undefined) return false;
+  if (process.platform !== 'darwin' || reason !== 'subagent_reclaim_unconfirmed'
+    || !readyFilePath || getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) === undefined) return false;
+  const superseding = currentStatus === 'superseding';
+  if (inFlightCheck !== null && currentStatus !== 'ready' && !superseding) return false;
   const patchInfo = readInterruptedMacPatch();
   return patchInfo?.version === readyVersion
     && patchInfo?.fileName === path.basename(readyFilePath)
-    && setAsideMacArchive(readyFilePath);
+    && (superseding || setAsideMacArchive(readyFilePath));
 }
 
 function handleApplyFailure(reason: string): void {
@@ -1588,18 +1689,32 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
   if (typeof start !== 'function') return handleApplyFailure(start);
   incrementApplyAttempts();
   const child = start();
+  let settled = false;
+  const terminateUpdater = (): void => {
+    try { child.kill?.(); } catch { }
+  };
   const spawnTimeout = setTimeout(() => {
+    if (settled) return;
+    settled = true;
     log.error('updater spawn timed out after 5 s');
+    terminateUpdater();
     handleApplyFailure('spawn_timeout');
   }, 5_000);
 
   child.on('spawn', () => {
+    if (settled) {
+      terminateUpdater();
+      return;
+    }
+    settled = true;
     clearTimeout(spawnTimeout);
     child.unref();
     forceQuit();
   });
 
   child.on('error', (err: NodeJS.ErrnoException) => {
+    if (settled) return;
+    settled = true;
     clearTimeout(spawnTimeout);
     log.error('updater spawn failed: %s (code=%s)', err.message, err.code);
     handleApplyFailure(err.code ?? 'unknown');
@@ -1615,6 +1730,7 @@ function forceQuit(): void {
     hostPid: process.pid,
   });
   try { getGhostNodeRuntimeBroker().destroyAll(); } catch { }
+  try { handOffCompletedUnread(); } catch { }
   for (const win of BrowserWindow.getAllWindows()) {
     try { if (!win.isDestroyed()) win.destroy(); } catch { }
   }
@@ -1889,6 +2005,7 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
 interface RelaunchOptions {
   shouldProceed?: () => boolean;
   autoPolicy?: AutoRelaunchPolicy;
+  isUnattended?: () => boolean;
 }
 
 async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
@@ -1972,6 +2089,29 @@ async function executeRelaunchUnguarded(
     return;
   }
 
+  const stagedPackage = () => {
+    const info = readPatchInfo(getUpdatesDir());
+    return {
+      file: readyFilePath,
+      sha256: readyFilePath && info?.fileName === path.basename(readyFilePath) ? info.sha256?.toLowerCase() : undefined,
+    };
+  };
+  const sameStagedPackage = (other: ReturnType<typeof stagedPackage>): boolean => {
+    const current = stagedPackage();
+    return current.file === other.file && current.sha256 === other.sha256;
+  };
+  const checkedPackage = requiresManagedHost ? stagedPackage() : undefined;
+  if (checkedPackage?.file && !(await packageHasManagedHost(
+    checkedPackage.file, process.platform, brandExecutableName(CURRENT_CINDY_REGION),
+  ))) {
+    log.error('executeRelaunch() refused staged package without the managed Host: %s', maskPath(checkedPackage.file));
+    if (checkedPackage.sha256 && fs.existsSync(checkedPackage.file)) hostlessPackageHashes.add(checkedPackage.sha256);
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    if (sameStagedPackage(checkedPackage)) discardStagedPatchFiles();
+    return;
+  }
+
   if (!ensureWindowsUpdaterPrerequisites()) return;
 
   let linuxInstallation: LinuxUserInstallation | null = null;
@@ -2001,6 +2141,19 @@ async function executeRelaunchUnguarded(
       setStatus('ready', { version: readyVersion ?? undefined, errorCode: LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE });
       return;
     }
+    if (lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE) {
+      lastErrorCode = undefined;
+    }
+  }
+
+  const isUnattendedAutoRelaunch = (): boolean =>
+    options?.autoPolicy !== undefined && (options.isUnattended?.() ?? true);
+
+  if (isUnattendedAutoRelaunch() && isInterruptedMacUpdateForReadyPatch()) {
+    log.info('executeRelaunch() cancelled — staged update requires manual installation');
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    return;
   }
 
   const subagentGate = await reclaimSubagentRunnersForRelaunch({
@@ -2029,8 +2182,19 @@ async function executeRelaunchUnguarded(
   const sleepHeld = autoPolicy === 'scheduled'
     ? holdScheduledRelaunchForSleep('apply')
     : autoPolicy !== undefined && isSleepWorkHeld();
-  if (sleepHeld || (options?.shouldProceed && !options.shouldProceed())) {
+  if (
+    sleepHeld
+    || (isUnattendedAutoRelaunch() && isInterruptedMacUpdateForReadyPatch())
+    || (options?.shouldProceed && !options.shouldProceed())
+  ) {
     log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
+    isRelaunching = false;
+    autoRelaunchInProgress = false;
+    return;
+  }
+
+  if (checkedPackage && !sameStagedPackage(checkedPackage)) {
+    log.info('executeRelaunch() cancelled — the staged package changed after the managed Host check');
     isRelaunching = false;
     autoRelaunchInProgress = false;
     return;
@@ -2041,7 +2205,10 @@ async function executeRelaunchUnguarded(
     maskPath(readyFilePath), fs.statSync(readyFilePath).size,
   );
 
-  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(app.getPath('userData'));
+  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(
+    resolveBusinessUserDataDir(app.getPath('userData')),
+    { version: readyVersion, ownerId: readUpdateOwnerId() },
+  );
   if (!cancelStartupInterruptedResume) {
     log.warn('could not write startup interrupted-task resume marker');
   }
@@ -2271,6 +2438,7 @@ function evaluateManifestForAgent(manifest: Manifest | null, currentVersion: str
         targetArch: getAppUpdateTargetArch(manifest),
       };
     }
+    if (requiresManagedHost) return { kind: 'no_installable_update' };
     return { kind: 'manual_download', targetVersion: manifest.app.version };
   }
   return { kind: 'no_installable_update' };
@@ -2343,9 +2511,12 @@ export type AgentConfirmedAppUpdateResult =
 
 export async function applyConfirmedAppUpdateForAgent(options: {
   expectedVersion?: string;
+  unattended?: boolean;
+  isUnattended?: () => boolean;
   beforeRelaunch: () => Promise<boolean>;
   beforeSpawn?: () => boolean;
 }): Promise<AgentConfirmedAppUpdateResult> {
+  const isUnattended = (): boolean => options.isUnattended?.() ?? Boolean(options.unattended);
   const currentVersion = app.getVersion();
   const targetVersionChanged = (
     actualVersion: string | undefined,
@@ -2456,6 +2627,10 @@ export async function applyConfirmedAppUpdateForAgent(options: {
     }
     return targetNotReady;
   }
+  const userActionRequired: AgentConfirmedAppUpdateResult = {
+    status: 'failed', reason: '已下载的更新需要手动确认重启后才能安装。', errorCode: 'relaunch_not_started',
+  };
+  if (isUnattended() && isInterruptedMacUpdateForReadyPatch()) return userActionRequired;
   if (!await options.beforeRelaunch()) return relaunchCancelled;
   if (betaReleaseInProgress || isRelaunching || autoRelaunchInProgress) return relaunchInProgress;
   const changedBeforeRelaunch = versionChanged();
@@ -2463,9 +2638,11 @@ export async function applyConfirmedAppUpdateForAgent(options: {
   if (!stagedTargetMatches() || !readyVersion) {
     return targetNotReady;
   }
+  if (isUnattended() && isInterruptedMacUpdateForReadyPatch()) return userActionRequired;
   const targetVersion = readyVersion;
   let cancelledBeforeSpawn: AgentConfirmedAppUpdateResult | null = null;
   await executeRelaunch(resolvedRelaunchTheme, {
+    ...(isUnattended() ? { autoPolicy: 'idle' as const, isUnattended } : {}),
     shouldProceed: () => {
       cancelledBeforeSpawn = versionChanged()
         ?? (!stagedTargetMatches() ? targetNotReady : null)
@@ -2522,8 +2699,15 @@ export function writeAutoUpdatePolicyForPeer(patch: {
 
 export function initUpdateService({
   hostClientMode = false,
+  requiresManagedHost: needsManagedHost = false,
   getMainWindow,
-}: { hostClientMode?: boolean; getMainWindow?: () => BrowserWindow | null } = {}): void {
+  currentOwnerId,
+}: {
+  hostClientMode?: boolean; requiresManagedHost?: boolean;
+  getMainWindow?: () => BrowserWindow | null; currentOwnerId?: () => string | null;
+} = {}): void {
+  requiresManagedHost = needsManagedHost;
+  if (currentOwnerId) readUpdateOwnerId = currentOwnerId;
   if (getMainWindow) getScheduledRelaunchPromptWindow = getMainWindow;
   if (process.platform === 'win32' && app.isPackaged && !isDev() && !isCindyPersonalRuntime()) {
     void syncWindowsVersionAfterUpdate({
@@ -2563,7 +2747,14 @@ export function initUpdateService({
   );
 
   ipcMain.handle('update-get-status', () => {
-    return { status: currentStatus, version: readyVersion, errorCode: lastErrorCode };
+    const downloading = currentStatus === 'downloading' || currentStatus === 'superseding';
+    return {
+      status: currentStatus,
+      version: readyVersion,
+      errorCode: lastErrorCode,
+      ...(downloading && downloadingVersion ? { downloadingVersion } : {}),
+      ...(downloading && lastDownloadProgress ? { download: { ...lastDownloadProgress } } : {}),
+    };
   });
 
   ipcMain.handle('update-auto-settings-get', () => {
@@ -2712,6 +2903,10 @@ export function initUpdateService({
       || expectedVersion.length === 0 || expectedVersion.length > 128) {
       throwIpcError('INVALID_PARAMS', 'kind and expectedVersion required');
     }
+    if (isManagedCliDisabled(kind)) {
+      preparedHarnessVersions.delete(kind);
+      throwIpcError('PRECONDITION_FAILED', 'Harness is uninstalled');
+    }
     preparedHarnessVersions.delete(kind);
     const signal = AbortSignal.timeout(180_000);
     const manifest = await fetchManifest(undefined, signal);
@@ -2736,6 +2931,10 @@ export function initUpdateService({
     if (hostClientMode) throwIpcError('PRECONDITION_FAILED', 'Harness updates are managed by the Host');
     if (kind !== 'claude-code' && kind !== 'codex') {
       throwIpcError('INVALID_PARAMS', 'kind required (claude-code | codex)');
+    }
+    if (isManagedCliDisabled(kind)) {
+      preparedHarnessVersions.delete(kind);
+      throwIpcError('PRECONDITION_FAILED', 'Harness is uninstalled');
     }
     if (preparedVersion !== undefined) {
       if (typeof preparedVersion !== 'string' || preparedHarnessVersions.get(kind) !== preparedVersion) {
@@ -2774,7 +2973,9 @@ export function initUpdateService({
   ipcMain.handle('update-check-now', async (): Promise<{ result: CheckForUpdateResult | 'downloading' }> => {
     if (currentStatus === 'downloading') return { result: 'downloading' };
     if (currentStatus === 'superseding') return { result: 'downloading' };
-    if (currentStatus === 'ready')       return { result: 'ready' };
+    if (betaReleaseInProgress || isRelaunching || autoRelaunchInProgress) {
+      return { result: currentStatus === 'ready' ? 'ready' : 'idle' };
+    }
     const result = await checkForUpdate();
     return { result };
   });

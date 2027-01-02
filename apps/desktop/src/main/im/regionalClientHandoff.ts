@@ -289,17 +289,13 @@ export function createRegionalClientGate() {
       lease = result.lease;
       phase = 'booting';
       generation += 1;
+      let receipt: RegionalReceipt;
       try {
         startup = lease.claimStartup();
         if (!skipStart && p.imStarted()) for (const entry of entries) await startEntry(entry, true);
-        const receipt = o.active(p.control, op, result.receipt.epoch);
+        receipt = o.active(p.control, op, result.receipt.epoch);
         localReceipt = receipt;
         phase = 'local';
-        if (p.teammates) {
-          p.teammates.resume();
-          if (!skipStart && p.imStarted()) await p.teammates.start();
-        }
-        return receipt;
       } catch (error) {
         generation += 1;
         pending = { op, epoch: result.receipt.epoch, finish: 'abort', resume: prior };
@@ -307,6 +303,11 @@ export function createRegionalClientGate() {
         void retry(pending).catch(() => undefined);
         throw error;
       }
+      if (p.teammates) {
+        p.teammates.resume();
+        if (!skipStart && p.imStarted()) await p.teammates.start();
+      }
+      return receipt;
     });
   }
 

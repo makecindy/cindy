@@ -107,7 +107,12 @@ describe('BackgroundCommandsPopover', () => {
     expect(h.readTail).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByText('chat.backgroundCommands.openInPanel'));
-    expect(h.openPanel).toHaveBeenCalledWith('s1', { focusTaskId: 't1' });
+    expect(h.openPanel).toHaveBeenCalledWith('s1', {
+      focusTaskId: 't1',
+      focusTaskKind: 'bash',
+      focusTaskTitle: '运行桌面端单测',
+      focusTaskCommand: 'pnpm --filter desktop test:unit',
+    });
     await flush();
     const calls = h.readTail.mock.calls.length;
     await flush(10_000);

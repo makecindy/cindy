@@ -7,8 +7,15 @@ const IGNORE_FILE_WARNING_LINE = /: line \d+: error parsing glob /;
 
 const toSlashes = (value: string): string => process.platform === 'win32' ? value.replaceAll('\\', '/') : value;
 
+function normalizeTargetPath(target: string): string {
+  const path = toSlashes(target);
+  let end = path.length;
+  while (end > 0 && path[end - 1] === '/') end -= 1;
+  return path.slice(0, end);
+}
+
 export function createRipgrepStderrTracker(target?: string) {
-  const targetPath = target === undefined ? undefined : toSlashes(target).replace(/\/+$/, '');
+  const targetPath = target === undefined ? undefined : normalizeTargetPath(target);
   let pending = '';
   let skipped = false;
   let otherError = false;

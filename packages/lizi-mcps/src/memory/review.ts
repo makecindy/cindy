@@ -12,6 +12,10 @@ export function registerMemoryReviewTool(registry: MemoryToolRegistry, deps: Mem
       ' 用设置的辅助模型跑, 几秒钟返回。',
     inputShape: {},
     handler: async () =>
-      withStore(deps, (_store, { manager, scopeKey }) => manager.runReview(scopeKey), { createIfMissing: false }),
+      withStore(
+        deps,
+        (_store, { manager, scopeKey, projectOnly }) => manager.runReview(scopeKey, projectOnly ? { projectOnly: true } : undefined),
+        { createIfMissing: false },
+      ),
   });
 }

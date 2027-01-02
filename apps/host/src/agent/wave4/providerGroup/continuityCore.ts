@@ -40,7 +40,7 @@ export interface ProviderGroupContinuityTurn {
 }
 
 export type ProviderGroupTargetMove<T> = { moved: true; value: T } | { moved: false; error: unknown };
-export type ProviderGroupSwitch<T> = { moved: true; value: T } | { moved: false; failed: boolean; exhausted?: true };
+export type ProviderGroupSwitch<T> = { moved: true; value: T; from: string | undefined; to: string } | { moved: false; failed: boolean; exhausted?: true };
 export type ProviderGroupAttempt = (attempt: number) => void;
 
 const pause: ProviderGroupSleep = (ms, signal) => delay(ms, undefined, { signal }).catch(() => undefined);
@@ -178,7 +178,10 @@ export function createProviderGroupContinuity(sleep: ProviderGroupSleep = pause,
         }
         const member = pick.member;
         const result = await move(member);
-        if (result.moved) return result;
+        if (result.moved) {
+          const left = pick.resolved.find(r => r.member.key === from);
+          return { ...result, from: left && !left.pending ? left.label : undefined, to: pick.label };
+        }
         router.releaseReservation?.(sessionId);
         settle();
         const signals = providerGroupFailureSignals(result.error);

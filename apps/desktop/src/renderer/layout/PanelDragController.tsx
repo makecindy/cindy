@@ -131,6 +131,7 @@ export function PanelDragController({
   const cleanupRef = useRef<(() => void) | null>(null);
   const longPressCancelRef = useRef<(() => void) | null>(null);
   const longPressPointerIdRef = useRef<number | undefined>(undefined);
+  const swallowCleanupRef = useRef<(() => void) | null>(null);
   const activePointerIdRef = useRef<number | undefined>(undefined);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const pointRef = useRef({ x: 0, y: 0 });
@@ -293,18 +294,26 @@ export function PanelDragController({
           }
         }
         if (opts.suppressClick) {
+          swallowCleanupRef.current?.();
+          let cleared = false;
+          let timerId: number | undefined;
+          const clear = () => {
+            if (cleared) return;
+            cleared = true;
+            if (timerId !== undefined) window.clearTimeout(timerId);
+            window.removeEventListener('click', swallow, {
+              capture: true,
+            } as EventListenerOptions);
+            if (swallowCleanupRef.current === clear) swallowCleanupRef.current = null;
+          };
           const swallow = (ce: MouseEvent) => {
             ce.preventDefault();
             ce.stopPropagation();
+            clear();
           };
+          swallowCleanupRef.current = clear;
           window.addEventListener('click', swallow, { capture: true, once: true });
-          window.setTimeout(
-            () =>
-              window.removeEventListener('click', swallow, {
-                capture: true,
-              } as EventListenerOptions),
-            100,
-          );
+          timerId = window.setTimeout(clear, 100);
         }
       };
       const onUp = (e: PointerEvent) => {
@@ -369,6 +378,8 @@ export function PanelDragController({
       }
 
       if (target.closest(LONG_PRESS_EXEMPT_SELECTOR)) return;
+      const isForeignPendingPointer = (pe: PointerEvent) =>
+        pointerId !== undefined && typeof pe.pointerId === 'number' && pe.pointerId !== pointerId;
       const timer = window.setTimeout(() => {
         longPressCancelRef.current = null;
         longPressPointerIdRef.current = undefined;
@@ -376,12 +387,24 @@ export function PanelDragController({
         activateDrag(sourceKind, startX, startY, pointerId);
       }, LONG_PRESS_MS);
       const onMove = (me: PointerEvent) => {
+        if (isForeignPendingPointer(me)) return;
+        if (typeof me.buttons === 'number' && me.buttons === 0) {
+          stop();
+          return;
+        }
         if (
           Math.abs(me.clientX - startX) > LONG_PRESS_MOVE_TOLERANCE_PX ||
           Math.abs(me.clientY - startY) > LONG_PRESS_MOVE_TOLERANCE_PX
         ) {
           stop();
         }
+      };
+      const onPendingEnd = (pe: PointerEvent) => {
+        if (isForeignPendingPointer(pe)) return;
+        stop();
+      };
+      const onPendingHidden = () => {
+        if (document.visibilityState === 'hidden') stop();
       };
       const stop = () => {
         window.clearTimeout(timer);
@@ -390,22 +413,29 @@ export function PanelDragController({
           longPressPointerIdRef.current = undefined;
         }
         document.removeEventListener('pointermove', onMove);
-        document.removeEventListener('pointerup', stop);
-        document.removeEventListener('pointercancel', stop);
+        document.removeEventListener('pointerup', onPendingEnd);
+        document.removeEventListener('pointercancel', onPendingEnd);
+        document.removeEventListener('visibilitychange', onPendingHidden);
+        window.removeEventListener('blur', stop);
       };
       longPressCancelRef.current = stop;
       longPressPointerIdRef.current = pointerId;
       document.addEventListener('pointermove', onMove);
-      document.addEventListener('pointerup', stop);
-      document.addEventListener('pointercancel', stop);
+      document.addEventListener('pointerup', onPendingEnd);
+      document.addEventListener('pointercancel', onPendingEnd);
+      document.addEventListener('visibilitychange', onPendingHidden);
+      window.addEventListener('blur', stop);
     };
 
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => {
       longPressCancelRef.current?.();
       longPressCancelRef.current = null;
+      longPressPointerIdRef.current = undefined;
       document.removeEventListener('pointerdown', onPointerDown, true);
       cleanupRef.current?.();
+      swallowCleanupRef.current?.();
+      swallowCleanupRef.current = null;
     };
   }, [enabled, rowRef, sidebarBlockRef, t]);
 

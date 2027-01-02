@@ -1,4 +1,4 @@
-import { buildSessionActionMenu } from '../session/swipeRowRegistry';
+import { buildSessionActionMenu, writeGuardFields } from '../session/swipeRowRegistry';
 import { withNewSessionCreationRemoval } from '@/session/newSessionCreation';
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
@@ -12,7 +12,7 @@ import { useSessionListActions } from '@/session/useSessionListActions';
 import { loadSharedSessionScheduleIndex, resetScheduleIndexThrottleForTesting } from '@/session/scheduleIndex';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
-import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { remoteSessionStore, sessionMetaWriteGuard } from '@/session/remoteSessionStore';
 import {
   getOptimisticallyReadMobileRunIds,
   hasMobilePendingRemoteReadsForDevice,
@@ -26,7 +26,11 @@ import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGenerati
 import { getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
-import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
+import {
+  clearAllMobileOfflineInboxIntents,
+  getMobileOfflineInboxIntent,
+  queueMobileOfflineInboxSnooze,
+} from '@/session/offlineInboxIntents';
 import { HomePopupsDismissedContext } from '@/session/homePopupState';
 import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
@@ -356,6 +360,60 @@ describe('home AI rename', () => {
     expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
       .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Generated title' }]]]);
     expect(remoteSessionStore.getSessions().find(item => item.id === 'task')?.title).toBe('Generated title');
+  });
+  it('uses the final title passed by the rename modal before the draft rerenders', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, title: 'Final title' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    expect(actions.renameSessionTarget?.id).toBe(row.id);
+    act(() => actions.confirmRenameSession('  Final title  '));
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Final title' }]]]);
+  });
+  it('ignores a stale rename confirmation after close and after another task opens', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel, args) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, id: (args as [string])[0], title: 'Changed' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    const staleConfirm = actions.confirmRenameSession;
+    await act(async () => {
+      actions.closeRenameSession();
+      staleConfirm('  Old pane immediate  ');
+    });
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta')).toHaveLength(0);
+    const other = { ...row, id: 'task-b', title: 'Task B' };
+    choose('rename', other);
+    expect(actions.renameSessionTarget?.id).toBe('task-b');
+    await act(async () => staleConfirm('  Old pane late  '));
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta')).toHaveLength(0);
+    act(() => actions.confirmRenameSession('  Valid B title  '));
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task-b', { title: 'Valid B title' }]]]);
+  });
+  it('confirms one rename when the same batch confirms twice', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel, args) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, id: (args as [string])[0], title: 'First title' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    act(() => {
+      actions.confirmRenameSession('  First title  ');
+      actions.confirmRenameSession('  Second title  ');
+    });
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'First title' }]]]);
   });
   it('keeps an offline task manually editable without offering a host generation', () => {
     mocks.online = false;
@@ -2617,6 +2675,32 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(false);
     unregisterViewed();
   });
+
+  it('hides mark-as-unread and rejects manual unread apply when a session has pending interactions without liveActivity', async () => {
+    mount('host');
+    const waitingSession = {
+      ...task,
+      id: 'unread-pending-interaction',
+      deviceLinkDeviceId: 'host',
+      canonicalDeviceId: 'host',
+      status: 'active',
+      title: 'Waiting for answer',
+      userSendAt: '2026-12-10T00:00:00.000Z',
+    } as RemoteSession;
+    remoteSessionStore.setDeviceSessions('host', 'Host', [waitingSession]);
+    remoteSessionStore.setPendingInteractions('unread-pending-interaction', [{
+      request: { kind: 'ask_user_question', requestId: 'ask-1' },
+    }], { deviceId: 'host' });
+
+    act(() => {
+      actions.showSessionOptions(waitingSession);
+    });
+    expect(actions.allowMenuMarkUnread).toBe(false);
+
+    mocks.invoke.mockResolvedValueOnce({ marked: true, completionToken: 'manual:pending-1' });
+    await expect(actions.markSessionUnread(waitingSession)).resolves.toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('unread-pending-interaction', 'host')).toBeNull();
+  });
 });
 
 it('does not keep earlier renders of the list alive through the actions it returns', async () => {
@@ -2644,4 +2728,134 @@ it('does not keep earlier renders of the list alive through the actions it retur
   }
   await collectGarbage();
   expect(countAlive(renders)).toBeLessThanOrEqual(3);
+});
+
+describe('late inbox archive failure', () => {
+  const until = new Date(Date.now() + 3_600_000).toISOString();
+  const userId = 'late-archive-user';
+  const advance = { commit: vi.fn(), cancel: vi.fn() };
+  let sequence = 0;
+  let offline = false;
+  let failArchive: (() => void) | undefined;
+  let row: RemoteSession;
+
+  function Probe() {
+    actions = useSessionListActions({
+      inboxMode: true, userId, isDeviceOffline: () => offline, prepareSessionRemovalAdvance: () => advance,
+    });
+    return null;
+  }
+  beforeEach(async () => {
+    await clearAllMobileOfflineInboxIntents();
+    offline = false;
+    failArchive = undefined;
+    sequence += 1;
+    row = { ...task, id: `late-archive-${sequence}`, status: 'active', title: 'Original', snoozedUntil: null, snoozedAt: null } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+      if (channel === 'maker:schedule:list') return [];
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      if (channel !== 'local-db:sessions:patch-meta') return undefined;
+      const body = args[1] as Partial<RemoteSession>;
+      if (body.status !== 'archived') return { ...row, ...body };
+      return new Promise((_resolve, reject) => { failArchive = () => reject(new Error('TIMEOUT')); });
+    });
+    act(() => root.render(createElement(Probe)));
+  });
+
+  const intent = () => getMobileOfflineInboxIntent('host', row.id);
+  async function startArchive(entry: 'onComplete' | 'onArchive' = 'onComplete') {
+    await act(async () => { actions.sessionSwipeControls[entry]?.(row); });
+    await vi.waitFor(() => expect(failArchive).toBeDefined());
+  }
+  async function failAndSettle() {
+    await act(async () => failArchive!());
+    await vi.waitFor(() => expect(advance.commit.mock.calls.length + advance.cancel.mock.calls.length).toBe(1));
+  }
+  async function restore() {
+    await act(async () => { actions.sessionSwipeControls.onArchive({ ...row, status: 'archived' }); });
+  }
+  async function remind() {
+    act(() => actions.sessionSwipeControls.onSnooze?.(row));
+    act(() => actions.confirmSnooze(until));
+    await act(async () => actions.handleSnoozeClosed());
+  }
+  function expectGivenUpQuietly() {
+    expect(advance.cancel).toHaveBeenCalledOnce();
+    expect(advance.commit).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+  }
+  function expectDoneRecorded() {
+    expect(intent()).toMatchObject({ kind: 'complete' });
+    expect(advance.commit).toHaveBeenCalledOnce();
+    expect(Alert.alert).not.toHaveBeenCalled();
+  }
+
+  it.each(['onComplete', 'onArchive'] as const)('still records Done when %s times out and nothing else changed', async entry => {
+    await startArchive(entry);
+    await failAndSettle();
+    expectDoneRecorded();
+  });
+
+  it('keeps a reminder set offline after restoring the task', async () => {
+    await startArchive();
+    await restore();
+    offline = true;
+    await remind();
+    expect(intent()).toMatchObject({ kind: 'snooze', snoozedUntil: until });
+    await failAndSettle();
+    expect(intent()).toMatchObject({ kind: 'snooze', snoozedUntil: until });
+    expectGivenUpQuietly();
+  });
+
+  it('keeps a reminder set offline without restoring first', async () => {
+    await startArchive();
+    offline = true;
+    await remind();
+    await failAndSettle();
+    expect(intent()).toMatchObject({ kind: 'snooze', snoozedUntil: until });
+    expectGivenUpQuietly();
+  });
+
+  it('does not record Done after a reminder was chosen online', async () => {
+    await startArchive();
+    await remind();
+    await failAndSettle();
+    expect(intent()).toBeUndefined();
+    expectGivenUpQuietly();
+  });
+
+  it('does not record Done after the task was only restored', async () => {
+    await startArchive();
+    await restore();
+    await failAndSettle();
+    expect(intent()).toBeUndefined();
+    expectGivenUpQuietly();
+  });
+
+  it('does not record Done after a status-only write such as restoring from the task screen', async () => {
+    await startArchive();
+    sessionMetaWriteGuard.begin(row.id, writeGuardFields({ status: 'active' }));
+    await failAndSettle();
+    expect(intent()).toBeUndefined();
+    expectGivenUpQuietly();
+  });
+
+  it('still records Done over a reminder queued before the archive', async () => {
+    await queueMobileOfflineInboxSnooze(userId, 'host', row.id, row, until);
+    expect(intent()).toMatchObject({ kind: 'snooze' });
+    await startArchive();
+    await failAndSettle();
+    expectDoneRecorded();
+  });
+
+  it('still records Done when only the title changed meanwhile', async () => {
+    await startArchive();
+    let rename!: Promise<void>;
+    act(() => { rename = actions.patchSession(row, { title: 'Renamed' }); });
+    await failAndSettle();
+    await act(async () => rename);
+    expectDoneRecorded();
+  });
 });

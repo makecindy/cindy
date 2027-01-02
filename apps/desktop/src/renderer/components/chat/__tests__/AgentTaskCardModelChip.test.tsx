@@ -12,6 +12,13 @@ vi.mock('@/hooks/useExpandedBlockMemory', () => ({
   useExpandedBlockMemory: () => ({ expanded: false, setExpanded: vi.fn() }),
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    getSnapshot: () => ({ messages: [], taskUpdates: new Map(), isStreaming: false }),
+    subscribe: () => () => {},
+  },
+}));
+
 vi.mock('@/lib/makerTransport', () => ({
   getWorkflowProgressFor: vi.fn(async () => null),
   isRemoteSessionSticky: () => false,
@@ -25,7 +32,10 @@ vi.mock('@/features/right-sidebar/lib/openBackgroundTasksTab', () => ({
   openBackgroundTasksTab: vi.fn(),
 }));
 
-vi.mock('@/features/right-sidebar/plugins/background-tasks/listSessionTasks', () => ({
+vi.mock('@/features/right-sidebar/plugins/background-tasks/listSessionTasks', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@/features/right-sidebar/plugins/background-tasks/listSessionTasks')
+  >()),
   extractWorkflowTaskId: () => undefined,
 }));
 
@@ -64,7 +74,14 @@ function chipText(container: HTMLElement): string | null {
   return chip ? chip.textContent : null;
 }
 
-describe('AgentTaskCard subagent model chip (codex collab)', () => {
+describe('AgentTaskCard subagent model chip', () => {
+  it('shows the ACP child model and localized effort from the task update', () => {
+    const { container } = render(
+      <AgentTaskCard update={{ provider: 'acp', taskId: 'child', status: 'completed', model: 'gpt-5', reasoningEffort: 'high' }} />,
+    );
+    expect(chipText(container)).toBe('gpt-5 · effortLevels.high');
+  });
+
   it('shows model and localized effort from explicit spawn params', () => {
     const { container } = render(
       <AgentTaskCard

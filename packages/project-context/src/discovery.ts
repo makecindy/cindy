@@ -142,6 +142,8 @@ function resolveModuleRoots(repoRoot: string, config: ConfigFile): { roots: stri
   );
 }
 
+const MAX_NESTED_MATCHES = 4096;
+
 function expandGlobToDirs(repoRoot: string, pattern: string): string[] {
   const normalized = pattern.replace(/\\/g, '/').replace(/\/+$/, '');
   if (!normalized.includes('*')) {
@@ -151,6 +153,7 @@ function expandGlobToDirs(repoRoot: string, pattern: string): string[] {
 
   const slashIdx = normalized.lastIndexOf('/');
   const base = slashIdx >= 0 ? normalized.slice(0, slashIdx) : '.';
+  if (base.includes('*')) return expandNestedGlob(repoRoot, normalized);
   const leaf = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
   const baseAbs = path.join(repoRoot, base);
   if (!fs.existsSync(baseAbs)) return [];
@@ -162,6 +165,41 @@ function expandGlobToDirs(repoRoot: string, pattern: string): string[] {
     matches.push(path.posix.join(base, entry.name));
   }
   return matches.sort();
+}
+
+function expandNestedGlob(repoRoot: string, normalized: string): string[] {
+  const parts = normalized.split('/').filter((part) => part && part !== '.');
+  if (!normalized || path.isAbsolute(normalized) || parts.includes('..')) return [];
+  if (parts.slice(0, -1).includes('**')) return [];
+  let remaining = MAX_NESTED_MATCHES;
+  let dirs = ['.'];
+  for (const part of parts) {
+    const next: string[] = [];
+    const match = part.includes('*') ? micromatch.matcher(part, { dot: false }) : null;
+    for (const dir of dirs) {
+      if (!match) {
+        if (part.toLowerCase() === 'node_modules') continue;
+        const child = path.posix.join(dir, part);
+        if (fs.lstatSync(path.join(repoRoot, child), { throwIfNoEntry: false })?.isDirectory()) {
+          next.push(child);
+        }
+        continue;
+      }
+      for (const entry of fs.readdirSync(path.join(repoRoot, dir), { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.toLowerCase() === 'node_modules') continue;
+        if (!match(entry.name)) continue;
+        if (--remaining < 0) {
+          throw new Error(
+            'Workspace pattern exceeds ' + MAX_NESTED_MATCHES + ' directory matches: ' + normalized,
+          );
+        }
+        next.push(path.posix.join(dir, entry.name));
+      }
+    }
+    dirs = next;
+    if (!dirs.length) break;
+  }
+  return dirs.sort();
 }
 
 export function kebabIdFromPath(relPath: string): string {

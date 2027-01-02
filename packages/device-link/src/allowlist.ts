@@ -11,6 +11,8 @@ import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { SSH_TUNNEL_CHANNEL } from './sshTunnel.js';
+import { WEB_TUNNEL_CHANNEL } from './webTunnel.js';
+import { PLUGIN_PREVIEW_OPEN_CHANNEL } from './pluginPreview.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
 import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
@@ -233,6 +235,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   AGENT_NET_SWITCH_CHANNEL,
   SSH_ACCESS_CHANNEL,
   SSH_TUNNEL_CHANNEL,
+  WEB_TUNNEL_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   WOL_WAKE_CHANNEL,
@@ -500,6 +503,7 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   RECENT_WORKDIRS_CHANGED_CHANNEL,
   PR_STATUS_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
+  PLUGIN_PREVIEW_OPEN_CHANNEL,
   'maker:new-maker-draft:changed',
   COMPOSER_DRAFT_CHANGED_CHANNEL,
   'maker:model-favorites:changed',
@@ -520,6 +524,8 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   'worktree:restore-for-session': 300_000,
   'maker:create-session': 120_000,
   [CREATE_SESSION_AND_ENQUEUE_CHANNEL]: 120_000,
+  'maker:session:enable-orca': 120_000,
+  'maker:worker:create': 120_000,
   'worktree:sync-branch': 90_000,
   'worktree:discard-precreated': 60_000,
   'worktree:cancel-precreated': 60_000,

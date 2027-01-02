@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { watchPath } from '../pathWatch.js';
 import type { RelayHostHandOverSteps } from './selfHostedRelayHostRunnerCore.js';
 
 export const RELAY_HANDOVER_FILE = 'host-handover.json';
@@ -111,7 +112,7 @@ export interface RelayHandoverReturnOptions {
 }
 
 const watchDirectory: RelayHandoverWatch = (directory, changed, failed) => {
-  const watcher = fs.watch(directory, (_event, name) => changed(name === null ? null : String(name)));
+  const watcher = watchPath(directory, {}, (_event, name) => changed(name === null ? null : String(name)));
   watcher.on('error', failed);
   return watcher;
 };
@@ -228,11 +229,23 @@ export function createDesktopRelayHandover(ports: DesktopRelayHandoverPorts) {
         written = starting;
       },
       seal() {
+        const discardStopping = () => {
+          const current = readRelayHandover(file);
+          if (current.status === 'record' && current.record.handoverId === handoverId && current.record.phase === 'stopping') {
+            removeRelayHandover(file);
+          }
+        };
         if (!written || ports.owner() !== owner) {
+          if (written) discardStopping();
           throw new RelayHandoverError('RELAY_HANDOVER_CONFLICT', 'The relay account changed during the handover');
         }
         const sealed: RelayHandoverRecord = { ...written, phase: 'released', updatedAt: now() };
-        writeRelayHandover(file, sealed);
+        try {
+          writeRelayHandover(file, sealed);
+        } catch (error) {
+          discardStopping();
+          throw error;
+        }
         written = sealed;
       },
     };

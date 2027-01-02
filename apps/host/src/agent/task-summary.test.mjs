@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { eq } from 'drizzle-orm';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -74,6 +74,7 @@ async function fixture(t) {
   let answer = async () => ({ ok: true, text: '正在核对置顶摘要' });
   let chainSource = 'custom';
   let routeDisabled = false;
+  const busy = new Set();
   const agentCalls = [];
   const autoReview = {
     chain: {
@@ -103,6 +104,7 @@ async function fixture(t) {
     getMaker: () => maker,
     profileHoldReason: () => held,
     profileHoldGeneration: () => holdGeneration,
+    isSessionTurnPendingCompletion: id => busy.has(id),
     publish: event => events.push(event),
   });
   const summary = startHost();
@@ -124,7 +126,7 @@ async function fixture(t) {
 
   return {
     root, ownerA, ownerB, summary, startHost, events, dispatches, summaryEvents, seedPinned, summaryOf,
-    maxActive: () => maxActive, agentCalls,
+    maxActive: () => maxActive, agentCalls, busy,
     setChainSource: source => { chainSource = source; },
     setRouteDisabled: value => { routeDisabled = value; },
     setAnswer: fn => { answer = fn; },
@@ -369,4 +371,164 @@ test('after the Host restarts, the card mode the window chose is sent again and 
 
   assert.deepEqual(sent, [true, true]);
   assert.equal(await f.summaryOf(f.ownerA.database, 'k1'), '已有摘要');
+});
+
+const MINUTE = 60_000;
+
+async function seedRecapTask(database, id, { minutesAgo = 30, rows, ...session } = {}) {
+  const at = Date.now() - minutesAgo * MINUTE;
+  await database.drizzle.insert(sessions).values({
+    id, title: '整理示例手册', workingDir: '/tmp/example', agentKind: 'cc', model: 'claude-fable-5-2',
+    status: 'active', createdAt: at - MINUTE, updatedAt: at, ...session,
+  });
+  await addRows(database, id, at, rows ?? [
+    ['user', '把示例手册拆成三章'],
+    ['tool_use', { name: 'Write', input: {} }],
+    ['assistant', '三章已拆好，第三章的配图还没定，需要你选一种风格。'],
+  ]);
+}
+
+async function addRows(database, id, at, rows) {
+  await database.drizzle.insert(messages).values(rows.map(([role, content], index) => ({
+    id: `${id}-${at}-${index}`, clientId: `${id}-${at}-${index}`, sessionId: id, role,
+    content: JSON.stringify(content), createdAt: at + index,
+  })));
+}
+
+const cached = (host, sessionId) => host.requestRecap({ sessionId, mode: 'cached' });
+const generate = (host, sessionId) => host.requestRecap({ sessionId, mode: 'generate' });
+const messageRows = database => database.drizzle.select().from(messages);
+
+test('a quiet task with real progress gets one recap that survives a restart and never enters the conversation', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.ownerA.database;
+  await seedRecapTask(db, 'r1');
+  const before = await messageRows(db);
+  let prompt = '';
+  let options;
+  f.setAnswer(async (text, opts) => { prompt = text; options = opts; return { ok: true, text: '手册已拆成三章，等你选配图风格。' }; });
+
+  assert.deepEqual(await cached(f.summary, 'r1'), { recap: null });
+  assert.deepEqual(f.dispatches, []);
+  const [first, second] = await Promise.all([generate(f.summary, 'r1'), generate(f.summary, 'r1')]);
+  assert.equal(first.recap.text, '手册已拆成三章，等你选配图风格。');
+  assert.deepEqual(second, first);
+  assert.match(prompt, /把示例手册拆成三章/);
+  assert.match(prompt, /第三章的配图还没定/);
+  assert.equal(options.source, 'task-summary');
+  assert.equal(options.disableReasoning, true);
+
+  const restarted = f.startHost();
+  assert.deepEqual(await cached(restarted, 'r1'), first);
+  assert.deepEqual(await generate(restarted, 'r1'), first);
+  assert.deepEqual(f.dispatches, ['r1']);
+  assert.deepEqual(await messageRows(db), before);
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.agentCalls, []);
+});
+
+test('no recap is requested for recent, running, trivial or non-ordinary tasks', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.ownerA.database;
+  await seedRecapTask(db, 'recent', { minutesAgo: 4 });
+  await seedRecapTask(db, 'just-ended', { lastTurnEndedAt: Date.now() - MINUTE });
+  await seedRecapTask(db, 'running');
+  f.busy.add('running');
+  await seedRecapTask(db, 'one-question', { rows: [['user', '一加一等于几'], ['assistant', '等于二。']] });
+  await seedRecapTask(db, 'archived', { status: 'archived' });
+  await seedRecapTask(db, 'worker', { orcaRole: 'worker' });
+  await seedRecapTask(db, 'remote', { agentDeviceId: 'device-example' });
+  await seedRecapTask(db, 'side', { source: 'side-chat' });
+  await seedRecapTask(db, 'empty', { rows: [['tool_use', { name: 'Read', input: {} }]] });
+  for (const id of ['recent', 'just-ended', 'running', 'one-question', 'archived', 'worker', 'remote', 'side', 'empty', 'missing']) {
+    assert.deepEqual(await generate(f.summary, id), { recap: null }, id);
+  }
+  assert.deepEqual(f.dispatches, []);
+});
+
+test('a pending question is recapped even while its turn is still open, and a second turn counts as progress', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.ownerA.database;
+  let prompt = '';
+  f.setAnswer(async text => { prompt = text; return { ok: true, text: '等你确认发布日期。' }; });
+  await seedRecapTask(db, 'ask', { rows: [
+    ['user', '安排示例发布'],
+    ['assistant', '开始检查。'],
+    ['tool_use', { name: 'AskUserQuestion', input: {} }],
+    ['ask_user', { requestId: 'q', status: 'pending', questions: [{ question: '周三还是周五发布？' }] }],
+  ] });
+  f.busy.add('ask');
+  assert.equal((await generate(f.summary, 'ask')).recap.text, '等你确认发布日期。');
+  assert.match(prompt, /<waiting_for_user>周三还是周五发布？/);
+
+  await seedRecapTask(db, 'talk', { rows: [
+    ['user', '先列提纲'], ['assistant', '提纲如下。'], ['user', '再压缩一点'], ['assistant', '已压缩。'],
+  ] });
+  assert.ok((await generate(f.summary, 'talk')).recap);
+});
+
+test('a recap is replaced only after further real progress and stays closed once dismissed', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.ownerA.database;
+  await seedRecapTask(db, 'p1', { minutesAgo: 60 });
+  let round = 0;
+  f.setAnswer(async () => ({ ok: true, text: `第 ${++round} 版回顾。` }));
+  const first = await generate(f.summary, 'p1');
+  await f.summary.requestRecap({ sessionId: 'p1', mode: 'dismiss', revision: 'other' });
+  assert.deepEqual(await cached(f.summary, 'p1'), first);
+  await f.summary.requestRecap({ sessionId: 'p1', mode: 'dismiss', revision: first.recap.revision });
+  assert.deepEqual(await generate(f.startHost(), 'p1'), { recap: null });
+  assert.equal(f.dispatches.length, 1);
+
+  await addRows(db, 'p1', Date.now() - 40 * MINUTE, [['user', '谢谢'], ['assistant', '不客气。']]);
+  assert.deepEqual(await generate(f.summary, 'p1'), { recap: null });
+  assert.equal(f.dispatches.length, 1);
+  await addRows(db, 'p1', Date.now() - 20 * MINUTE, [['user', '补上配图'], ['tool_use', { name: 'Write', input: {} }], ['assistant', '已补。']]);
+  assert.equal((await generate(f.summary, 'p1')).recap.text, '第 2 版回顾。');
+});
+
+test('failed output backs off, and an empty verdict is remembered without showing anything', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  await seedRecapTask(f.ownerA.database, 'fail');
+  f.setAnswer(async () => ({ ok: false }));
+  await generate(f.summary, 'fail');
+  await generate(f.summary, 'fail');
+  assert.equal(f.dispatches.length, 1);
+  t.mock.timers.tick(10 * MINUTE);
+  f.setAnswer(async () => ({ ok: true, text: 'NONE' }));
+  assert.deepEqual(await generate(f.summary, 'fail'), { recap: null });
+  assert.deepEqual(await generate(f.startHost(), 'fail'), { recap: null });
+  assert.equal(f.dispatches.length, 2);
+});
+
+test('a recap is discarded when the account or the conversation changes while it is being written', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await seedRecapTask(f.ownerA.database, 'c1');
+  await seedRecapTask(f.ownerA.database, 'c2');
+  await seedRecapTask(f.ownerB.database, 'c1');
+  f.setAnswer(async () => {
+    await addRows(f.ownerA.database, 'c2', Date.now(), [['user', '再加一章']]);
+    return { ok: true, text: '过期回顾。' };
+  });
+  assert.deepEqual(await generate(f.summary, 'c2'), { recap: null });
+  f.setAnswer(async () => { f.switchToOwnerB(); return { ok: true, text: '另一个账号的回顾。' }; });
+  assert.deepEqual(await generate(f.summary, 'c1'), { recap: null });
+  assert.deepEqual(await cached(f.summary, 'c1'), { recap: null });
+  f.switchToOwnerA();
+  assert.deepEqual(await cached(f.summary, 'c1'), { recap: null });
+});
+
+test('recap text of deleted or cleared tasks is removed from disk on the next opened task', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.ownerA.database;
+  for (const id of ['gone', 'cleared', 'kept']) await seedRecapTask(db, id);
+  f.setAnswer(async (_prompt, opts) => ({ ok: true, text: `回顾 ${opts.sessionId}。` }));
+  for (const id of ['gone', 'cleared', 'kept']) await generate(f.summary, id);
+  await db.drizzle.delete(messages).where(eq(messages.sessionId, 'gone'));
+  await db.drizzle.delete(sessions).where(eq(sessions.id, 'gone'));
+  await db.drizzle.update(sessions).set({ clearedAt: Date.now() }).where(eq(sessions.id, 'cleared'));
+  await generate(f.summary, 'kept');
+  const saved = JSON.parse(readFileSync(ownerScopedUserDataPath('session-recaps.json'), 'utf8'));
+  assert.deepEqual(Object.keys(saved.recaps), ['kept']);
 });

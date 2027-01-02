@@ -90,6 +90,15 @@ function makeEntry() {
   const fitSamples: Array<{ fontFamily: string; fontSize: number }> = [];
   const output: string[] = [];
   const terminal = {
+    _core: {
+      viewport: {
+        _lastRecordedViewportHeight: 0,
+        _ignoreNextScrollEvent: false,
+        syncScrollArea: vi.fn((_immediate: boolean) => {
+          terminal._core.viewport._lastRecordedViewportHeight = height;
+        }),
+      },
+    },
     element: undefined as HTMLElement | undefined,
     options: {
       fontFamily: ORIGINAL_FAMILY,
@@ -407,6 +416,68 @@ describe('TerminalTabBody terminal font preferences', () => {
     expect(api.terminal.restart).not.toHaveBeenCalled();
   });
 
+  it.each(['activation', 'resize observer'])('restores the full xterm scroll range on %s after hidden output', async trigger => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    vi.stubGlobal('matchMedia', () => ({ addListener: vi.fn(), removeListener: vi.fn() }));
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('xterm-char-measure-element') ? 15 : height;
+    });
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('xterm-char-measure-element') ? this.textContent.length * 8 : width;
+    });
+    const pool = await vi.importActual<typeof import('../lib/xtermPool')>('../lib/xtermPool');
+    const ctx = context();
+    const entry = pool.getOrCreateXterm(ctx.tabId);
+    entry.ptyAttached = true;
+    poolMocks.getOrCreateXterm.mockReturnValue(entry);
+    const { terminal } = entry;
+    const writeLines = async () => {
+      pool.receiveXtermData(entry, { id: ctx.tabId, chunk: 'output\r\n'.repeat(60) });
+      pool.flushXtermWrites(ctx.tabId);
+      await new Promise<void>(resolve => terminal.write('', resolve));
+      await flushWork();
+    };
+    const view = render(<TerminalTabBody state={runningState} ctx={ctx} active />);
+    try {
+      const root = terminal.element!;
+      const area = root.querySelector<HTMLElement>('.xterm-scroll-area')!;
+      root.style.padding = '0px';
+      const visibleHeight = parseFloat(root.querySelector<HTMLElement>('.xterm-screen')!.style.height);
+      height = visibleHeight;
+      root.parentElement!.style.cssText = `width: ${width}px; height: ${height}px`;
+      await flushWork();
+      await writeLines();
+      terminal.scrollToLine(7);
+      await flushWork();
+      const rowHeight = height / terminal.rows;
+      const size = [terminal.cols, terminal.rows];
+      const previousBottom = terminal.buffer.active.baseY;
+      api.terminal.resize.mockClear();
+
+      view.rerender(<TerminalTabBody state={runningState} ctx={ctx} active={false} />);
+      height = 0;
+      await writeLines();
+      expect(terminal.buffer.active.viewportY).toBe(7);
+      if (trigger === 'activation') height = visibleHeight;
+      view.rerender(<TerminalTabBody state={runningState} ctx={ctx} active />);
+      await flushWork();
+      if (trigger === 'resize observer') {
+        height = visibleHeight;
+        await notifyResize();
+      }
+
+      expect(terminal.buffer.active.baseY).toBeGreaterThan(previousBottom);
+      expect(parseFloat(area.style.height) - height).toBe(terminal.buffer.active.baseY * rowHeight);
+      expect(terminal.buffer.active.viewportY).toBe(7);
+      expect([terminal.cols, terminal.rows]).toEqual(size);
+      expect(api.terminal.resize).not.toHaveBeenCalled();
+      expect(api.terminal.create).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      pool.disposeXterm(ctx.tabId);
+    }
+  });
+
   it('defers hidden-tab measurements and uses the latest font when activated', async () => {
     const ctx = context();
     const view = render(<TerminalTabBody state={runningState} ctx={ctx} active />);
@@ -431,6 +502,28 @@ describe('TerminalTabBody terminal font preferences', () => {
     expect(entry.terminal.options.fontSize).toBe(24);
     expect(entry.fitSamples.at(-1)).toMatchObject({ fontSize: 24 });
     expect(api.terminal.resize).toHaveBeenLastCalledWith(ctx.tabId, 55, 16);
+  });
+
+  it('resynchronizes the scroll area on tab activation without resizing the PTY', async () => {
+    const ctx = context();
+    const view = render(<TerminalTabBody state={runningState} ctx={ctx} active />);
+    await flushWork();
+    const { terminal } = entries.get(ctx.tabId)!;
+    const { viewport } = terminal._core;
+    viewport.syncScrollArea.mockClear();
+    api.terminal.resize.mockClear();
+
+    view.rerender(<TerminalTabBody state={runningState} ctx={ctx} active={false} />);
+    viewport._lastRecordedViewportHeight = 0;
+    viewport._ignoreNextScrollEvent = true;
+    await notifyResize();
+    expect(viewport.syncScrollArea).not.toHaveBeenCalled();
+
+    view.rerender(<TerminalTabBody state={runningState} ctx={ctx} active />);
+    await flushWork();
+    expect(viewport.syncScrollArea).toHaveBeenCalledExactlyOnceWith(true);
+    expect(viewport._ignoreNextScrollEvent).toBe(false);
+    expect(api.terminal.resize).not.toHaveBeenCalled();
   });
 
   it('does not resize a zero-sized panel and applies its pending font once space returns', async () => {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { classifyError, sanitizeWorktreeErrorSummary } from '../worktree/errorClassifier';
+import { classifyError, sanitizeWorktreeErrorSummary, UNTRUSTED_REPOSITORY_HINT } from '../worktree/errorClassifier';
 
 describe('classifyError', () => {
   it.each([
@@ -33,6 +33,7 @@ describe('classifyError', () => {
       stderr: "fatal: detected dubious ownership in repository at 'C:/Users/foo/repo'",
     });
     expect(err.kind).toBe('dubious-ownership');
+    expect(err.hint).toBe(UNTRUSTED_REPOSITORY_HINT);
   });
 
   it('classifies dubious-ownership via safe.directory mention', () => {
@@ -76,6 +77,37 @@ describe('classifyError', () => {
       stderr: 'The process cannot access the file because it is being used by another process.',
     });
     expect(err.kind).toBe('permission-denied');
+  });
+
+  it.each([
+    `error: unable to read sha1 file of private/report.txt (${'a'.repeat(40)})`,
+    `warning: lazy fetching disabled; some objects may not be available\r\nerror: unable to read sha1 file of private/a b (${'b'.repeat(64)})\r\n`,
+    `fatal: could not fetch ${'c'.repeat(40)} from promisor remote`,
+  ])('explains an unreadable checkout object without exposing paths or object IDs (%#)', (stderr) => {
+    expect(classifyError({ stderr })).toEqual({
+      kind: 'unknown',
+      message: 'Git 无法读取检出所需的对象，请先补全本地仓库再重试',
+      hint: '如果使用了部分克隆，请确认目标分支的文件内容已下载到本地',
+    });
+  });
+
+  it('does not infer missing objects from a lazy fetch warning alone', () => {
+    const stderr = 'warning: lazy fetching disabled; some objects may not be available\nfatal: invalid reference';
+    expect(classifyError({ stderr })).toEqual({
+      kind: 'unknown',
+      message: '操作失败',
+      rawStderr: 'warning: lazy fetching disabled; some objects may not be available fatal: invalid reference',
+    });
+  });
+
+  it('keeps a permission failure ahead of the missing checkout file hint', () => {
+    const stderr = 'error: unable to read sha1 file of report.txt (' + 'a'.repeat(40) + ')\nPermission denied';
+    expect(classifyError({ stderr }).kind).toBe('permission-denied');
+  });
+
+  it('keeps the permission error when access to a promisor remote is denied', () => {
+    const stderr = `Permission denied (publickey).\nfatal: could not fetch ${'d'.repeat(40)} from promisor remote`;
+    expect(classifyError({ stderr }).kind).toBe('permission-denied');
   });
 
   it('falls back to unknown with rawStderr when no rule matches', () => {

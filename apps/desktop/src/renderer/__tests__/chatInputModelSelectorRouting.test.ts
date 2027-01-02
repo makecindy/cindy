@@ -253,6 +253,7 @@ describe('ChatInput model source switching wiring', () => {
     const catalogTargetResolution = guard.indexOf('const targetRouteProviderId =');
     const remoteGuard = guard.indexOf('const hasVerifiedWindows =');
     const legacyPiGuard = guard.indexOf('shouldBlockLegacyRemotePiModelWindowSwitch({');
+    const runningGuard = guard.indexOf('if (remoteHostId && agentStatus.isRunning)');
     const sshHostGuard = guard.indexOf("if (remoteHostId && runtimeAgentKind === 'codex' && !requireDestructiveConfirmation) return true;");
     const zeroUsagePass = guard.indexOf(
       'if (!requireDestructiveConfirmation && (!trustedContextTokens || trustedContextTokens <= 0))',
@@ -274,9 +275,19 @@ describe('ChatInput model source switching wiring', () => {
     expect(legacyPiGuard).toBeGreaterThan(remoteGuard);
     expect(legacyPiGuard).toBeLessThan(zeroUsagePass);
     expect(guard.slice(legacyPiGuard, zeroUsagePass)).toContain('return false;');
+    expect(runningGuard).toBeGreaterThan(legacyPiGuard);
+    expect(runningGuard).toBeLessThan(zeroUsagePass);
+    expect(guard).toMatch(
+      /if \(remoteHostId && agentStatus\.isRunning\) \{\s*toast\.error\(t\('ipcError\.MODEL_SWITCH_TASK_RUNNING'\), \{ duration: 5000 \}\);\s*return false;\s*\}/,
+    );
     expect(sshHostGuard).toBeGreaterThan(-1);
     expect(sshHostGuard).toBeLessThan(catalogTargetResolution);
-    expect(guard).toContain('if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;');
+    expect(guard).toMatch(
+      /if \(remoteHostId && \(!hasVerifiedWindows \|\| !hasVerifiedUsage\)\) \{\s*showUnverifiedWindowReason\(\);\s*return false;\s*\}/,
+    );
+    expect(guard).toContain('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    expect(guard).toContain('ipcError.MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN');
+    expect(guard).toContain('ipcError.MODEL_CONTEXT_USAGE_UNKNOWN');
     expect(remoteGuard).toBeLessThan(remoteBlock);
     const shrinkGate = guard.slice(remoteGuard, remoteBlock);
     expect(shrinkGate).toContain('targetContextWindow >= currentContextWindow');
@@ -337,7 +348,8 @@ describe('ChatInput model source switching wiring', () => {
     );
 
     expect(selectorBlock).toContain('unifiedPanel={unifiedPanelActive}');
-    expect(selectorBlock).toContain('sessionEngineFilter={sessionEngineFilter}');
+    expect(selectorBlock).toContain('sessionEngineFilter={modelPickerSessionEngineFilter}');
+    expect(chatInputSource).toContain('...sessionEngineFilter,');
     expect(selectorBlock).toContain('!sessionId && unifiedPanelActive && onUnifiedDraftSelect');
     expect(selectorBlock).toContain('selectedFavoriteUid={effectiveSelectedFavoriteUid}');
     expect(selectorBlock).toContain('onSessionFavoriteAnchorChange={');
@@ -403,9 +415,9 @@ describe('ChatInput model source switching wiring', () => {
   });
 
   it('passes only the panel-resolved target fast into the cross-engine switch payload', () => {
-    const start = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
+    const start = chatInputSource.indexOf('const performCrossEngineSelect = useCallback(');
     expect(start).toBeGreaterThan(-1);
-    const block = chatInputSource.slice(start, chatInputSource.indexOf('}, [', start));
+    const block = chatInputSource.slice(start, chatInputSource.indexOf('const sessionEngineFilter = useMemo(', start));
     expect(block).toContain('performAgentSwitchRef.current(');
     expect(block).toContain('...(effort ? { effort } : {})');
     expect(block).toContain('...(fast !== undefined ? { fastMode: fast } : {})');
@@ -432,9 +444,9 @@ describe('ChatInput model source switching wiring', () => {
   });
 
   it('records the session favorite anchor from the transaction payload, only on success', () => {
-    const start = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
+    const start = chatInputSource.indexOf('const performCrossEngineSelect = useCallback(');
     expect(start).toBeGreaterThan(-1);
-    const block = chatInputSource.slice(start, chatInputSource.indexOf('}, [', start));
+    const block = chatInputSource.slice(start, chatInputSource.indexOf('const sessionEngineFilter = useMemo(', start));
     expect(block).toContain('favoriteUid = null,');
     expect(block).toContain('if (applied) {');
     expect(block).toContain('setSessionFavoriteAnchor(');
@@ -449,11 +461,11 @@ describe('ChatInput model source switching wiring', () => {
   });
 
   it('never uses the normalized row id as a send / memory id', () => {
-    const filterStart = chatInputSource.indexOf('const sessionEngineFilter = useMemo(');
+    const filterStart = chatInputSource.indexOf('const performCrossEngineSelect = useCallback(');
     expect(filterStart).toBeGreaterThan(-1);
     const filterBlock = chatInputSource.slice(
       filterStart,
-      chatInputSource.indexOf('}, [', filterStart),
+      chatInputSource.indexOf('const sessionEngineFilter = useMemo(', filterStart),
     );
     expect(filterBlock).toContain('performAgentSwitchRef.current(');
     expect(filterBlock).toContain('modelId,');

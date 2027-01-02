@@ -93,7 +93,7 @@ function stripReplyComponentMediaSources(text: string): string {
   const parts = splitRichAnswer(text);
   return parts.map((part, index) => {
     const end = parts[index + 1]?.key ?? text.length;
-    if (part.bodyStart === undefined) return text.slice(part.key, end);
+    if (part.kind !== 'rich' || part.bodyStart === undefined) return text.slice(part.key, end);
     return text.slice(part.key, part.bodyStart) + stripMediaFromRichBody(part.source)
       + text.slice(part.bodyStart + part.source.length, end);
   }).join('');
@@ -101,14 +101,44 @@ function stripReplyComponentMediaSources(text: string): string {
 
 export const replyImageLabel = (image: { alt: string }) => image.alt.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&');
 
-export function stripReplyImageLinks(text: string, stripped = new Map<string, string>()): string {
-  for (const { url } of taskImageReferences(text)) {
+export function rewriteReplyTaskImageReferences(
+  text: string,
+  replacements: ReadonlyMap<string, string>,
+  format?: (image: { alt: string; url: string }) => string,
+): string {
+  if (replacements.size === 0) return text;
+  const rewrittenOuter = rewriteTaskImageReferences(text, replacements, format);
+  const parts = splitRichAnswer(rewrittenOuter);
+  if (!parts.some(part => part.kind === 'draft' && part.bodyStart !== undefined)) {
+    return rewrittenOuter;
+  }
+  return parts.map((part, index) => {
+    const end = parts[index + 1]?.key ?? rewrittenOuter.length;
+    if (part.kind !== 'draft' || part.bodyStart === undefined) {
+      return rewrittenOuter.slice(part.key, end);
+    }
+    const rewrittenBody = rewriteTaskImageReferences(part.source, replacements, format);
+    return rewrittenOuter.slice(part.key, part.bodyStart)
+      + rewrittenBody
+      + rewrittenOuter.slice(part.bodyStart + part.source.length, end);
+  }).join('');
+}
+
+function collectPrivateImageUrls(markdown: string, stripped: Map<string, string>): void {
+  for (const { url } of taskImageReferences(markdown)) {
     const target = url.trim();
     if (isPrivateMediaLiteral(target) || (target && !/^(?:[a-z][a-z0-9+.-]*:|[#?])/i.test(target))) {
       stripped.set(url, url);
     }
   }
-  return stripReplyComponentMediaSources(rewriteTaskImageReferences(text, stripped, replyImageLabel));
+}
+
+export function stripReplyImageLinks(text: string, stripped = new Map<string, string>()): string {
+  collectPrivateImageUrls(text, stripped);
+  for (const part of splitRichAnswer(text)) {
+    if (part.kind === 'draft') collectPrivateImageUrls(part.source, stripped);
+  }
+  return stripReplyComponentMediaSources(rewriteReplyTaskImageReferences(text, stripped, replyImageLabel));
 }
 
 function findClosingLinkBracket(text: string, openBracket: number): number {
@@ -180,7 +210,7 @@ export function finalizeInlineAttachmentLinks(
 export function trimGroupReplyText(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const parts = splitRichAnswer(text);
-  const cut = parts.find((part, index) => part.bodyStart !== undefined
+  const cut = parts.find((part, index) => part.kind === 'rich' && part.bodyStart !== undefined
     && part.key < limit && (parts[index + 1]?.key ?? text.length) > limit);
   if (cut?.bodyStart === undefined) return stripDanglingBotGroupAttachmentLinkTail(text.slice(0, limit));
   const bodyEnd = cut.bodyStart + cut.source.trimEnd().length;

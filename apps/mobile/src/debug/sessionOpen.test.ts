@@ -248,3 +248,76 @@ it('uses both insets and a viewport-relative minimum for very tall reply rows', 
   rect.bottom = 132;
   expect(measuredMessageRowVisible(state, 'reply', 0, viewport, 82, 153, 5)).toBe(false);
 });
+
+it.each(['settled', 'covered', 'detached'] as const)('checks a late layout without another scroll event (%s)', async state => {
+  vi.useFakeTimers();
+  vi.stubGlobal('requestAnimationFrame', (cb: () => void) => setTimeout(cb, 16));
+  vi.stubGlobal('cancelAnimationFrame', clearTimeout);
+  const events: unknown[] = [];
+  setMobileDebugSink((_level, _scope, [event, fields]) => {
+    if (event === 'session open') events.push(fields);
+  });
+  let dispose: (() => void) | undefined;
+  try {
+    startSessionOpen({ deviceId: 'a', sessionId: 's' });
+    const receipt = {};
+    const trace = sessionOpenFor('a', 's')!;
+    trace.request()!.response();
+    trace.published(receipt);
+    let exposed = false;
+    const measure = vi.fn(() => exposed);
+    dispose = observeSessionTail('a', 's', 'tail', receipt, new MessageListVisibility(), { measure });
+    await vi.advanceTimersByTimeAsync(16);
+    expect(events).toHaveLength(1);
+    if (state === 'detached') dispose?.();
+    exposed = state !== 'covered';
+    await vi.advanceTimersByTimeAsync(1000);
+    if (state === 'settled') expect(events.at(-1)).toMatchObject({ stage: 'latest', elapsedMs: 32, measuredWithoutToken: true });
+    else expect(events).toHaveLength(1);
+    expect(measure.mock.calls.length).toBeLessThanOrEqual(state === 'detached' ? 1 : 3);
+  } finally {
+    dispose?.();
+    sessionOpenFor('a', 's')?.leave();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setMobileDebugSink(undefined);
+  }
+});
+
+it.each([true, false])('records whether a link open was observed by the latest frame (opened=%s)', opened => {
+  const events: unknown[] = [];
+  setMobileDebugSink((_level, _scope, [event, fields]) => { if (event === 'session open') events.push(fields); });
+  const target = { deviceId: 'private-host', sessionId: 'private-session' };
+  try {
+    startSessionOpen(target);
+    const trace = sessionOpenFor(target.deviceId, target.sessionId)!;
+    if (opened) trace.linkOpened();
+    const receipt = {};
+    trace.request()!.response();
+    trace.published(receipt);
+    trace.shown(receipt);
+    trace.linkOpened();
+    expect(events).toHaveLength(3);
+    if (opened) {
+      expect(events.at(-1)).toHaveProperty('linkOpenAtMs');
+      expect(events.at(-1)).not.toHaveProperty('linkPendingAtLatest');
+    } else {
+      expect(events.at(-1)).toMatchObject({ stage: 'latest', linkPendingAtLatest: true });
+      expect(events.at(-1)).not.toHaveProperty('linkOpenAtMs');
+    }
+  } finally { setMobileDebugSink(undefined); }
+});
+
+it.each([true, false])('records a pending link on exit only without an open callback (opened=%s)', opened => {
+  const events: unknown[] = [];
+  setMobileDebugSink((_level, _scope, [event, fields]) => { if (event === 'session open') events.push(fields); });
+  try {
+    startSessionOpen({ deviceId: 'test-device', sessionId: 'test-view' });
+    const trace = sessionOpenFor('test-device', 'test-view')!;
+    if (opened) trace.linkOpened();
+    trace.leave();
+    expect(events.at(-1)).toMatchObject({ stage: 'left' });
+    if (opened) expect(events.at(-1)).not.toHaveProperty('linkPendingAtLeft');
+    else expect(events.at(-1)).toHaveProperty('linkPendingAtLeft', true);
+  } finally { setMobileDebugSink(undefined); }
+});

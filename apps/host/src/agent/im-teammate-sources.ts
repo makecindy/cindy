@@ -98,6 +98,11 @@ export function serializeTeammateChange<T>(run: () => Promise<T>) {
   return next;
 }
 
+export function withConnectionBotLock<T>(id: unknown, run: () => Promise<T>) {
+  const botId = isBotImConnectionId(id) ? readBotImConnection(id)?.botId : null;
+  return withBotProfileLocks(botId ? [botId] : [], run);
+}
+
 export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () => void, assertWriter: () => void, assertDelivery = assertWriter) {
   const account = captureImOwnerDatabase();
   const check = () => { assertDelivery(); account.assertOwner(); };
@@ -137,7 +142,7 @@ export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () 
     readSecret: key => { check(); return runtime.readSecret(key); },
     secretKeyPrefix: secretKeyPrefixFor,
     listKnownGroups: row => row.channel === 'telegram' && row.botContextId ? listTelegramKnownGroups(row.botContextId) : Promise.resolve([]),
-    withBotLock: (id, run) => withBotProfileLocks([id], run),
+    withBotLock: (_id, run) => run(),
   };
   const removal: ConnectionRemovalDeps = {
     log, listPayload, read: connections.readRecord, assertCurrent: write, assertWritable: write, assertCommittedOwner: check,
@@ -402,7 +407,7 @@ export function captureRegionalLive(name: string, payload: unknown, runtime: Tea
       };
     },
     async run() {
-      const refresh = () => { if (target) expected = readBotImConnection(id) ?? changed(); };
+      const refresh = () => { expected = readBotImConnection(id) ?? changed(); };
       refresh();
       check();
       if (discord) return core.listDiscordChannels(id);
@@ -415,7 +420,8 @@ export function captureRegionalLive(name: string, payload: unknown, runtime: Tea
         return core.listGroups(id, receipt);
       });
       if (!edit) return previous;
-      return serializeTeammateChange(async () => {
+      return withConnectionBotLock(id, () => serializeTeammateChange(async () => {
+        refresh();
         check();
         const live = new Map(listBotImConnections().map(row => [row.id, runtime.live(row.id)]));
         const update = createBotImConnectionAdd({ ...connections,
@@ -437,7 +443,7 @@ export function captureRegionalLive(name: string, payload: unknown, runtime: Tea
           revision = published ?? changed();
           receipt();
         });
-      });
+      }));
     },
   };
 }

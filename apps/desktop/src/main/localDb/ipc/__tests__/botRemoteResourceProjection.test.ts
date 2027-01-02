@@ -55,6 +55,24 @@ describe('bot remote resource projection', () => {
     });
   });
 
+  it('carries main and topic counts separately without touching the main chat fields', () => {
+    const main = { ...source, lastReplyAt: 1_725_000_000_000, lastReadAt: 1_724_000_000_000, unreadCount: 2 };
+    const before = botRemoteCollectionItemFromSource({ ...main, topicUnreadCount: 0, topicPreview: null, topicTimestamp: null });
+    const after = botRemoteCollectionItemFromSource({ ...main, topicUnreadCount: 3, topicPreview: 'Topic reply', topicTimestamp: 1_726_000_000_000 });
+    expect(before.display).toMatchObject({ unreadCount: 2, topicUnreadCount: 0 });
+    expect(before.display).not.toHaveProperty('topicPreview');
+    expect(before.display).not.toHaveProperty('topicTimestamp');
+    expect(after.display).toEqual({ ...before.display, topicUnreadCount: 3, topicPreview: 'Topic reply', topicTimestamp: 1_726_000_000_000 });
+    expect(after.display).toMatchObject({ preview: 'The mobile flow is ready.', timestamp: 1_725_000_000_100,
+      lastReplyAt: 1_725_000_000_000, lastReadAt: 1_724_000_000_000 });
+    const revisions = [before, after,
+      botRemoteCollectionItemFromSource({ ...main, topicUnreadCount: 3, topicPreview: 'Edited', topicTimestamp: 1_726_000_000_000 }),
+      botRemoteCollectionItemFromSource({ ...main, topicUnreadCount: 3, topicPreview: 'Topic reply', topicTimestamp: 1_726_000_000_001 }),
+      botRemoteCollectionItemFromSource({ ...main, unreadCount: 1, topicUnreadCount: 0 })].map(item => item.revision);
+    expect(new Set(revisions).size).toBe(5);
+    expect(botRemoteCollectionItemFromSource(source).display).not.toHaveProperty('topicUnreadCount');
+  });
+
   it('links the open tasks a teammate looks after and revises the row when they change', () => {
     const before = botRemoteCollectionItemFromSource(source);
     const after = botRemoteCollectionItemFromSource({ ...source, followingSessionIds: ['task-a', 'task-b'] });

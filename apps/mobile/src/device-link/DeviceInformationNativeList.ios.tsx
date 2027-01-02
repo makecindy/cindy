@@ -30,9 +30,11 @@ import {
   lineLimit,
   listRowBackground,
   listRowInsets,
+  listSectionMargins,
   listSectionSpacing,
   listStyle,
   monospacedDigit,
+  padding,
   pickerStyle,
   refreshable,
   scrollContentBackground,
@@ -42,11 +44,20 @@ import {
   tint,
   truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
+import { Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '@/theme';
 import { iconSize, spacing } from '@/theme/tokens';
 import type { DeviceInformationNativeListProps } from './DeviceInformationNativeList.types';
 import type { MobilePeerUpdatePolicyPatch, PeerUpdateEntry } from './peerAppUpdateStore';
+
+const sectionMargins = [listSectionMargins({ edges: 'horizontal', length: spacing.lg })];
+const cardInset = Number.parseInt(String(Platform.Version), 10) >= 26 ? spacing.md : 0;
+const cardSectionMargins = [listSectionMargins({ edges: 'horizontal', length: spacing.lg - cardInset })];
+const cardRow = [
+  listRowBackground('transparent'),
+  listRowInsets({ top: spacing.xs, bottom: spacing.xs, leading: cardInset, trailing: cardInset }),
+];
 
 export function DeviceInformationNativeList({
   glyph,
@@ -177,6 +188,7 @@ export function DeviceInformationNativeList({
   ) : undefined;
   const powerActionsSection = powerActions || powerActionsFooter ? (
     <Section
+      modifiers={sectionMargins}
       footer={powerActionsFooter ? (
         <Text testID="deviceInformation.power.feedback">{powerActionsFooter}</Text>
       ) : undefined}
@@ -201,11 +213,11 @@ export function DeviceInformationNativeList({
         ]}
         testID="deviceInformation.list"
       >
-        <Section>
+        <Section modifiers={cardSectionMargins}>
           <HStack
             spacing={spacing.lg}
             alignment="center"
-            modifiers={[...clearRow, frame({ maxWidth: Infinity, alignment: 'leading' })]}
+            modifiers={[...cardRow, frame({ maxWidth: Infinity, alignment: 'leading' })]}
             testID="deviceInformation.hero"
           >
             <RNHostView matchContents>{glyph}</RNHostView>
@@ -240,6 +252,7 @@ export function DeviceInformationNativeList({
 
         {update ? (
           <Section
+            modifiers={sectionMargins}
             header={(
               <HStack alignment="center">
                 <Text>{t('devices.management.peerUpdate.sectionTitle')}</Text>
@@ -341,8 +354,8 @@ export function DeviceInformationNativeList({
         ) : null}
 
         {agentNetUpgrade ? (
-          <Section>
-            <VStack modifiers={clearRow}>
+          <Section modifiers={cardSectionMargins}>
+            <VStack modifiers={cardRow}>
               <RNHostView matchContents={{ vertical: true }}>{agentNetUpgrade}</RNHostView>
             </VStack>
           </Section>
@@ -350,6 +363,7 @@ export function DeviceInformationNativeList({
 
         {remoteControl ? (
           <Section
+            modifiers={sectionMargins}
             footer={remoteControlFooter ? (
               <Text testID="deviceInformation.control.feedback">{remoteControlFooter}</Text>
             ) : undefined}
@@ -363,14 +377,17 @@ export function DeviceInformationNativeList({
         {powerActionsPlacement === 'top' ? powerActionsSection : null}
 
         {liveStatus ? (
-          <Section title={t('devices.management.liveStatus.sectionTitle')}>
-            <VStack modifiers={clearRow}>
+          <Section
+            modifiers={cardSectionMargins}
+            header={<Text modifiers={[padding({ leading: cardInset })]}>{t('devices.management.liveStatus.sectionTitle')}</Text>}
+          >
+            <VStack modifiers={cardRow}>
               <RNHostView matchContents={{ vertical: true }}>{liveStatus}</RNHostView>
             </VStack>
           </Section>
         ) : null}
 
-        <Section title={t('devices.management.systemSection')}>
+        <Section modifiers={sectionMargins} title={t('devices.management.systemSection')}>
           <AppVersionRow {...appVersion} entry={versionEntry} />
           {fields.map(({ key, label, value }) => (
             <LabeledContent key={key} label={label} testID={`deviceInformation.field.${key}`}>
@@ -388,7 +405,7 @@ export function DeviceInformationNativeList({
         </Section>
 
         {(onOpenRemoteTerminal || onImportSessions || onOpenProviderShares || onOpenMcpServers) ? (
-          <Section title={t('devices.management.manageSection')}>
+          <Section modifiers={sectionMargins} title={t('devices.management.manageSection')}>
             {onOpenRemoteTerminal ? (
               <ManageRow
                 colors={colors}
@@ -434,7 +451,7 @@ export function DeviceInformationNativeList({
 
         {powerActionsPlacement !== 'top' ? powerActionsSection : null}
 
-        <Section>
+        <Section modifiers={sectionMargins}>
           {onEditIcon ? (
             <ManageRow
               colors={colors}
@@ -455,7 +472,7 @@ export function DeviceInformationNativeList({
           />
         </Section>
 
-        <Section>
+        <Section modifiers={sectionMargins}>
           <ManageRow
             chevron={false}
             colors={colors}

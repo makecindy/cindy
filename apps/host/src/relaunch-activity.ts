@@ -18,6 +18,40 @@ export interface HostRelaunchActivityDeps {
   readonly logInfo?: (message: string, fields: { reasons: string[] }) => void;
 }
 
+export interface HostWithoutAgentGraphState {
+  readonly startupSettled: boolean;
+  readonly shuttingDown: boolean;
+  readonly hasAgentGraph: boolean;
+  readonly ensureRuntimeInFlight: boolean;
+  readonly guestAdoptionBusy: boolean;
+  readonly localRuntimePending: boolean;
+  readonly boundaryPending: boolean;
+  readonly accountSwitchBusy: boolean;
+  readonly loginCommitSealed: boolean;
+  readonly invalidating: boolean;
+  readonly logoutInFlight: boolean;
+  readonly authRefreshInFlight: boolean;
+  readonly startupRetryInFlight: boolean;
+  readonly deletionBusy?: boolean;
+}
+
+export function isSettledWithoutAgentGraph(state: HostWithoutAgentGraphState): boolean {
+  return !state.hasAgentGraph
+    && state.startupSettled
+    && !state.shuttingDown
+    && !state.ensureRuntimeInFlight
+    && !state.guestAdoptionBusy
+    && !state.localRuntimePending
+    && !state.boundaryPending
+    && !state.accountSwitchBusy
+    && !state.loginCommitSealed
+    && !state.invalidating
+    && !state.logoutInFlight
+    && !state.authRefreshInFlight
+    && !state.startupRetryInFlight
+    && state.deletionBusy !== true;
+}
+
 export interface HostRelaunchBlockingSummary {
   busy: boolean;
   categories: RelaunchActivityCategory[];

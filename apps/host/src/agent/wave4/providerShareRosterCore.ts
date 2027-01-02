@@ -1,5 +1,6 @@
 import type { ProviderShareOwned } from '@cindy/device-link';
 import { isIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
+import { providerShareRosterMemberStatus } from '../../../../desktop/src/shared/providerShare.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { ProviderShareRosterSnapshot }
   from '../../../../desktop/src/main/host-window-adapters/providerShareRosterSaveCore.js';
@@ -56,7 +57,7 @@ export function createShareRoster(sources: ShareRosterSources) {
         generation,
         rows: mine.flatMap(share => share.members.map(member => ({
           shareId: share.shareId, memberId: member.memberId, displayName: member.displayName,
-          note: Object.hasOwn(notes, member.memberId) ? notes[member.memberId] : '', status: member.status,
+          note: Object.hasOwn(notes, member.memberId) ? notes[member.memberId] : '', status: providerShareRosterMemberStatus(member),
         }))),
         membership: JSON.stringify(mine.map(share => ({
           shareId: share.shareId, members: share.members.map(member => [member.memberId, member.joinedAt]),

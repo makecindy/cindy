@@ -13,10 +13,14 @@ vi.mock('../AuthContext', () => ({ useAuth: () => ({
 const update: PluginReviewUpdate = { pluginId: 'plugin', key: 'approval', releaseId: 'release',
   version: '1.0.0', sha256: 'a'.repeat(64), revision: 'revision', status: 'approved', decidedAt: 'time', unread: true };
 function Probe() {
-  const { updates, refresh, markRead } = usePluginReviewUpdates();
+  const { updates, feedback, feedbackReady, refresh, markRead, readFeedback } = usePluginReviewUpdates();
   return <><output>{updates.filter(item => item.unread).map(item => item.key).join(',')}</output>
-    <button onClick={() => void refresh()}>refresh</button>
-    <button onClick={() => void markRead('plugin', 'approval')}>read result</button></>;
+    <span data-testid="feedback">{feedback.map(item => `${item.pluginId}:${item.kind}`).join(',')}</span>
+    <span data-testid="feedback-ready">{String(feedbackReady)}</span>
+    <button onClick={() => void refresh(true)}>refresh</button>
+    <button onClick={() => void refresh()}>page refresh</button>
+    <button onClick={() => void markRead('plugin', 'approval')}>read result</button>
+    <button onClick={() => void readFeedback('plugin', 'review')}>enter plugin</button></>;
 }
 const app = () => <PluginReviewUpdatesProvider><Probe /></PluginReviewUpdatesProvider>;
 beforeEach(() => {
@@ -122,5 +126,106 @@ describe('in-app review result indicators', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(harness.read).toHaveBeenCalledTimes(3);
     expect(harness.mark).not.toHaveBeenCalled();
+  });
+  it('clears a plugin feedback dot immediately on entry without waiting for per-item reading', async () => {
+    const rev1 = '11111111-1111-4111-8111-111111111111';
+    const rev2 = '22222222-2222-4222-8222-222222222222';
+    const feedback = vi.fn().mockResolvedValue([{ pluginId: 'plugin', id: 'r1', kind: 'review', revision: rev1 }]);
+    let finishWrite!: (ok: boolean) => void;
+    const writeFeedback = vi.fn().mockImplementation(() => new Promise<boolean>(resolve => { finishWrite = resolve; }));
+    Object.assign(window.electronAPI, { pluginMarket: { feedback, writeFeedback } });
+    render(app());
+    await waitFor(() => expect(screen.getByTestId('feedback').textContent).toBe('plugin:review'));
+    fireEvent.click(screen.getByText('enter plugin'));
+    expect(screen.getByTestId('feedback').textContent).toBe('');
+    expect(writeFeedback).toHaveBeenCalledWith(null, { action: 'read', pluginId: 'plugin', kind: 'review' });
+    await act(async () => { finishWrite(true); });
+    feedback.mockResolvedValueOnce([{ pluginId: 'plugin', id: 'r2', kind: 'review', revision: rev2 }]);
+    fireEvent.click(screen.getByText('refresh'));
+    await waitFor(() => expect(screen.getByTestId('feedback').textContent).toBe('plugin:review'));
+  });
+  it('restores the green dot and invalidates watch stamp if writeFeedback fails', async () => {
+    const rev1 = '33333333-3333-4333-8333-333333333333';
+    const stamp = 'a'.repeat(64);
+    const feedback = vi.fn().mockResolvedValue([{ pluginId: 'plugin', id: 'r1', kind: 'review', revision: rev1, stamp }]);
+    const writeFeedback = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(true);
+    Object.assign(window.electronAPI, { pluginMarket: { feedback, writeFeedback } });
+    render(app());
+    await waitFor(() => expect(screen.getByTestId('feedback').textContent).toBe('plugin:review'));
+    fireEvent.click(screen.getByText('enter plugin'));
+    await waitFor(() => expect(writeFeedback).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId('feedback').textContent).toBe('plugin:review'));
+    fireEvent.click(screen.getByText('refresh'));
+    await waitFor(() => expect(feedback).toHaveBeenLastCalledWith(null, [], { watch: '-' }));
+  });
+  it('marks feedbackReady after a failed initial inbox request so later polls do not clear post-entry dots', async () => {
+    const rev = '44444444-4444-4444-8444-444444444444';
+    const feedback = vi.fn().mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([{ pluginId: 'plugin', id: 'r1', kind: 'reply', revision: rev }]);
+    Object.assign(window.electronAPI, { pluginMarket: { feedback, writeFeedback: vi.fn() } });
+    render(app());
+    await waitFor(() => expect(screen.getByTestId('feedback-ready').textContent).toBe('true'));
+    expect(screen.getByTestId('feedback').textContent).toBe('');
+    fireEvent.click(screen.getByText('refresh'));
+    await waitFor(() => expect(screen.getByTestId('feedback').textContent).toBe('plugin:reply'));
+    expect(screen.getByTestId('feedback-ready').textContent).toBe('true');
+  });
+  describe('when the feedback inbox keeps failing', () => {
+    const setup = async () => {
+      vi.useFakeTimers();
+      const feedback = vi.fn().mockRejectedValue(new Error('[INTERNAL] Plugin market operation failed'));
+      Object.assign(window.electronAPI, { pluginMarket: { feedback, writeFeedback: vi.fn() } });
+      const view = render(app());
+      await act(async () => {});
+      expect(feedback).toHaveBeenCalledTimes(1);
+      return { feedback, view };
+    };
+    const minutes = (count: number) => act(async () => { await vi.advanceTimersByTimeAsync(count * 60_000); });
+    const focus = () => act(async () => { window.dispatchEvent(new Event('focus')); });
+    it('backs off up to 15 minutes without slowing review result polling', async () => {
+      const { feedback } = await setup();
+      const requestedAt: number[] = [];
+      for (let minute = 1; minute <= 60; minute++) {
+        const before = feedback.mock.calls.length;
+        await minutes(1);
+        if (feedback.mock.calls.length > before) requestedAt.push(minute);
+      }
+      expect(requestedAt).toEqual([1, 3, 7, 15, 30, 45, 60]);
+      expect(harness.read).toHaveBeenCalledTimes(61);
+    });
+    it('does not let focus, showing the window or an automatic page refresh bypass the backoff', async () => {
+      const { feedback } = await setup();
+      await minutes(1);
+      expect(feedback).toHaveBeenCalledTimes(2);
+      await focus();
+      await act(async () => { harness.windowHidden?.(true); });
+      await act(async () => { harness.windowHidden?.(false); });
+      const reads = harness.read.mock.calls.length;
+      await act(async () => { fireEvent.click(screen.getByText('page refresh')); });
+      expect(harness.read).toHaveBeenCalledTimes(reads + 1);
+      expect(feedback).toHaveBeenCalledTimes(2);
+    });
+    it('retries at once on an explicit refresh and polls every minute again after a success', async () => {
+      const { feedback } = await setup();
+      await minutes(3);
+      expect(feedback).toHaveBeenCalledTimes(3);
+      feedback.mockResolvedValue([]);
+      await act(async () => { fireEvent.click(screen.getByText('refresh')); });
+      expect(feedback).toHaveBeenCalledTimes(4);
+      await minutes(2);
+      expect(feedback).toHaveBeenCalledTimes(6);
+    });
+    it.each(['online', 'account switch'])('starts over after %s', async trigger => {
+      const { feedback, view } = await setup();
+      await minutes(3);
+      expect(feedback).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        if (trigger === 'online') window.dispatchEvent(new Event('online'));
+        else { harness.owner = 'B'; harness.generation++; view.rerender(app()); }
+      });
+      expect(feedback).toHaveBeenCalledTimes(4);
+      await minutes(1);
+      expect(feedback).toHaveBeenCalledTimes(5);
+    });
   });
 });

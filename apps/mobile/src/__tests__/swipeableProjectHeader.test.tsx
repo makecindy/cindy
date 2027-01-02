@@ -41,7 +41,7 @@ vi.mock("react-native", async () => {
 vi.mock("react-native-reanimated", async () => {
   const { View } = await import("react-native");
   return {
-    default: { View },
+    default: { View, createAnimatedComponent: (component: unknown) => component },
     useAnimatedStyle: (factory: () => unknown) => factory(),
     interpolate: () => 1,
   };

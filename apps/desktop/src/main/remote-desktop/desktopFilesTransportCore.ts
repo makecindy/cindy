@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import {
   DESKTOP_FILE_CHUNK, DESKTOP_FILE_STREAM_CHUNK, DESKTOP_FILE_WINDOW, type DesktopFileAction, type DesktopFilePoint, type DesktopFileRequest,
-  desktopFilePage, desktopFilesNeedDirect, parseDesktopFilePage, type DesktopFileEntry, type DesktopInput,
+  desktopFilePage, desktopFilesNeedDirect, parseDesktopFileEntries, parseDesktopFilePage, type DesktopFileEntry, type DesktopInput,
 } from '@cindy/device-link';
-import { DesktopFileSink, DesktopFileSource, fileBytes, type CheckTransfer } from './desktopFilesCore.js';
+import { DesktopFileSink, DesktopFileSource, fileBytes, type CheckTransfer, type TransferActivity } from './desktopFilesCore.js';
 import type { DropTarget } from './desktopDropTargetCore.js';
 import { DesktopFileReceiver, transferBlocks } from './desktopFileWindowCore.js';
 import { fileClipboard, type FileClipboardPort } from './fileClipboardCore.js';
@@ -17,12 +17,19 @@ type Session = {
   peer: string;
   stream: boolean;
   direct: boolean;
-  manifest?: { entries: DesktopFileEntry[]; target?: string };
+  manifest?: {
+    entries: DesktopFileEntry[];
+    names: Set<string>;
+    directories: Set<string>;
+    bytes: number;
+    target?: string;
+  };
   drag: boolean;
   inflight: number;
   committing?: boolean;
   receiver?: DesktopFileReceiver;
   source?: DesktopFileSource;
+  listedUpTo?: number;
   sink?: DesktopFileSink;
   version?: string;
   explorer?: ExplorerView;
@@ -117,17 +124,28 @@ export class DesktopFileHost {
     this.timer = setTimeout(() => this.reset(), session.stream && session.drag ? FILE_RESUME_MS : 60_000).unref();
   }
 
-  private async openSink(session: Session, entries: DesktopFileEntry[], target: string | undefined, check: CheckTransfer) {
-    const sink = await DesktopFileSink.create(entries, check, target, session.stream, session.direct);
+  private async openSink(session: Session, entries: DesktopFileEntry[], target: string | undefined, check: CheckTransfer, onActivity?: TransferActivity) {
+    const sink = await DesktopFileSink.create(entries, check, target, session.stream, session.direct, onActivity);
     try { check(); } catch (error) { await sink.discard(); throw error; }
     session.sink = sink;
     if (session.stream) session.receiver = new DesktopFileReceiver(sink);
   }
 
-  async handle(request: DesktopFileRequest, current: () => boolean, input: Input, peer = '', display = '', directPath: () => boolean = () => false) {
+  async handle(
+    request: DesktopFileRequest,
+    current: () => boolean,
+    input: Input,
+    peer = '',
+    display = '',
+    directPath: () => boolean = () => false,
+    onActivity?: TransferActivity,
+  ) {
     const direct = request.direct === true;
     const cleanup = request.action === 'pause' || request.action === 'cancel';
     const revision = this.revision;
+    const reportActivity: TransferActivity | undefined = onActivity
+      ? (stage = 'commit') => onActivity(stage, () => revision === this.revision)
+      : undefined;
     const check = () => {
       if (revision !== this.revision || !current()) throw new Error('DESKTOP_LEASE_EXPIRED');
       if (direct && !cleanup && request.action !== 'commit' && !directPath()) throw new Error('DESKTOP_FILE_DIRECT_REQUIRED');
@@ -154,11 +172,12 @@ export class DesktopFileHost {
       }
       if (saved.direct !== direct || saved.manifest) throw new Error('CLIPBOARD_EXPIRED');
       if (session && saved !== session) throw new Error('DESKTOP_CLIPBOARD_BUSY');
+      reportActivity?.('pending');
       this.busy = true;
       try {
         await saved.receiver?.idle();
-        if (saved.source) await saved.source.verify(check);
-        if (saved.sink) await saved.sink.verify(check);
+        if (saved.source) await saved.source.verify(check, reportActivity);
+        if (saved.sink) await saved.sink.verify(check, reportActivity);
         check();
         if (saved !== this.held && saved !== this.session) throw new Error('CLIPBOARD_EXPIRED');
         if (this.held === saved) {
@@ -167,6 +186,7 @@ export class DesktopFileHost {
         }
         this.session = { ...saved, lease, receiver: saved.sink && new DesktopFileReceiver(saved.sink) };
         this.arm(this.session);
+        reportActivity?.('commit');
         return { offset: saved.sink?.offset ?? 0 };
       } finally {
         this.busy = false;
@@ -177,8 +197,14 @@ export class DesktopFileHost {
           session.peer !== peer || stream !== session.stream || (!cleanup && session.direct !== direct)) throw new Error('CLIPBOARD_EXPIRED');
     } else if (session) throw new Error('DESKTOP_CLIPBOARD_BUSY');
     if (session && action === 'list' && session.source && direct) {
+      const page = desktopFilePage(session.source.entries, request.index);
+      const nextEnd = request.index + page.entries.length;
+      if (nextEnd > (session.listedUpTo ?? 0)) {
+        session.listedUpTo = nextEnd;
+        reportActivity?.();
+      }
       this.arm(session);
-      return desktopFilePage(session.source.entries, request.index);
+      return page;
     }
     if (session && (action === 'read' || action === 'write')) {
       this.arm(session);
@@ -186,14 +212,17 @@ export class DesktopFileHost {
       session.inflight++;
       try {
         if (action === 'read' && session.source) {
-          const data = await session.source.read(request.offset, check, stream ? DESKTOP_FILE_STREAM_CHUNK : DESKTOP_FILE_CHUNK);
+          const data = await session.source.read(request.offset, check, stream ? DESKTOP_FILE_STREAM_CHUNK : DESKTOP_FILE_CHUNK, reportActivity);
           check();
           return { data };
         }
         if (action === 'write' && session.sink) {
-          if (session.receiver) return { offset: await session.receiver.write(request.offset, request.data, check) };
+          if (session.receiver) {
+            return { offset: await session.receiver.write(request.offset, request.data, check, reportActivity) };
+          }
           if (session.inflight !== 1) throw new Error('DESKTOP_CLIPBOARD_BUSY');
-          await session.sink.write(request.offset, request.data, check);
+          await session.sink.write(request.offset, request.data, check, reportActivity);
+          check();
           return { offset: session.sink.offset };
         }
         throw new Error('INVALID_REQUEST');
@@ -210,6 +239,8 @@ export class DesktopFileHost {
       if (action === 'begin') {
         const point = request.point;
         if (point && !this.dropTarget) throw new Error('DESKTOP_DROP_TARGET');
+        if (!request.more) parseDesktopFileEntries(request.entries, stream && direct);
+        reportActivity?.('pending');
         const version = point ? undefined : (await this.board({}, check)).version;
         check();
         const explorer = point ? undefined : await this.explorer?.(display, 'paste') ?? undefined;
@@ -218,22 +249,57 @@ export class DesktopFileHost {
         check();
         if (point && !target) throw new Error('DESKTOP_DROP_TARGET');
         const next: Session = { lease, peer, stream, direct, drag: !!point, explorer, version, id: randomUUID(), inflight: 0 };
-        if (request.more) next.manifest = { entries: request.entries, target };
-        else await this.openSink(next, request.entries, target, check);
+        if (request.more) {
+          const names = new Set<string>();
+          const directories = new Set<string>();
+          let bytes = 0;
+          for (const entry of request.entries) {
+            names.add(entry.path.normalize('NFC').toLowerCase());
+            if (entry.size === null) directories.add(entry.path);
+            else bytes += entry.size;
+          }
+          next.manifest = { entries: [...request.entries], names, directories, bytes, target };
+          reportActivity?.('commit');
+        }
+        else await this.openSink(next, request.entries, target, check, reportActivity);
         this.session = next;
         return { id: next.id };
       }
       if (action === 'append' && session?.manifest && direct) {
-        const { entries, target } = session.manifest;
+        const { entries, names, directories, target } = session.manifest;
         if (entries.length !== request.index) throw new Error('INVALID_REQUEST');
+        let nextBytes = session.manifest.bytes;
+        const pageNames = new Set<string>();
+        const pageDirs = new Set<string>();
+        for (const entry of request.entries) {
+          if (entry.size !== null) {
+            nextBytes += entry.size;
+            if (!Number.isSafeInteger(nextBytes)) throw new Error('INVALID_REQUEST');
+          }
+          const key = entry.path.normalize('NFC').toLowerCase();
+          const slash = entry.path.lastIndexOf('/');
+          const parent = slash > 0 ? entry.path.slice(0, slash) : '';
+          if (names.has(key) || pageNames.has(key) || (parent && !directories.has(parent) && !pageDirs.has(parent))) {
+            throw new Error('INVALID_REQUEST');
+          }
+          pageNames.add(key);
+          if (entry.size === null) pageDirs.add(entry.path);
+        }
+        for (const key of pageNames) names.add(key);
+        for (const dir of pageDirs) directories.add(dir);
+        session.manifest.bytes = nextBytes;
         entries.push(...request.entries);
         if (!request.more) {
-          await this.openSink(session, entries, target, check);
+          reportActivity?.('pending');
+          await this.openSink(session, entries, target, check, reportActivity);
           session.manifest = undefined;
+        } else {
+          reportActivity?.();
         }
         return { index: entries.length };
       }
       if (action === 'offer') {
+        reportActivity?.('pending');
         if (request.drag) {
           await send([{ kind: 'key', code: 'Escape', down: true },
             { kind: 'key', code: 'Escape', down: false }, { kind: 'release' }]);
@@ -253,9 +319,12 @@ export class DesktopFileHost {
           if (!before) throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
           paths = await readCopiedFiles(this.board, before.version, check);
         }
-        if (!paths.length) return { files: false };
+        if (!paths.length) {
+          reportActivity?.('commit');
+          return { files: false };
+        }
         const canExtend = stream && request.allowDirect === true && directPath();
-        const source = await DesktopFileSource.prepare(paths, check, canExtend);
+        const source = await DesktopFileSource.prepare(paths, check, canExtend, reportActivity);
         check();
         const extended = desktopFilesNeedDirect(source.entries);
         if (extended && !directPath()) throw new Error('DESKTOP_FILE_DIRECT_REQUIRED');
@@ -264,8 +333,13 @@ export class DesktopFileHost {
           await this.board({ paths, version: before.version }, check);
           check();
         }
-        this.session = { lease, peer, stream, direct: extended, drag: request.drag, source, id: randomUUID(), inflight: 0 };
-        return { id: this.session.id, ...(extended ? { direct: true } : {}), ...desktopFilePage(source.entries) };
+        const firstPage = desktopFilePage(source.entries);
+        this.session = {
+          lease, peer, stream, direct: extended, drag: request.drag, source,
+          listedUpTo: firstPage.entries.length, id: randomUUID(), inflight: 0,
+        };
+        reportActivity?.('commit');
+        return { id: this.session.id, ...(extended ? { direct: true } : {}), ...firstPage };
       }
       if (action === 'cancel') {
         await this.reset();
@@ -277,6 +351,7 @@ export class DesktopFileHost {
       }
       if (action !== 'commit' || !session?.sink || session.inflight) throw new Error('INVALID_REQUEST');
       const paths = session.sink.complete();
+      reportActivity?.('pending');
       session.committing = true;
       if (session.explorer) {
         await this.verifyExplorer(session.explorer, display, 'paste', check);
@@ -284,12 +359,12 @@ export class DesktopFileHost {
         check();
         if (latest.version !== session.version) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
         await send([{ kind: 'release' }]);
-        await session.sink.publishDrop(check);
+        await session.sink.publishDrop(check, reportActivity);
       } else if (session.drag) {
-        await session.sink.publishDrop(check);
+        await session.sink.publishDrop(check, reportActivity);
         this.receipt = { id: session.id, peer, expires: Date.now() + FILE_RESUME_MS };
       } else {
-        await session.sink.verify(check);
+        await session.sink.verify(check, reportActivity);
         const written = await this.board({ paths, version: session.version }, check);
         check();
         const latest = await this.board({}, check);
@@ -298,6 +373,7 @@ export class DesktopFileHost {
         session.sink.retain();
       }
       this.session = undefined;
+      reportActivity?.('commit');
       return { ok: true };
     } catch (error) {
       if (revision === this.revision) await this.reset();
@@ -437,7 +513,6 @@ export async function transferViewerFiles(
       try {
         let offset = 0;
         if (resume || attempt) {
-          if (source) await source.verify(check);
           if (sink) await sink.verify(check);
           const reply = await send({ action: 'resume', id: key });
           if (reply.committed === true && source) {
@@ -446,6 +521,7 @@ export async function transferViewerFiles(
           }
           if (typeof reply.offset !== 'number' || !Number.isSafeInteger(reply.offset) ||
               reply.offset < 0 || reply.offset > total) throw new Error('INVALID_REQUEST');
+          if (source) await source.verify(check);
           offset = sink?.offset ?? reply.offset;
         }
         report(total ? offset / total : 0);

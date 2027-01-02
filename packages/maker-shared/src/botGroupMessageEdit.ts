@@ -1,3 +1,4 @@
+import { isBotGroupPluginCard } from './botGroupPluginShare.js';
 import { BOT_GROUP_QUOTE_NAMESPACE, BOT_GROUP_QUOTE_SCHEMA_REVISION } from './botGroupQuote.js';
 import type { BotGroupAssistantDeviceWait, BotGroupMessageView, BotGroupSpeaker } from './botGroupChat.js';
 
@@ -43,6 +44,7 @@ export function hasEditableBotGroupContentBlocks(blocks: readonly BotGroupRawCon
   return blocks.every(block =>
     block.type === 'text'
     || (block.type === 'media' && typeof block.mediaId === 'string' && block.mediaId.length > 0)
+    || isBotGroupPluginCard(block)
     || isQuoteCardBlock(block)
     || isLocalHistoryMetadataCardBlock(block),
   );
@@ -109,14 +111,16 @@ export function buildEditedBotGroupContent(
     return { ok: false, errorCode: 'MESSAGE_TOO_LONG' };
   }
   const quoteBlocks = originalBlocks.filter(isQuoteCardBlock);
+  const pluginBlocks = originalBlocks.filter(isBotGroupPluginCard);
   const mediaBlocks = originalBlocks.filter(block => block.type === 'media');
   const localHistoryBlocks = originalBlocks.filter(isLocalHistoryMetadataCardBlock);
-  if (trimmed.length === 0 && mediaBlocks.length === 0) {
+  if (trimmed.length === 0 && mediaBlocks.length === 0 && pluginBlocks.length === 0) {
     return { ok: false, errorCode: 'EMPTY_MESSAGE' };
   }
   const nextBlocks: BotGroupRawContentBlock[] = [
     ...quoteBlocks,
     ...(trimmed.length > 0 ? [{ type: 'text', text: trimmed }] : []),
+    ...pluginBlocks,
     ...mediaBlocks,
     ...localHistoryBlocks,
   ];

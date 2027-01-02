@@ -12,6 +12,24 @@ import { Tip } from '@/components/ui/tooltip';
 import { usePluginReviews } from './lib/usePluginReviews';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 
+const SPARK_ANGLES = [15, 60, 105, 150, 195, 240, 285, 330] as const;
+
+const MOOD_KEYS: Record<PluginReviewStars, string> = {
+  1: 'settings.ghosts.reviews.mood1',
+  2: 'settings.ghosts.reviews.mood2',
+  3: 'settings.ghosts.reviews.mood3',
+  4: 'settings.ghosts.reviews.mood4',
+  5: 'settings.ghosts.reviews.mood5',
+};
+
+const PROMPT_KEYS: Record<PluginReviewStars, string> = {
+  1: 'settings.ghosts.reviews.prompt1',
+  2: 'settings.ghosts.reviews.prompt2',
+  3: 'settings.ghosts.reviews.prompt3',
+  4: 'settings.ghosts.reviews.prompt4',
+  5: 'settings.ghosts.reviews.prompt5',
+};
+
 function PluginReviewStar({ filled }: { filled: boolean }) {
   return <Star size={23} className="plugin-review-star-icon [@container(max-width:249px)]:size-5"
     fill={filled ? 'currentColor' : 'transparent'} strokeWidth={1.7} />;
@@ -46,7 +64,9 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onPendi
   const [stars, setStars] = useState<PluginReviewStars | 0>(0);
   const [previewStars, setPreviewStars] = useState<PluginReviewStars | null>(null);
   const [pulse, setPulse] = useState(0);
-  const [pulsing, setPulsing] = useState(false);
+  const [popFrom, setPopFrom] = useState(0);
+  const [motionKind, setMotionKind] = useState<'none' | 'rise' | 'drop'>('none');
+  const [moodDir, setMoodDir] = useState<'up' | 'down'>('up');
   const [fiveEntered, setFiveEntered] = useState(false);
   const [text, setText] = useState('');
   const quick = scene !== 'detail';
@@ -60,12 +80,18 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onPendi
   const [showLoading, setShowLoading] = useState(false);
   const dirty = useRef(false);
   const id = useId();
-  const displayedStars = stars === 5 ? stars : previewStars ?? stars;
+  const displayedStars = previewStars ?? stars;
   const editable = !disabled && state.ready && !state.busy && state.canWrite;
   const changed = !state.review || stars !== state.review.stars
     || text !== (state.review.text ?? '') || anonymous !== state.review.anonymous;
   const canSubmit = editable && changed && stars !== 0;
   const submit = canSubmit && stars ? () => state.save(stars, text, anonymous) : undefined;
+  const updatePreview = (next: PluginReviewStars | null) => {
+    const nextDisplayed = next ?? stars;
+    if (nextDisplayed > displayedStars) setMoodDir('up');
+    else if (nextDisplayed < displayedStars) setMoodDir('down');
+    setPreviewStars(next);
+  };
   useLayoutEffect(() => {
     if (!state.busy) onPendingChange?.(submit);
   }, [onPendingChange, state.busy, submit]);
@@ -96,10 +122,20 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onPendi
   const version = state.target?.installedVersion;
   const versionLabel = version ? <span className={cn('truncate tabular-nums', quick
     ? 'ml-auto text-11 text-[var(--text-tertiary)]' : 'text-12 text-[var(--text-secondary)]')} title={`v${version}`}>v{version}</span> : null;
-  const comment = <Textarea textareaRef={commentRef} aria-label={textLabel}
-    placeholder={t(firstReview ? 'settings.ghosts.reviews.howWasIt' : scene === 'share' ? 'settings.ghosts.reviews.sharePrompt'
+  const moodBadge = displayedStars ? <span className="plugin-review-mood-slot">
+    <span key={displayedStars} className={cn('plugin-review-mood', compact ? 'text-11' : 'text-12 font-medium')}
+      data-level={displayedStars === 5 ? 'five' : displayedStars >= 3 ? 'high' : 'low'}
+      data-dir={!reducedMotion ? moodDir : undefined} aria-live="polite">
+      {t(MOOD_KEYS[displayedStars])}
+    </span>
+  </span> : null;
+  const commentPlaceholder = !quick && stars
+    ? t(PROMPT_KEYS[stars])
+    : t(firstReview ? 'settings.ghosts.reviews.howWasIt' : scene === 'share' ? 'settings.ghosts.reviews.sharePrompt'
       : scene === 'uninstall' ? 'settings.ghosts.reviews.uninstallPrompt'
-      : state.review?.text.trim() ? 'settings.ghosts.reviews.experiencePrompt' : 'settings.ghosts.reviews.addExperience')}
+      : state.review?.text.trim() ? 'settings.ghosts.reviews.experiencePrompt' : 'settings.ghosts.reviews.addExperience');
+  const comment = <Textarea textareaRef={commentRef} aria-label={textLabel}
+    placeholder={commentPlaceholder}
     rows={quick ? 2 : 1} maxLength={500} value={text} disabled={!editable} autoFocus={detail.focusText}
     onFocus={firstReview ? () => detail.start?.('text') : undefined}
     onChange={value => { dirty.current = true; setText(value); }}
@@ -146,53 +182,71 @@ export function PluginReviewEditorForm({ state, name, disabled, onSaved, onPendi
     </p> : null}
   </>;
   const ratingRow = <div className={quick ? 'contents' : cn('flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1',
-    detail.start && 'justify-between', expandedDetail && state.review && 'pr-8')}>
+    detail.start && 'justify-between', expandedDetail && state.review && 'pr-8')}
+    data-reduced={reducedMotion || undefined}>
     {quick ? <span className={compact ? 'text-11 text-[var(--text-tertiary)]' : 'text-13 font-medium'}>{t('settings.ghosts.reviews.quick')}</span> : null}
     {expandedDetail ? <h3 className="text-14 font-medium">{t('settings.ghosts.reviews.mine')}</h3> : null}
     <div className={expandedDetail ? 'flex min-w-0 items-center gap-2' : 'contents'}>
-      <div role="radiogroup" aria-required={true} aria-label={t('settings.ghosts.reviews.rating')}
-        className={cn('relative flex shrink-0', compact && '[&_.plugin-review-star-icon]:size-3.5',
-          expandedDetail && '[&_.plugin-review-star-icon]:size-[18px]')}
-        data-reduced={reducedMotion || undefined}
-        data-five-stars={stars === 5 || undefined}
-        data-five-entered={fiveEntered && !reducedMotion || undefined}
-        onPointerLeave={() => setPreviewStars(null)}>
-        {([1, 2, 3, 4, 5] as const).map(value => <Button key={value} size={compact ? 'xs' : expandedDetail ? 'sm' : 'md'} variant="secondary" tone="quiet" type="button" role="radio"
-            className={compact ? cn('w-6 px-0', value > displayedStars && 'text-[var(--text-tertiary)]')
-              : expandedDetail ? 'w-6 px-0'
-              : 'w-7 px-0 [@container(max-width:249px)]:w-6 [@container(min-width:360px)]:w-8'}
-            aria-label={t('settings.ghosts.reviews.stars', { count: value })} aria-checked={stars === value}
-            disabled={!editable}
-            onPointerEnter={event => {
-              if (event.pointerType !== 'touch' && editable) {
-                setPulsing(false);
-                setPreviewStars(value);
-              }
-            }}
-            onFocus={() => { setPulsing(false); setPreviewStars(value); }} onBlur={() => setPreviewStars(null)}
-            onClick={() => {
-              detail.start?.('rating');
-              dirty.current = true;
-              setPreviewStars(null);
-              if (value === stars) return;
-              setFiveEntered(value === 5 && !reducedMotion);
-              setStars(value);
-              setPulse(sequence => sequence + 1);
-              setPulsing(value !== 5);
-            }}>
-            <span className="plugin-review-glyph" data-review-tone={value} style={{ '--review-i': value - 1 } as CSSProperties} aria-hidden="true">
-              <span className="plugin-review-color"><span key={pulse} className="plugin-review-star"
-                data-preview={previewStars !== null && value <= previewStars && value > stars || undefined}
-                data-pop={pulsing && value <= stars || undefined}
-                data-halo={pulsing && value === stars || undefined}>
-                <PluginReviewStar filled={value <= displayedStars} />
-              </span></span>
-              {value === 5 && fiveEntered && !reducedMotion ? <svg className="plugin-review-five-echo" viewBox="0 0 30 32" fill="none"
-                onAnimationEnd={() => setFiveEntered(false)}>
-                <circle cx="15" cy="16" r="13" pathLength="100" stroke="currentColor" strokeWidth="1.05" strokeDasharray="22 78" strokeLinecap="round" />
-              </svg> : null}
-            </span>
-          </Button>)}
+      <div className="flex min-w-0 items-center gap-2">
+        <div role="radiogroup" aria-required={true} aria-label={t('settings.ghosts.reviews.rating')}
+          className={cn('relative flex shrink-0', compact && '[&_.plugin-review-star-icon]:size-3.5',
+            expandedDetail && '[&_.plugin-review-star-icon]:size-[18px]')}
+          data-reduced={reducedMotion || undefined}
+          data-five-stars={stars === 5 || undefined}
+          data-five-entered={fiveEntered && !reducedMotion || undefined}
+          onPointerLeave={() => updatePreview(null)}>
+          {([1, 2, 3, 4, 5] as const).map(value => {
+            const isPreview = previewStars !== null && value <= previewStars && value > stars;
+            const isFilled = value <= displayedStars && !isPreview;
+            const isRisingPop = motionKind === 'rise' && value > popFrom && value <= stars;
+            const isDropSettle = motionKind === 'drop' && value === stars;
+            const popIndex = isRisingPop ? value - popFrom - 1 : 0;
+            return <Button key={value} size={compact ? 'xs' : expandedDetail ? 'sm' : 'md'} variant="secondary" tone="quiet" type="button" role="radio"
+              className={compact ? 'w-6 px-0'
+                : expandedDetail ? 'w-6 px-0'
+                : 'w-7 px-0 [@container(max-width:249px)]:w-6 [@container(min-width:360px)]:w-8'}
+              aria-label={t('settings.ghosts.reviews.stars', { count: value })} aria-checked={stars === value}
+              disabled={!editable}
+              onPointerEnter={event => {
+                if (event.pointerType !== 'touch' && editable) {
+                  setMotionKind('none');
+                  updatePreview(value);
+                }
+              }}
+              onFocus={() => { setMotionKind('none'); updatePreview(value); }} onBlur={() => updatePreview(null)}
+              onClick={() => {
+                detail.start?.('rating');
+                dirty.current = true;
+                setPreviewStars(null);
+                if (value === stars) return;
+                const rising = value > stars;
+                setMoodDir(rising ? 'up' : 'down');
+                setPopFrom(rising ? stars : value);
+                setMotionKind(rising ? 'rise' : 'drop');
+                setFiveEntered(value === 5 && !reducedMotion);
+                setStars(value);
+                setPulse(sequence => sequence + 1);
+              }}>
+              <span className="plugin-review-glyph"
+                data-filled={isFilled || undefined}
+                data-preview={isPreview || undefined}
+                style={isRisingPop ? { '--review-pop-i': popIndex } as CSSProperties : undefined}
+                aria-hidden="true">
+                <span key={isRisingPop || isDropSettle ? pulse : 'rest'} className="plugin-review-star"
+                  data-pop={isRisingPop || undefined}
+                  data-settle={isDropSettle || undefined}>
+                  <PluginReviewStar filled={value <= displayedStars} />
+                </span>
+                {value === 5 && fiveEntered && !reducedMotion ? <span key={`sparks-${pulse}`} className="plugin-review-sparks">
+                  {SPARK_ANGLES.map((angle, index) => <i key={angle}
+                    onAnimationEnd={index === SPARK_ANGLES.length - 1 ? () => setFiveEntered(false) : undefined}
+                    style={{ '--spark-a': `${angle}deg`, '--spark-r': index % 2 === 0 ? 1 : 0.72 } as CSSProperties} />)}
+                </span> : null}
+              </span>
+            </Button>;
+          })}
+        </div>
+        {moodBadge}
       </div>
       {detail.start ? <Button type="button" variant="secondary" size={quick ? 'xs' : 'sm'} disabled={!editable}
         tone={quick ? 'quiet' : 'default'} className={quick ? 'ml-auto gap-1 px-1.5 text-12 font-normal' : undefined}

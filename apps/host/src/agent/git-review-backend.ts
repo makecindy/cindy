@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, stat, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -8,8 +8,31 @@ import {
   type GitRunOptions,
 } from '../../../desktop/src/main/git-review/gitRunner.js';
 import { assertReadOnlyRemoteGitArgs, hardenedRemoteGitArgs } from '../../../desktop/src/main/git-review/sshReviewBackendCore.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { GitReadAdmission } from './git-read-admission.js';
+
+const log = createLogger('host-git-review');
+const reportedIndexTimeFailures = new Set<string>();
+
+function reportIndexTimeFailure(step: 'read' | 'set', error: unknown): void {
+  const raw = (error as NodeJS.ErrnoException | null)?.code;
+  const code = typeof raw === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(raw) ? raw : 'unknown';
+  const key = `${step}:${code}`;
+  if (reportedIndexTimeFailures.has(key)) return;
+  reportedIndexTimeFailures.add(key);
+  log.warn('git index snapshot keeps its copy time', { step, code });
+}
+
+async function readIndexTimes(source: string): Promise<{ atime: number; mtime: number } | null> {
+  try {
+    const { atimeNs, mtimeNs } = await stat(source, { bigint: true });
+    return { atime: Number(atimeNs / 1_000_000_000n), mtime: Number(mtimeNs / 1_000_000_000n) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') reportIndexTimeFailure('read', error);
+    return null;
+  }
+}
 
 export interface ReadOnlyReviewBackend extends GitExecutionBackend {
   dispose(): Promise<void>;
@@ -50,9 +73,18 @@ export function createReadOnlyReviewBackend(
       admission.assertCurrent();
       if (disposed) throwIpcError('INTERNAL', 'Git review read already finished');
       const target = path.join(await (scratch ??= mkdtemp(path.join(os.tmpdir(), 'cindy-review-index-'))), name);
-      await copyFile(located.stdout.trim(), target).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
-      });
+      const source = located.stdout.trim();
+      const times = await readIndexTimes(source);
+      try {
+        await copyFile(source, target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        return target;
+      }
+      if (times) {
+        await utimes(target, times.atime, times.mtime)
+          .catch((error: unknown) => reportIndexTimeFailure('set', error));
+      }
       return target;
     })();
     snapshots.set(key, snapshot);

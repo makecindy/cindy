@@ -47,7 +47,12 @@ app.whenReady().then(async () => {
     if (request.operation === 'encrypt' && typeof request.value === 'string') {
       value = safeStorage.encryptString(request.value).toString('base64');
     } else if (request.operation === 'decrypt' && typeof request.value === 'string') {
-      value = safeStorage.decryptString(Buffer.from(request.value, 'base64'));
+      try {
+        value = safeStorage.decryptString(Buffer.from(request.value, 'base64'));
+      } catch {
+        process.stdout.write(JSON.stringify({ error: 'CREDENTIAL_STORE_UNDECRYPTABLE' }), () => app.exit(1));
+        return;
+      }
     } else throw new Error();
     process.stdout.write(JSON.stringify({ value }), () => app.quit());
   } catch {

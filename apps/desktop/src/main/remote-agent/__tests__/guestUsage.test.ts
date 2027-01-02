@@ -88,3 +88,35 @@ describe('guest usage meter', () => {
       .toMatchObject({ model: 'unknown', inputTokens: 0, outputTokens: 0 });
   });
 });
+
+it('retains Codex cumulative mode through empty, repeated and changed snapshots', () => {
+  const meter = createGuestUsageMeter('codex');
+  const usage = { promptTokens: 900 };
+  expect(meter.observe(done({ requestUsage: { epoch: 'a', models: [] }, usage }), 'codex'))
+    .toMatchObject([{ inputTokens: 0, turns: 1 }]);
+  const cumulative = (epoch: string, inputTokens: number) => done({
+    requestUsage: { epoch, models: [{ model: 'codex', inputTokens }] }, usage,
+  });
+  expect(meter.observe(cumulative('a', 10), 'codex')).toMatchObject([{ inputTokens: 10 }, { inputTokens: 0, turns: 1 }]);
+  expect(meter.observe(cumulative('a', 10), 'codex')).toMatchObject([{ inputTokens: 0, turns: 1 }]);
+  expect(meter.observe(cumulative('b', 7), 'codex')).toMatchObject([{ inputTokens: 7 }, { inputTokens: 0, turns: 1 }]);
+});
+
+it('deduplicates all four Claude counters across a terminal [1m] alias', () => {
+  const meter = createGuestUsageMeter('claude-code');
+  const requestUsage = { epoch: 'a', models: [{
+    model: 'claude-opus[1m]', inputTokens: 4, outputTokens: 5, cacheReadTokens: 6, cacheCreateTokens: 7,
+  }] };
+  const live = { type: 'status', data: { requestUsage } } as AgentEvent;
+  expect(meter.observe(live, 'claude-opus')).toMatchObject(requestUsage.models);
+  const result = done({
+    requestUsage, modelUsageCumulativeStartsAtZero: true,
+    modelUsage: { 'claude-opus': { inputTokens: 5, outputTokens: 7, cacheReadInputTokens: 9, cacheCreationInputTokens: 11 } },
+  });
+  expect(meter.observe(result, 'claude-opus')).toMatchObject([
+    { inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, cacheCreateTokens: 4, turns: 1 },
+  ]);
+  expect(meter.observe(result, 'claude-opus')).toMatchObject([
+    { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, turns: 1 },
+  ]);
+});

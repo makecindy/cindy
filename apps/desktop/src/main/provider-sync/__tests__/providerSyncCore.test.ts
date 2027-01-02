@@ -1259,6 +1259,30 @@ describe('provider sync when the connection to the server comes back', () => {
     expect(await waitsBetweenAttempts(server, 2)).toEqual([2_000, 4_000]);
   });
 
+  it('keeps retry backoff on elapsed time when the system clock moves backwards and forwards', async () => {
+    const { server, studio } = await pair();
+    studio.session.online = false;
+    studio.sync.resumed(true);
+    await settle();
+    expect(attempts(server)).toBe(1);
+
+    vi.setSystemTime(START - 30 * 24 * HOUR);
+    await vi.advanceTimersByTimeAsync(PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(attempts(server)).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts(server)).toBe(2);
+
+    vi.setSystemTime(START);
+    studio.session.online = true;
+    studio.sync.resumed(false);
+    await vi.advanceTimersByTimeAsync(2 * PROVIDER_SYNC_RESUME_BACKOFF_MS - 1);
+    expect(attempts(server)).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts(server)).toBe(3);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(attempts(server)).toBe(3);
+  });
+
   it('tries sooner when it is asked, though never sooner than a minute at the most, and makes up once for a call that came too soon', async () => {
     const { server, studio } = await pair();
     studio.session.online = false;

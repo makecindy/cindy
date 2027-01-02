@@ -331,6 +331,7 @@ export function botGroupRemoteChatData(detail: BotGroupDetail, executionAvailabl
     ...(detail.threadShareUpdates ? { threadShareUpdates: Object.fromEntries(Object.entries(detail.threadShareUpdates)
       .map(([id, share]) => [id, shareWithoutPaths(share)])) } : {}),
     supportsAttachments: executionAvailable,
+    supportsPluginCards: executionAvailable && detail.serverBacked === true && detail.conversationKind !== 'direct',
     canStopAll: false,
     supportsScopedStop: executionAvailable && detail.serverBacked === true && detail.singleSpeaker === true,
     supportsReadReceipts: detail.serverBacked === true && (executionAvailable || detail.readSequence !== undefined),
@@ -399,6 +400,7 @@ export interface BotGroupRemoteResourcePorts {
   executionAvailable?: boolean;
   hostExecutionReady?(): boolean;
   topicLockManagement?: boolean;
+  topicRenameManagement?: boolean;
 }
 
 type ExecutionMethods = Pick<BotGroupChatService,
@@ -461,6 +463,8 @@ export function createBotGroupRemoteResourceProvider(
     ports.executionAvailable === false && !client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE) && !executionNegotiated(client);
   const topicLockManaged = (group: BotGroupDetail) =>
     ports.topicLockManagement === true && group.serverBacked === true && group.supportsTopicLock === true;
+  const topicRenameManaged = (group: BotGroupDetail) =>
+    ports.topicRenameManagement === true && group.serverBacked === true && group.supportsTopicRename === true;
 
   const readVisibleGroup = async (groupId: string, execution = false): Promise<BotGroupDetail> => {
     const owner = requireService();
@@ -524,6 +528,7 @@ export function createBotGroupRemoteResourceProvider(
               fallbackMarkdown: fallbackMarkdown(detail),
               data: { ...botGroupRemoteChatData(detail, executionAvailable),
                 ...(topicLockManaged(detail) ? { supportsTopicLockManagement: true } : {}),
+                ...(topicRenameManaged(detail) ? { supportsTopicRenameManagement: true } : {}),
                 ...(hostExecution ? {
                 supportsGroupExecution: true, supportsPersonalMask: false, supportsAttachments: false,
               } : {}) },
@@ -548,7 +553,7 @@ export function createBotGroupRemoteResourceProvider(
       const actionId = request.actionId as BotGroupRemoteActionId;
       const readOnlyAction = [
         'create', 'update', 'set-members', 'add-member', 'remove-member', 'delete', 'dissolve', 'leave',
-        'read', 'readers', 'notifications',
+        'read', 'readers', 'notifications', 'lockTopic', 'renameTopic',
       ].includes(actionId);
       const assertExecution = () => {
         if (!readOnlyAction && ports.executionAvailable === false && !executionNegotiated(request.client))
@@ -618,9 +623,12 @@ export function createBotGroupRemoteResourceProvider(
       let result: { ok: true } | BotGroupFailure;
       switch (actionId) {
         case 'send':
+          if (input.pluginCard !== undefined && (!visibleGroup.serverBacked || visibleGroup.conversationKind === 'direct'))
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
           result = await execution('sendMessage')({
             groupId,
             text: input.text,
+            ...(input.pluginCard !== undefined ? { pluginCard: input.pluginCard } : {}),
             ...(input.title !== undefined ? { title: input.title } : {}),
             mentions: input.mentions,
             clientId: input.clientId,
@@ -684,6 +692,16 @@ export function createBotGroupRemoteResourceProvider(
           if (typeof input.messageId !== 'string' || typeof input.locked !== 'boolean')
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
           const receipt = await current.chatServer.manage({ groupId, action: { type: 'lockTopic', messageId: input.messageId, locked: input.locked } });
+          if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
+          result = { ok: true };
+          break;
+        }
+        case 'renameTopic': {
+          if (!topicRenameManaged(visibleGroup) || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
+          if (typeof input.messageId !== 'string' || typeof input.title !== 'string')
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'renameTopic', messageId: input.messageId, title: input.title } });
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           result = { ok: true };
           break;

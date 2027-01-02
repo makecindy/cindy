@@ -147,6 +147,24 @@ describe('Maker: agent on another computer', () => {
     await maker.shutdown();
   });
 
+  it('hands the startup cancellation to the device starter so stopping reaches the other computer', async () => {
+    const stop = new AbortController();
+    const signals: Array<AbortSignal | undefined> = [];
+    const maker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession: async ({ options }) => {
+      signals.push(options.startupSignal);
+      if (options.startupSignal) {
+        stop.abort(new Error('stopped by the user'));
+        options.startupSignal.throwIfAborted();
+      }
+      return handle('remote-sdk');
+    } });
+    const opts = { agentKind: 'pi' as const, workingDir: '/repo', model: 'm', agentDeviceId: 'dev-b' };
+    await expect(maker.createSession({ ...opts, id: 'task-stopped' }, stop.signal)).rejects.toThrow('stopped by the user');
+    await maker.createSession({ ...opts, id: 'task-plain' });
+    expect(signals).toEqual([stop.signal, undefined]);
+    await maker.shutdown();
+  });
+
   it.each(['negotiated', 'legacy'])('preserves %s remote ACP policy refusal and accepts an ordinary turn', async source => {
     const send = vi.fn(async () => {});
     if (source === 'legacy') {

@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { openFirstRunGuide, parkFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 
-import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { GuestRoute } from '@/components/auth/GuestRoute';
+import { LoginPage } from '@/components/login/LoginPage';
+import { AppShellCoverProvider } from '@/contexts/AppShellCoverContext';
+import { LocalDbGate } from '@/components/auth/LocalDbGate';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { AuthState, DesktopLoginActionResult } from '@/lib/authService';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,9 +26,10 @@ const mocks = vi.hoisted(() => ({
   unhandled: [] as unknown[],
 }));
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', () => {
+  const t = (key: string) => key;
+  return { useTranslation: () => ({ t }) };
+});
 vi.mock('@/lib/authService', () => ({ createAuthService: () => mocks.service }));
 vi.mock('@/lib/makerChatStore', () => ({
   cancelRemoteOptimisticSendsForDataOwnerBoundary: vi.fn(),
@@ -32,8 +38,11 @@ vi.mock('@/lib/makerChatStore', () => ({
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { reset: vi.fn() } }));
 vi.mock('@/features/cc-agent/hooks/useWorkers', () => ({ clearWorkersCache: vi.fn() }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn(async () => {}) }),
 }));
+vi.mock('@/contexts/EnvCheckContext', () => ({ useEnvCheck: () => ({ status: 'passed' }) }));
+vi.mock('@/components/title-bar/WindowControls', () => ({ WindowControls: () => null }));
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({
     trace: vi.fn(),
@@ -107,6 +116,144 @@ describe('initial auth decision', () => {
     isCanary: false, deviceId: 'device', hasAccountDeletionReceipt: false,
     accountDeletionRestored: false, credentialStoreUnavailable: false,
   };
+  it.each([true, false])('enters local mode from GuestRoute when reset unlocks a stable local boundary (online=%s)', async (online) => {
+    let push!: (state: AuthState) => void;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      push = listener;
+      return () => {};
+    });
+    mocks.service.initialize.mockResolvedValue({
+      ...signedOut, localSessionBlock: 'other-instance', recoveringSession: true,
+    });
+    mocks.service.dispatchLoginAction.mockImplementationOnce(async () => {
+      push({ ...signedOut, mode: 'local', dataOwnerId: 'local', ownerGeneration: 2, canEnterApp: true });
+      return online
+        ? {
+            success: true,
+            state: {
+              step: 'identifier',
+              providers: { region: 'global', attribution: 'email', email: true, phone: false, social: [] },
+            },
+          }
+        : {
+            success: false,
+            code: 'AUTH_REQUEST_FAILED',
+            state: { step: 'error', code: 'AUTH_REQUEST_FAILED', recoverTo: 'identifier' },
+          };
+    });
+    function RetryButton() {
+      const auth = useAuth();
+      return (
+        <button onClick={() => void auth.dispatchLoginAction({ type: 'reset' })}>
+          {auth.localSessionBlock ?? 'none'}
+        </button>
+      );
+    }
+    render(
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route path="/login" element={<GuestRoute />}>
+              <Route index element={<RetryButton />} />
+            </Route>
+            <Route path="/" element={<div>local-home</div>} />
+          </Routes>
+        </MemoryRouter>
+      </AuthProvider>,
+    );
+    const retry = await screen.findByRole('button', { name: 'other-instance' });
+    fireEvent.click(retry);
+    expect(await screen.findByText('local-home')).toBeTruthy();
+  });
+
+  it('keeps a newer lock push when reset resolves with stale closure state', async () => {
+    let push!: (state: AuthState) => void;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      push = listener;
+      return () => {};
+    });
+    mocks.service.initialize.mockResolvedValue({
+      ...signedOut, localSessionBlock: 'other-instance', recoveringSession: true,
+    });
+    const hook = renderHook(() => useAuth(), { wrapper: AuthProvider });
+    await waitFor(() => expect(hook.result.current.localSessionBlock).toBe('other-instance'));
+    mocks.service.dispatchLoginAction.mockImplementationOnce(async () => {
+      push({ ...signedOut, ownerGeneration: 2, localSessionBlock: 'unavailable', recoveringSession: true });
+      return {
+        success: true,
+        state: {
+          step: 'identifier',
+          providers: { region: 'global', attribution: 'email', email: true, phone: false, social: [] },
+        },
+      };
+    });
+    await act(async () => {
+      await hook.result.current.dispatchLoginAction({ type: 'reset' });
+    });
+    expect(hook.result.current.localSessionBlock).toBe('unavailable');
+    expect(hook.result.current.recoveringSession).toBe(true);
+  });
+
+  it('returns to sign-in when reset finds no saved session and sends no auth event', async () => {
+    mocks.service.initialize.mockRejectedValue(new Error(
+      "Error invoking remote method 'auth:initialize': Error: Ghost skill projection boundary lock is busy or unavailable",
+    ));
+    mocks.service.dispatchLoginAction.mockResolvedValueOnce({
+      success: true,
+      state: {
+        step: 'identifier',
+        providers: { region: 'global', attribution: 'email', email: true, phone: false, social: [] },
+      },
+    });
+    const hook = renderHook(() => ({ auth: useAuth(), login: useLogin({ autoLoad: false }) }), {
+      wrapper: AuthProvider,
+    });
+    await waitFor(() => expect(hook.result.current.auth.localSessionBlock).toBe('unavailable'));
+    await act(async () => {
+      expect(await hook.result.current.login.dispatch({ type: 'reset' })).toBe(true);
+    });
+    expect(hook.result.current.auth.loginState?.step).toBe('identifier');
+    expect(hook.result.current.auth.recoveringSession).toBe(false);
+    expect(hook.result.current.auth.localSessionBlock).toBeUndefined();
+  });
+
+  it('keeps a rejected boundary initialization retryable', async () => {
+    mocks.service.initialize.mockRejectedValue(new Error(
+      "Error invoking remote method 'auth:initialize': Error: Ghost skill projection boundary lock is busy or unavailable",
+    ));
+    const ensureReady = vi.fn(async () => ({ ready: true }));
+    Object.assign(window.electronAPI, { localDb: { ensureReady }, appReadyForBot: vi.fn(async () => {}) });
+    let push!: (state: AuthState) => void;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      push = listener;
+      return () => {};
+    });
+    mocks.service.dispatchLoginAction.mockImplementationOnce(async () => {
+      push({ ...signedOut, mode: 'cloud', isAuthenticated: true, canEnterApp: true,
+        dataOwnerId: 'original', ownerGeneration: 2, user: {
+          id: 'original', name: 'Original', avatar: null, email: null, defaultModel: '', defaultEffort: 'medium',
+          membershipKind: 'personal', membershipRole: 'owner', orgId: null, orgName: null,
+          orgSlug: null, orgLogoUrl: null, passportId: 'original',
+        } });
+      return { success: true, state: { step: 'entry' } };
+    });
+    function RecoveryGate() {
+      const auth = useAuth();
+      if (auth.recoveringSession) {
+        return <button onClick={() => void auth.dispatchLoginAction({ type: 'reset' })}>{auth.localSessionBlock}</button>;
+      }
+      return auth.canEnterApp ? <LocalDbGate /> : null;
+    }
+    render(<AuthProvider><MemoryRouter><Routes>
+      <Route element={<RecoveryGate />}><Route index element={<div>ready</div>} /></Route>
+    </Routes></MemoryRouter></AuthProvider>);
+    const retry = await screen.findByRole('button', { name: 'unavailable' });
+    expect(ensureReady).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    expect(await screen.findByText('ready')).toBeTruthy();
+    expect(ensureReady).toHaveBeenCalledExactlyOnceWith('original');
+  });
+
   it('publishes the real provider device identity to readers outside AuthProvider', async () => {
     setCurrentAuthDeviceId(null);
     let push!: (state: AuthState) => void;
@@ -137,6 +284,46 @@ describe('initial auth decision', () => {
 
     act(() => push({ ...signedOut, ownerGeneration: 2 }));
     expect(hook.result.current.hostUnavailableReason).toBeNull();
+  });
+
+  it('leaves the reconnecting page as soon as the Host reports another state', async () => {
+    let push!: (state: AuthState) => void;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      push = listener;
+      return () => {};
+    });
+    const waiting = { ...signedOut, hostUnavailable: { reason: 'HOST_SIGN_IN_SERVICE_UNREACHABLE' as const } };
+    mocks.service.initialize.mockResolvedValue(waiting);
+    mocks.service.getLoginState.mockResolvedValue({
+      success: true,
+      state: { step: 'identifier', providers: { region: 'global', attribution: 'email', email: true, phone: false, social: [] } },
+    });
+    render(
+      <AuthProvider>
+        <AppShellCoverProvider>
+          <MemoryRouter initialEntries={['/login']}>
+            <Routes>
+              <Route path="/login" element={<GuestRoute />}><Route index element={<LoginPage />} /></Route>
+              <Route path="/" element={<div>home</div>} />
+            </Routes>
+          </MemoryRouter>
+        </AppShellCoverProvider>
+      </AuthProvider>,
+    );
+    expect(await screen.findByText('login.recoveringTitle')).toBeTruthy();
+    act(() => push({ ...signedOut, ownerGeneration: 2, hostUnavailable: { reason: 'HOST_SIGN_IN_UNREADABLE' } }));
+    expect(screen.queryByText('login.recoveringTitle')).toBeNull();
+    expect(screen.getByText('login.hostUnavailable.reasons.HOST_SIGN_IN_UNREADABLE.title')).toBeTruthy();
+    act(() => push({ ...waiting, ownerGeneration: 3 }));
+    expect(await screen.findByText('login.recoveringTitle')).toBeTruthy();
+    act(() => push({ ...signedOut, ownerGeneration: 4 }));
+    expect(screen.queryByText('login.recoveringTitle')).toBeNull();
+    expect(await screen.findByRole('textbox')).toBeTruthy();
+    act(() => push({
+      ...signedOut, ownerGeneration: 5, mode: 'cloud', dataOwnerId: 'u1', canEnterApp: true, isAuthenticated: true,
+      user: { id: 'u1', name: 'User' } as AuthState['user'],
+    }));
+    expect(await screen.findByText('home')).toBeTruthy();
   });
 
   it.each(['cloud', 'local', 'signed-out'] as const)('waits for stable %s after a pending initialize response', async (mode) => {
@@ -525,5 +712,54 @@ describe('AuthContext initialize .catch 归一未登录', () => {
       'init=false;authed=true;user=u1;login=null',
     );
     expect(mocks.logError).not.toHaveBeenCalled();
+  });
+
+  it('discards preparedAdd across an owner change instead of reusing the prior owner result', async () => {
+    let emitAuthState: ((state: AuthState) => void) | null = null;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      emitAuthState = listener;
+      return () => { emitAuthState = null; };
+    });
+    mocks.service.initialize.mockResolvedValue({
+      isAuthenticated: true,
+      mode: 'cloud',
+      canEnterApp: true,
+      dataOwnerId: 'owner-a',
+      ownerGeneration: 1,
+      user: { id: 'owner-a', name: 'A' },
+    });
+    const staleResult: DesktopLoginActionResult = { success: true, state: { step: 'entry' } };
+    const freshResult: DesktopLoginActionResult = { success: true, state: { step: 'browser-redirect', label: 'SSO' } };
+    mocks.service.beginAddAccount
+      .mockResolvedValueOnce(staleResult)
+      .mockResolvedValueOnce(freshResult);
+
+    const hook = renderHook(() => useAuth(), { wrapper: AuthProvider });
+    await waitFor(() => expect(hook.result.current.isInitializing).toBe(false));
+    await act(async () => {
+      await hook.result.current.prepareAddAccount({ sharedExecutionConfirmed: true, sharedExecutionReceipt: 'ticket-a' });
+    });
+    await act(async () => {
+      emitAuthState?.({
+        isAuthenticated: true,
+        isCanary: false,
+        deviceId: 'd1',
+        mode: 'cloud',
+        canEnterApp: true,
+        dataOwnerId: 'owner-b',
+        ownerGeneration: 2,
+        hasAccountDeletionReceipt: false,
+        accountDeletionRestored: false,
+        credentialStoreUnavailable: false,
+        user: { id: 'owner-b', name: 'B' } as AuthState['user'],
+      });
+    });
+    let begun: DesktopLoginActionResult | undefined;
+    await act(async () => {
+      begun = await hook.result.current.beginAddAccount();
+    });
+    expect(begun).toEqual(freshResult);
+    expect(mocks.service.beginAddAccount).toHaveBeenCalledTimes(2);
+    expect(mocks.service.beginAddAccount).toHaveBeenLastCalledWith();
   });
 });

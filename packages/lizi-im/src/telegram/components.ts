@@ -1,9 +1,10 @@
-import type { IMCardActionEvent, InteractiveCardSpec } from '../types.js';
+import type { IMCardActionEvent, InteractiveCardSpec, InteractiveCardVerbatim } from '../types.js';
+import { completeCommandSpec, FENCE, splitVerbatim } from '../verbatim.js';
 import type { TgCallbackQuery } from './api.js';
 import { decodeCallbackData, encodeCallbackData, encodeMessageId, encodeLaneUserId } from './codec.js';
 import { TELEGRAM_CARD_LAYOUT } from './cardLayout.js';
 import { capRenderedText } from './htmlCap.js';
-import { markdownToTelegramHtml } from './markdown.js';
+import { markdownToTelegramHtml, renderCodeBlock } from './markdown.js';
 
 export interface TelegramInlineKeyboardButton {
   text: string;
@@ -14,14 +15,36 @@ export interface TelegramCardLayoutInput<B extends { label: string }> {
   title?: string;
   body: string;
   buttons: readonly B[];
+  verbatim?: InteractiveCardVerbatim;
+}
+
+function renderCardText({ title, body, verbatim }: Omit<TelegramCardLayoutInput<never>, 'buttons'>): string {
+  const split = splitVerbatim(body, verbatim?.text);
+  const html = split
+    ? [
+        markdownToTelegramHtml(split.before).html,
+        renderCodeBlock(split.text, split.opener.slice(FENCE.length).trim()),
+        markdownToTelegramHtml(split.after).html,
+      ].join('')
+    : markdownToTelegramHtml(body).html;
+  return `${title ? `<b>${escapeTitle(title)}</b>\n\n` : ''}${html}`;
+}
+
+export function buildCompleteCommand(
+  spec: InteractiveCardSpec,
+): { html: string } | { fileText: string } | null {
+  if (!spec.verbatim) return null;
+  const { text, full } = spec.verbatim;
+  const max = TELEGRAM_CARD_LAYOUT.cardTextMax;
+  if (full === text && renderCardText(spec).length <= max) return null;
+  const html = renderCardText(completeCommandSpec(spec, full));
+  return html.length <= max ? { html } : { fileText: full };
 }
 
 export function layoutTelegramCard<B extends { label: string }>(
   spec: TelegramCardLayoutInput<B>,
 ): { html: string; rows: Array<Array<{ button: B; text: string }>> } {
-  const title = spec.title ? `<b>${escapeTitle(spec.title)}</b>\n\n` : '';
-  const { html: body } = markdownToTelegramHtml(spec.body);
-  const html = capRenderedText(`${title}${body}`, TELEGRAM_CARD_LAYOUT.cardTextMax);
+  const html = capRenderedText(renderCardText(spec), TELEGRAM_CARD_LAYOUT.cardTextMax);
 
   const rows: Array<Array<{ button: B; text: string }>> = [];
   let pendingPair: { button: B; text: string } | null = null;

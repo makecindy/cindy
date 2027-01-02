@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
+import { isSameOrInside, isStrictlyInside } from '../git-snapshot/pathContainment';
 
 import { gitExec } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
@@ -441,7 +442,7 @@ async function landsInsideAsync(realRoot: string | null, destAbs: string): Promi
   }
   try {
     const real = await fsPromises.realpath(probe);
-    return real === realRoot || real.startsWith(realRoot + path.sep);
+    return isSameOrInside(realRoot, real);
   } catch {
     return false;
   }
@@ -470,7 +471,7 @@ async function copyMatchedFiles(
     const destAbs = path.join(destRoot, rel);
 
     const normalizedDest = path.resolve(destAbs);
-    if (!normalizedDest.startsWith(destRootResolved + path.sep)) {
+    if (!isStrictlyInside(destRootResolved, normalizedDest)) {
       results.push({ relpath: rel, status: 'skipped-outside' });
       continue;
     }
@@ -653,7 +654,7 @@ export async function listChangedWorktreeIncludeFiles(
     const srcAbs = path.join(baseRepo, rel);
     const destAbs = path.join(destRoot, rel);
     const normalizedDest = path.resolve(destAbs);
-    if (!normalizedDest.startsWith(destRootResolved + path.sep)) {
+    if (!isStrictlyInside(destRootResolved, normalizedDest)) {
       changed.push({ relpath: rel, reason: 'outside' });
       continue;
     }

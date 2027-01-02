@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef } from 'react';
+import type { HomeDeviceConnectionState } from './homeDeviceSync';
 import type { RemoteTaskSuggestionsMode } from './remoteTaskSuggestionsModel';
 
 export function isTaskSuggestionsSyncPending(
   deviceIds: readonly string[],
   ownedDeviceIds: ReadonlySet<string>,
-  connectionStates: Readonly<Record<string, 'idle' | 'syncing' | 'failed'>>,
+  connectionStates: Readonly<Record<string, HomeDeviceConnectionState>>,
 ): boolean {
   return deviceIds.some((id) => !ownedDeviceIds.has(id) || connectionStates[id] === 'syncing');
 }

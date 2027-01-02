@@ -22,6 +22,7 @@ import {
 import { and, desc, eq, gt, inArray, isNull, lt, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 
 import { getDbClient } from './client/current.js';
+import { parseStoredContent } from './mapper.js';
 import { messages, sessions, subagentRunAliases, subagentRuns } from './schema.js';
 
 import { persistSubagentTranscript } from './subagentTranscriptStore.js';
@@ -33,6 +34,9 @@ const MAX_ACTIVITY_ENTRIES = 200;
 const MAX_RETURNED_RESULT_BYTES = 256 * 1024;
 const DEFAULT_LIST_PAGE_SIZE = 50;
 const MAX_LIST_PAGE_SIZE = 100;
+const PARENT_CLOCK_SLACK_MS = 5_000;
+const ROWS_BEFORE_START = 500;
+const ROWS_BEFORE_UPDATE = 2_000;
 
 const TEXT_LIMITS = {
   id: 512,
@@ -542,9 +546,14 @@ export async function persistSubagentTaskUpdate(
     && update.createdAt
     && observation.parentToolUseId
   ) {
+    const startedAt = finiteTime(update.createdAt, observedAt);
     const visibleParents = await visibleParentToolUseIds(
       sessionId,
-      [observation.parentToolUseId],
+      [{
+        parentToolUseId: observation.parentToolUseId,
+        startedAt,
+        updatedAt: finiteTime(update.updatedAt, startedAt),
+      }],
       session.clearedAt,
     );
     if (!visibleParents.has(observation.parentToolUseId)) return null;
@@ -631,10 +640,9 @@ export async function persistSubagentTaskUpdate(
       update.model === null
         ? null
         : (boundedText(update.model, TEXT_LIMITS.model) ?? existing?.model ?? null),
-    reasoningEffort:
-      boundedText(update.reasoningEffort, TEXT_LIMITS.reasoningEffort) ??
-      existing?.reasoningEffort ??
-      null,
+    reasoningEffort: update.provider === 'acp' && update.reasoningEffort === ''
+      ? null
+      : (boundedText(update.reasoningEffort, TEXT_LIMITS.reasoningEffort) ?? existing?.reasoningEffort ?? null),
     totalTokens:
       boundedNumber(update.usage?.totalTokens) ?? (resumed ? null : existing?.totalTokens ?? null),
     toolUses: boundedNumber(update.usage?.toolUses) ?? (resumed ? null : existing?.toolUses ?? null),
@@ -659,7 +667,11 @@ export async function persistSubagentTaskUpdate(
       mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
       now,
     );
-    await db.update(subagentRuns).set(values).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
+    await db.update(subagentRuns).set({
+      ...values,
+      startedAt: undefined,
+      parentToolUseId: parentToolUseId === existing.parentToolUseId ? undefined : parentToolUseId,
+    }).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
     if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
     return { runId: existing.id, created: false, firstForSession: false };
   }
@@ -741,13 +753,48 @@ export async function listVisibleSubagentObservationIdentities(
   }));
 }
 
-async function parentToolUseCreatedAt(
+interface ParentToolUseHint {
+  parentToolUseId: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
+async function everyParentIsNearby(
   sessionId: string,
-  candidates: string[],
-): Promise<Map<string, number>> {
-  if (candidates.length === 0) return new Map();
+  hints: ParentToolUseHint[],
+  clearedAt: number | null,
+): Promise<boolean> {
+  const hint = (key: keyof ParentToolUseHint) => sql`json_extract(hint.value, ${`$.${key}`})`;
+  const nearby = (time: SQL, rowLimit: number) => sql`(
+    select 1 from (
+      select role, tool_use_id, rewind_at from messages
+      where session_id = ${sessionId} and created_at <= ${time} + ${PARENT_CLOCK_SLACK_MS}
+        ${clearedAt === null ? sql`` : sql`and created_at > ${clearedAt}`}
+      order by created_at desc limit ${rowLimit}
+    ) where role = 'tool_use' and tool_use_id = ${hint('parentToolUseId')} and rewind_at is null limit 1
+  )`;
+  const notNearby = await getDbClient()
+    .drizzle.select({ found: sql<number>`1` })
+    .from(sql`json_each(${JSON.stringify(hints)}) as hint`)
+    .where(sql`coalesce(
+      ${nearby(hint('startedAt'), ROWS_BEFORE_START)},
+      ${nearby(hint('updatedAt'), ROWS_BEFORE_UPDATE)}
+    ) is null`)
+    .limit(1);
+  return notNearby.length === 0;
+}
+
+async function visibleParentToolUseIds(
+  sessionId: string,
+  hints: ParentToolUseHint[],
+  clearedAt: number | null,
+): Promise<ReadonlySet<string>> {
+  const candidates = [...new Set(hints.map(({ parentToolUseId }) => parentToolUseId))];
+  if (candidates.length === 0 || await everyParentIsNearby(sessionId, hints, clearedAt)) {
+    return new Set(candidates);
+  }
   const rows = await getDbClient()
-    .drizzle.select({ toolUseId: messages.toolUseId, createdAt: messages.createdAt })
+    .drizzle.selectDistinct({ toolUseId: messages.toolUseId })
     .from(messages)
     .where(
       and(
@@ -755,40 +802,23 @@ async function parentToolUseCreatedAt(
         eq(messages.role, 'tool_use'),
         inArray(messages.toolUseId, candidates),
         isNull(messages.rewindAt),
+        ...(clearedAt === null ? [] : [gt(messages.createdAt, clearedAt)]),
       ),
     );
-  const newest = new Map<string, number>();
-  for (const row of rows) {
-    if (!row.toolUseId) continue;
-    const current = newest.get(row.toolUseId);
-    if (current === undefined || row.createdAt > current) newest.set(row.toolUseId, row.createdAt);
-  }
-  return newest;
+  return new Set(rows.flatMap(({ toolUseId }) => (toolUseId ? [toolUseId] : [])));
 }
 
-async function visibleParentToolUseIds(
+async function rowsWithVisibleParent(
   sessionId: string,
-  candidates: string[],
+  rows: SubagentRunRow[],
   clearedAt: number | null,
-): Promise<Set<string>> {
-  const newest = await parentToolUseCreatedAt(sessionId, candidates);
-  const visible = new Set<string>();
-  for (const [toolUseId, createdAt] of newest) {
-    if (clearedAt === null || createdAt > clearedAt) visible.add(toolUseId);
-  }
-  return visible;
-}
-
-function parentVisible(
-  row: SubagentRunRow,
-  parentCreatedAt: ReadonlyMap<string, number>,
-  clearedAt: number | null,
-): boolean {
-  if (!row.parentToolUseId) return true;
-  if (isActiveDurableRow(row)) return true;
-  const createdAt = parentCreatedAt.get(row.parentToolUseId);
-  if (createdAt === undefined) return false;
-  return clearedAt === null || createdAt > clearedAt;
+): Promise<SubagentRunRow[]> {
+  const hints = rows.flatMap((row) => row.parentToolUseId && !isActiveDurableRow(row)
+    ? [{ parentToolUseId: row.parentToolUseId, startedAt: row.startedAt, updatedAt: row.updatedAt }]
+    : []);
+  const visibleParents = await visibleParentToolUseIds(sessionId, hints, clearedAt);
+  return rows.filter((row) =>
+    !row.parentToolUseId || isActiveDurableRow(row) || visibleParents.has(row.parentToolUseId));
 }
 
 interface SubagentListCursor {
@@ -868,11 +898,7 @@ export async function listSubagentRuns(
       .orderBy(desc(subagentRuns.startedAt), desc(subagentRuns.id))
       .limit(pageSize + 1);
     if (batch.length === 0) break;
-    const parentIds = batch.flatMap((row) => (row.parentToolUseId ? [row.parentToolUseId] : []));
-    const parentCreatedAt = await parentToolUseCreatedAt(sessionId, parentIds);
-    visibleRows.push(
-      ...batch.filter((row) => parentVisible(row, parentCreatedAt, session.clearedAt)),
-    );
+    visibleRows.push(...await rowsWithVisibleParent(sessionId, batch, session.clearedAt));
     const lastScanned = batch[batch.length - 1];
     scanCursor = { startedAt: lastScanned.startedAt, id: lastScanned.id };
     exhausted = batch.length < pageSize + 1;
@@ -956,11 +982,7 @@ export async function getSubagentRunDetail(
   const normalizedIdentifier = boundedText(runIdOrAlias, TEXT_LIMITS.id);
   if (!normalizedIdentifier) return null;
   const row = await resolveDetailRow(sessionId, provider, normalizedIdentifier, session.clearedAt);
-  if (!row) return null;
-  if (row.parentToolUseId) {
-    const parentCreatedAt = await parentToolUseCreatedAt(sessionId, [row.parentToolUseId]);
-    if (!parentVisible(row, parentCreatedAt, session.clearedAt)) return null;
-  }
+  if (!row || (await rowsWithVisibleParent(sessionId, [row], session.clearedAt)).length === 0) return null;
 
   const run = rowToRun(row, session.remoteHostId === null);
   let returnedResult: string | undefined;
@@ -1061,8 +1083,7 @@ export async function readClaudeSubagentTranscript(run: SubagentRunDetail, curso
   const page = rows.slice(0, limit);
   const tailCursor = String(page.at(-1)?.index ?? after);
   const entries: SubagentTranscriptEntry[] = page.flatMap((row): SubagentTranscriptEntry[] => {
-    let content;
-    try { content = JSON.parse(row.content); } catch { content = row.content; }
+    const content = parseStoredContent(row.role, row.content);
     const base = { id: row.id, sequence: row.index, occurredAt: row.time };
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse({ role: row.role, content, toolUseId: row.toolId });
@@ -1070,12 +1091,13 @@ export async function readClaudeSubagentTranscript(run: SubagentRunDetail, curso
       return [{ ...base, role: 'tool', toolName: tool.toolName, content: tool.toolName,
         toolCallId: row.toolId ?? undefined, toolPhase: 'start', toolInputJson: truncateUtf8(JSON.stringify(tool.input ?? {}), 16384).value }];
     }
+    const fields = content && typeof content === 'object' ? content as Record<string, unknown> : undefined;
     const text = typeof content === 'string' ? content : Array.isArray(content)
       ? content.filter(block => block?.type === 'text').map(block => block.text).join('\n')
-      : content?.text ?? content?.content ?? '';
+      : fields?.text ?? fields?.content ?? '';
     if (typeof text !== 'string') return [];
     if (row.role === 'tool_result') return [{ ...base, role: 'tool', toolCallId: row.toolId ?? undefined, toolPhase: 'end',
-      content: truncateUtf8(text, 16384).value, isError: content?.isError === true || isSubagentResultError(text) }];
+      content: truncateUtf8(text, 16384).value, isError: fields?.isError === true || isSubagentResultError(text) }];
     return [{ ...base, role: row.role === 'user' ? 'parent' : 'subagent', content: text }];
   });
   return { supported: true, entries, tailCursor, ...(rows.length > limit ? { nextCursor: tailCursor } : {}) };

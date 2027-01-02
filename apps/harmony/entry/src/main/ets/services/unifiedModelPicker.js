@@ -102,6 +102,12 @@ export function effortDisplayLabel(effort, locale, customNames) {
   return managementText(locale, 'models.options.effortLevels.' + effort) || effort;
 }
 
+export function codexEffortDescription(agent, efforts, effort, locale) {
+  if (agent !== 'codex' || !effort || !Array.isArray(efforts)) return '';
+  if (!efforts.includes('ultra') && !efforts.includes('persistent')) return '';
+  return managementText(locale, 'models.options.codexEffortDescriptions.' + effort) || '';
+}
+
 export function speedDisplayLabel(fast, locale) {
   return managementText(locale, 'models.options.speed.' + quickSpeedOf(fast));
 }

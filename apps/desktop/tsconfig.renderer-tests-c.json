@@ -1,0 +1,16 @@
+// 渲染器测试分片之三：src/renderer/__tests__ 里的 .tsx 测试，以及 tsconfig.renderer-tests-b.json 之外的组件测试。
+// include 顺序要求见 tsconfig.renderer-tests.json。
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/renderer/**/*.d.ts",
+    "src/renderer/quota-tray-panel.tsx",
+    "*.d.ts",
+    "src/renderer/__tests__/**/*.tsx",
+    "src/renderer/components/**/__tests__/**/*"
+  ],
+  "exclude": [
+    "src/renderer/components/chat/**/__tests__/**/*",
+    "src/renderer/components/new-chat/**/__tests__/**/*"
+  ]
+}

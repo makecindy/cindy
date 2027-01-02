@@ -110,6 +110,29 @@ describe('runWindowsProcessScanWorker', () => {
     await expect(result).rejects.toThrow('exited before response (1)');
   });
 
+  it('discards queued scans on disposal without blocking a fresh scan', async () => {
+    const worker = new FakeWorker();
+    const createWorker = vi.fn(() => {
+      const next = new FakeWorker();
+      queueMicrotask(() => next.emit('message', {
+        type: 'result',
+        response: { ok: true, stdout: 'fresh' },
+      }));
+      return next;
+    }).mockReturnValueOnce(worker);
+    const active = runWindowsProcessScanWorker({ createWorker });
+    const queued = runWindowsProcessScanWorker({ createWorker });
+
+    disposeWindowsProcessScanWorkers();
+    worker.emit('exit', 1);
+
+    await expect(active).rejects.toThrow('exited before response');
+    await expect(queued).rejects.toMatchObject({ code: 'ECANCELED' });
+    expect(createWorker).toHaveBeenCalledOnce();
+    await expect(runWindowsProcessScanWorker({ createWorker })).resolves.toBe('fresh');
+    expect(createWorker).toHaveBeenCalledTimes(2);
+  });
+
   it('fails and releases the worker when it exits before responding', async () => {
     const worker = new FakeWorker();
     const result = runWindowsProcessScanWorker({ createWorker: () => worker });

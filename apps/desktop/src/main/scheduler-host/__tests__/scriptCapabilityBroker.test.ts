@@ -545,6 +545,7 @@ describe('SchedulerScriptCapabilityBroker', () => {
       { schedule: schedule() },
     );
     expect(callGhostToolMock).toHaveBeenCalledWith({
+      usageSource: 'automatic',
       ghostId: 'xd-atlassian',
       tool: 'jira_issues',
       args: { action: 'add_comment', issue_key: 'DING-2', body_adf: adf },
@@ -625,6 +626,7 @@ describe('SchedulerScriptCapabilityBroker', () => {
       { schedule: schedule() },
     );
     expect(callGhostToolMock).toHaveBeenCalledWith({
+      usageSource: 'automatic',
       ghostId: 'xd-feishu',
       tool: 'call_tool',
       args: { name: 'im_list_chats', args: { sort_type: 'ByActiveTimeDesc', page_size: 15 } },
@@ -638,6 +640,7 @@ describe('SchedulerScriptCapabilityBroker', () => {
       { schedule: schedule() },
     );
     expect(callGhostToolMock).toHaveBeenCalledWith({
+      usageSource: 'automatic',
       ghostId: 'xd-feishu',
       tool: 'call_tool',
       args: { name: 'im_read_messages', args: { container_id: 'oc_1', start_time: '1710000000' } },
@@ -665,6 +668,7 @@ describe('SchedulerScriptCapabilityBroker', () => {
       { schedule: schedule() },
     );
     expect(callGhostToolMock).toHaveBeenCalledWith({
+      usageSource: 'automatic',
       ghostId: 'xd-feishu',
       tool: 'call_tool',
       args: { name: 'im_read_messages', args: { container_id: 'oc_123', page_size: 10 } },

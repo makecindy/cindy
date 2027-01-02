@@ -381,6 +381,7 @@ describe("mobile native dependency-patches fingerprint boundary", () => {
     expect(patchPaths).not.toContain("../../dependency-patches/@expo__cli@58.1.19.patch");
     expect(patchPaths).not.toContain("../../dependency-patches/expo-router@58.0.30.patch");
     expect(patchPaths).not.toContain("../../dependency-patches/sortablejs@1.15.7.patch");
+    expect(patchPaths).not.toContain("../../dependency-patches/@legendapp__list@3.3.3.patch");
 
     const extraPaths = config.extraSources.map(
       (source: { filePath: string }) => source.filePath,

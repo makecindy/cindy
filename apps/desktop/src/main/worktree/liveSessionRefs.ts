@@ -30,6 +30,7 @@ export interface LoadLiveSessionPathKeysOptions {
   contextPath?: string;
   excludeSessionId?: string;
   excludeOwnRuntimeLeases?: boolean;
+  excludeNonOwningCurrentDbWorkingDirRefs?: boolean;
   isSessionRuntimeAlive?: (sessionId: string) => boolean | undefined;
   preloadedReferences?: readonly LocalWorktreeReference[] | null;
 }
@@ -97,7 +98,10 @@ async function readLiveSessionPathKeys(
         && !(row.source !== 'bot' && isTerminal
           && (!row.currentDatabase || opts.isSessionRuntimeAlive?.(row.id) !== true));
       if (!hasSubagentRuns && !independentlyReferenced) continue;
-      for (const value of [row.workingDir, row.worktreePath]) {
+      const skipNonOwningWorkingDir = opts.excludeNonOwningCurrentDbWorkingDirRefs === true
+        && row.currentDatabase
+        && !hasSubagentRuns;
+      for (const value of skipNonOwningWorkingDir ? [row.worktreePath] : [row.workingDir, row.worktreePath]) {
         if (value) await add(value, independentlyReferenced ? sources?.other : sources?.pi);
       }
     }

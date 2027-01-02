@@ -21,6 +21,8 @@ vi.mock('expo-router', () => ({ Stack: { Toolbar: Object.assign(({ children }: a
   Menu: ({ children }: any) => children,
   MenuAction: (props: any) => el('button', { onClick: props.onPress, disabled: props.disabled }, props.children),
 }) } }));
+vi.mock('react-native-reanimated', async () => (await import('./homeRowFixture')).rowReanimatedModule(({ testID }: any) => el('i', { 'data-testid': testID })));
+vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture')).rowGestureModule);
 vi.mock('react-native', () => {
   const box = ({ children, testID, accessibilityLabel }: any) => el('div', { 'data-testid': testID, 'aria-label': accessibilityLabel }, children);
   return {

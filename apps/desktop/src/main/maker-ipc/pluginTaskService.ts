@@ -227,7 +227,7 @@ export interface PluginTaskServiceDeps {
   now?: () => number;
   id?: () => string;
   prepareInvocation?(pluginId: string, id: string, parentId?: string, operation?: string, sessionId?: string): string;
-  acceptInvocation?(pluginId: string, id: string): void;
+  acceptInvocation?(pluginId: string, id: string, operationId?: string): void;
   scheduleAutoTitle?(pluginId: string, taskId: string, text: string, placeholderText: string): void;
   readInputRelay?(taskId: string, inputClientIds: readonly string[]): Promise<PluginTaskMessageRelay | undefined>;
 }
@@ -1159,7 +1159,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         if (!outcome.ok) failure = 'failed';
         else {
           if (prepared.run.invocationId) {
-            try { deps.acceptInvocation?.(pluginId, prepared.run.invocationId); } catch { }
+            try { deps.acceptInvocation?.(pluginId, prepared.run.invocationId, prepared.run.runId); } catch { }
           }
           if (prepared.autoTitle && request.text) {
             try { deps.scheduleAutoTitle?.(pluginId, prepared.run.taskId, request.text, request.text); }
@@ -1390,7 +1390,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             run.status = 'running';
             await save(row, run);
             if (run.invocationId) {
-              try { deps.acceptInvocation?.(row.pluginId, run.invocationId); } catch { }
+              try { deps.acceptInvocation?.(row.pluginId, run.invocationId, run.runId); } catch { }
             }
             await assertDispatch(row.pluginId, taskId, assertPlanCurrent, run.imAdmission);
             if (run.imAdmission) await assertLane(row.pluginId, taskId, run.imAdmission, run.imLaneRevision);

@@ -14,6 +14,7 @@ export function createHeldGenericOAuth(ports: {
   const cache = createHeldLoginCache({ ...ports, forget: id => service.resetGenericOAuthMemoryCache(id) });
   const service = createGenericOAuthService({
     fetchImpl: holdCredentialFetch(ports.outboundFetch, () => ports.isProfileHeld(), 'this provider sign-in is not renewed'),
+    refreshAllowed: () => !ports.isProfileHeld(),
   });
   service.configureGenericOAuth({ storage: cache.storage, openExternal: ports.openExternal });
   const settled = <A extends unknown[], R>(call: (providerId: string, ...rest: A) => R) => (providerId: string, ...rest: A): R => {

@@ -85,9 +85,12 @@ export function cachedWorkRow(row) {
 function expandedActivities(children, open, running, locale, depth) {
   const rows = agentCards(unpack(children), running);
   const sources = rows.map(row => ({ id: row.id, role: row.role, toolUseId: row.toolKey,
-    content: row.role === 'tool_use' ? { toolName: row.title, input: row.workInput } : row.title }));
+    content: row.role === 'tool_use' ? { toolName: row.title, input: row.workInput } : row.title,
+    agentMeta: row.toolSucceeded ? { toolResultIsError: false } : undefined }));
   const receipts = buildMessageToolResultPairing(sources);
-  const resultMap = new Map(), settledIds = new Set();
+  const resultMap = new Map(), settledIds = new Set(), succeededIds = new Set();
+  const unconfirmedKeys = new Set(rows.filter(row => row.role === 'tool_result' && row.toolKey &&
+    (!row.toolSucceeded || row.toolFailed)).map(row => row.toolKey));
   const receiptsByKey = new Map(rows.filter(row => row.role === 'tool_result' && row.toolKey).map(row => [row.toolKey, row]));
   const projection = projectWorkActivities(rows.map((row, index) => {
     if (row.role === 'tool_use') {
@@ -95,6 +98,8 @@ function expandedActivities(children, open, running, locale, depth) {
       const result = receipts.resultContentFor(sources[index], tool);
       if (result !== undefined) resultMap.set(row.id, result);
       if (receipts.hasResultFor(sources[index], tool)) settledIds.add(row.id);
+      if (receipts.resultIsErrorFor(sources[index], tool) === false && !unconfirmedKeys.has(row.toolKey) &&
+        !result.includes('<tool_use_error>')) succeededIds.add(row.id);
       return { kind: 'tools', key: row.id, resultMap, settledIds, toolCalls: [
         { clientId: row.id, toolName: tool.toolName, toolInput: tool.input }
       ] };
@@ -120,7 +125,7 @@ function expandedActivities(children, open, running, locale, depth) {
       const labels = row.workInput === undefined && row.workLabels?.length ?
         row.workLabels.map(label => wording ? label.en : label.zh) : [text.label || row.title];
       const receipt = receiptsByKey.get(row.toolKey) || (rows[index + 1]?.role === 'tool_result' ? rows[index + 1] : undefined);
-      const failed = receipt?.toolFailed || (activity.toolResult !== undefined &&
+      const failed = receipt?.toolFailed || (!succeededIds.has(row.id) && activity.toolResult !== undefined &&
         isToolResultFailureLike(descriptor, activity.toolResult));
       return labels.map((title, index) => {
         const id = labels.length > 1 ? row.id + ':action:' + index : activity.key;

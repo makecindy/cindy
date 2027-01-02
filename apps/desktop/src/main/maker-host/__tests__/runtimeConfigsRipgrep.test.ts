@@ -1,5 +1,6 @@
+import os from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   existsSync: vi.fn<(p: string) => boolean>(() => false),
@@ -97,5 +98,44 @@ describe('runtime-configs bundled ripgrep laziness (#1956)', () => {
     ensureBundledRipgrepReady();
     expect(getRipgrepBinaryPath()).toBe(path.join(expectedDevDir, rgBinaryName));
     expect(h.existsSync.mock.calls.length).toBe(probeCallsAfterHit);
+  });
+
+  it.skipIf(process.platform === 'win32')('已能执行的 rg 不改动文件状态,缺执行位时补上', async () => {
+    vi.doUnmock('node:fs');
+    mockEffectiveEndpoint();
+    const fs = await import('node:fs');
+    const { createAgentRuntimeConfigs } = await import('../runtimeConfigsCore.js');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-mode-'));
+    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+    const stateOf = (file: string) => {
+      const { mode, ctimeNs } = fs.lstatSync(file, { bigint: true });
+      return { mode: mode & 0o777n, ctimeNs };
+    };
+    const prepare = (name: string, mode: number) => {
+      const dir = path.join(root, name);
+      fs.mkdirSync(dir);
+      const file = path.join(dir, rgBinaryName);
+      fs.writeFileSync(file, 'rg');
+      fs.chmodSync(file, mode);
+      const configs = createAgentRuntimeConfigs({
+        readMemorySettings: () => ({}) as never,
+        userDataPath: () => root,
+        ripgrepCandidates: () => [dir],
+        codexBinaryPath: () => undefined,
+      });
+      return { file, configs };
+    };
+
+    const ready = prepare('ready', 0o755);
+    const before = stateOf(ready.file);
+    const clock = path.join(root, 'clock');
+    fs.writeFileSync(clock, '');
+    while (stateOf(clock).ctimeNs <= before.ctimeNs) fs.chmodSync(clock, 0o600);
+    expect(ready.configs.getRipgrepBinaryPath()).toBe(ready.file);
+    expect(stateOf(ready.file)).toEqual(before);
+
+    const blocked = prepare('blocked', 0o655);
+    expect(blocked.configs.getRipgrepBinaryPath()).toBe(blocked.file);
+    expect(stateOf(blocked.file).mode).toBe(0o755n);
   });
 });

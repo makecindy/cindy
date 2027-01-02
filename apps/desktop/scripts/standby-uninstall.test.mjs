@@ -49,3 +49,14 @@ describe('Windows desktop standby uninstall', () => {
     expect(uninstall + cleanup).not.toContain('schtasks.exe');
   });
 });
+
+it('preserves a verified protected lock-screen service only during an update', () => {
+  const init = installer.match(/!macro customUnInit\b([\s\S]*?)!macroend/)?.[1] ?? '';
+  const update = init.match(/\$\{If\} \$\{isUpdated\}([\s\S]*?)\$\{EndIf\}\s*\$\{EndIf\}/)?.[1] ?? '';
+  expect(update).toContain('cindy-windows-desktop-host.exe" --can-preserve-on-update');
+  expect(update).toMatch(/Pop \$R0\s+Pop \$R1\s+\$\{If\} \$R0 == 0\s+Goto cindy_remote_service_done/);
+  expect(init.match(/Goto cindy_remote_service_done/g)).toHaveLength(1);
+  expect(init.indexOf(' --uninstall')).toBeGreaterThan(init.indexOf(' --can-preserve-on-update'));
+  expect(init.indexOf(' --elevate-uninstall')).toBeGreaterThan(init.indexOf(' --uninstall'));
+  expect(init).toMatch(/--elevate-uninstall[\s\S]*Abort[\s\S]*cindy_remote_service_done:/);
+});

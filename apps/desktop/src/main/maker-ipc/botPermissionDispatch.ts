@@ -191,7 +191,9 @@ export async function prepareBotPermissionDispatch(session: Session): Promise<()
       }
       const expectedMode = effectiveBotLanePermissionMode(row.mode, row.role, row.routeKey);
       const live = session.stablePermissionModeState;
-      const temporary = row.role === 'channel' ? temporaryImPermissionForDispatch(session) : undefined;
+      const temporary = row.role === 'channel' || row.role === 'canonical'
+        ? temporaryImPermissionForDispatch(session)
+        : undefined;
       const permissionMatches = temporary
         ? expectedMode === temporary.previous &&
           temporary.isCurrent?.() !== false && live?.mode === temporary.mode && live.generation === temporary.generation

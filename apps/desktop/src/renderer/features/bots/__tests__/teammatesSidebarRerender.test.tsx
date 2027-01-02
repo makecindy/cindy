@@ -88,7 +88,7 @@ vi.mock('../botGroupStore', () => ({
 }));
 vi.mock('@/lib/makerChatStore', () => {
   const running = new Map();
-  return { makerChatStore: { ensureInitialMessages: vi.fn(), getRunningSnapshot: () => running, subscribeAll: () => () => {} } };
+  return { makerChatStore: { ensureInitialMessages: vi.fn(), getRunningSnapshot: () => running, subscribeAll: () => () => {}, subscribePendingInteractions: () => () => {}, peekPendingInteractions: () => null } };
 });
 vi.mock('../BotGenerationLabel', () => ({
   BotGenerationLabel: () => <span />,

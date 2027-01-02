@@ -570,6 +570,130 @@ describe('Chat Server membership notices', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'unsubscribe', scope: `conversation:${roomId}` }));
   });
+  describe('own membership events without an actor id', () => {
+    const peerId = '30000000-0000-4000-8000-000000000002';
+    const laneRooms = new Set<string>();
+    const archiveGroupLanes = vi.fn(async (_roomId: string, isCurrent: () => boolean) => { if (isCurrent()) laneRooms.clear(); });
+    let hidden: boolean;
+    let member: boolean;
+    let listGate: Promise<void> | undefined;
+    const listReads = () => fixture.handle.mock.calls.filter(([route]) => String(route).startsWith('/conversations?')).length;
+    const connect = async () => {
+      lifecycle();
+      laneRooms.clear();
+      laneRooms.add(roomId);
+      member = true;
+      listGate = undefined;
+      const previous = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation(async (route, method, body) => {
+        if (route.startsWith('/conversation-list-state?')) return { body: hidden ? [{ conversationId: roomId, hidden, revision: 1 }] : [] };
+        if (route.startsWith('/conversations?')) {
+          const visible = member && (!hidden || route.includes('includeHidden=true'));
+          await listGate;
+          return { body: visible ? [{ id: roomId, kind: 'group', name: 'Room', state: 'joined', archived: false, dissolved_at: null,
+            list_hidden: hidden, list_revision: 1, revision: 1 }] : [] };
+        }
+        return previous(route, method, body);
+      });
+      service.dispose();
+      fixture.sockets = [];
+      service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+        onChanged: changed, archiveGroupLanes, listActiveCloudGroupLaneRoomIds: async () => [...laneRooms],
+      } as unknown as BotGroupChatServiceDeps);
+      await service.listGroups();
+      await vi.advanceTimersByTimeAsync(2000);
+      const socket = fixture.sockets[0]!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(archiveGroupLanes).not.toHaveBeenCalled();
+      fixture.handle.mockClear();
+      return socket;
+    };
+    const own = async (socket: import('ws').WebSocket, ...states: string[]) => {
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '20',
+        changes: states.map(state => ({ type: 'membership.changed', actorId: peerId, entityId: roomId, data: { state } })) }));
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const holdListReads = () => {
+      const gate = Promise.withResolvers<void>();
+      listGate = gate.promise;
+      return async () => {
+        listGate = undefined;
+        gate.resolve();
+        await vi.advanceTimersByTimeAsync(1000);
+      };
+    };
+
+    it.each([{ states: ['left'] }, { states: ['banned'] }, { states: ['joined', 'left'] }])('archives the tasks of a hidden group after $states', async ({ states }) => {
+      hidden = true;
+      const socket = await connect();
+      member = false;
+      await own(socket, ...states);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listReads()).toBe(1);
+      expect(archiveGroupLanes).toHaveBeenCalledExactlyOnceWith(roomId, expect.any(Function));
+      expect(laneRooms.size).toBe(0);
+    });
+
+    it.each([true, false])('keeps the tasks of a rejoined group when its older departure is replayed (hidden=%s)', async isHidden => {
+      hidden = isHidden;
+      const socket = await connect();
+      await own(socket, 'left');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listReads()).toBe(hidden ? 1 : 0);
+      await own(socket, 'joined');
+      await own(socket, 'left', 'joined');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listReads()).toBe(hidden ? 1 : 0);
+      expect(archiveGroupLanes).not.toHaveBeenCalled();
+      expect(laneRooms.has(roomId)).toBe(true);
+    });
+
+    it('checks once more for departures received while an older list read is pending', async () => {
+      hidden = true;
+      const socket = await connect();
+      const release = holdListReads();
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listReads()).toBe(1);
+      member = false;
+      await own(socket, 'joined');
+      await own(socket, 'left');
+      await own(socket, 'left');
+      expect(listReads()).toBe(1);
+      await release();
+      expect(listReads()).toBe(2);
+      expect(archiveGroupLanes).toHaveBeenCalledExactlyOnceWith(roomId, expect.any(Function));
+    });
+
+    it('keeps the group when it is rejoined while the departure check is pending', async () => {
+      hidden = true;
+      const socket = await connect();
+      const release = holdListReads();
+      member = false;
+      await own(socket, 'left');
+      expect(listReads()).toBe(1);
+      member = true;
+      await own(socket, 'joined');
+      await release();
+      expect(listReads()).toBe(1);
+      expect(archiveGroupLanes).not.toHaveBeenCalled();
+      expect(laneRooms.has(roomId)).toBe(true);
+    });
+
+    it('does not check the group list when another member leaves', async () => {
+      hidden = false;
+      const socket = await connect();
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `conversation:${roomId}`, cursor: '13',
+        changes: [{ type: 'membership.changed', actorId: peerId, entityId: peerId, data: { state: 'left', role: 'member' } }] }));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'ack', scope: `conversation:${roomId}`, cursor: '13' }));
+      expect(listReads()).toBe(0);
+      expect(archiveGroupLanes).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([false, true])('preserves a room subscribed during a stale list read (tracked=%s)', async tracked => {
     lifecycle();
     const archiveGroupLanes = vi.fn(async () => {});

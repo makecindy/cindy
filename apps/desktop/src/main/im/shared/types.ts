@@ -138,10 +138,7 @@ export interface ImChannelAdapter {
     commit?: () => void | Promise<void>;
   } | null>;
   turnPermissionPolicyFor?(event: IMMessageEvent): TurnPermissionPolicy | undefined;
-  turnPolicyOptionalForMode?(
-    permissionMode: PermissionMode,
-    turnPermissionPolicy: TurnPermissionPolicy,
-  ): boolean;
+  isCompanionBot?(): boolean;
   groupHistoryAccessFor?(event: IMMessageEvent): GroupHistoryAccessScope | undefined;
   channelToolScopeFor?(event: IMMessageEvent): ChannelToolScope | undefined;
   replyMediaScopeFor?(userId: string): TelegramReplyMediaScope;

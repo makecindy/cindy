@@ -59,9 +59,9 @@ function splitTextNode(node: Text, matches: SessionLinkMatch[]): PhrasingContent
 
 const remarkSessionLinks: Plugin<[], Root> = () => {
   return (tree) => {
-    visit(tree, 'text', (node: Text, index, parent) => {
-      if (!parent || index == null) return;
-      if (parent.type === 'link') return;
+    visit(tree, (node, index, parent) => {
+      if (node.type === 'link' || node.type === 'linkReference') return SKIP;
+      if (node.type !== 'text' || !parent || index == null) return;
       if (!node.value || !textContainsDeepLink(node.value)) return;
 
       const matches = findSessionLinkMatches(node.value);

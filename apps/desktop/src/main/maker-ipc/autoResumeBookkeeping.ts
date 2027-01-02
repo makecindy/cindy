@@ -1,4 +1,6 @@
 import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from '../turnStallDiagnostics.js';
+import type { ModelGroupRecoveryStop } from '../../shared/modelGroupRecoveryStop.js';
+import { recordRecoveryStop, retainRecoveryStop } from './terminalTurnErrorSignals.js';
 import type { ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
 import { readAcpUsageLimitAttribution } from '../../shared/usageLimitRecovery.js';
@@ -115,17 +117,19 @@ export class AutoResumeBookkeeping {
       }
     }
     const d = (data ?? {}) as SuppressedTurnError;
+    const detail: SuppressedTurnError = {
+      ...snapshotTurnStallDiagnostics(d),
+      ...readAcpUsageLimitAttribution(d),
+      ...(typeof d.errorInstanceId === 'string' ? { errorInstanceId: d.errorInstanceId } : {}),
+      ...(typeof d.message === 'string' ? { message: d.message } : {}),
+      ...(typeof d.reason === 'string' ? { reason: d.reason } : {}),
+      ...(typeof d.sdkError === 'string' ? { sdkError: d.sdkError } : {}),
+    };
+    retainRecoveryStop(d, detail);
     this.suppressedErrors.set(sessionId, {
       attemptToken,
       deferredOwner,
-      detail: {
-        ...snapshotTurnStallDiagnostics(d),
-        ...readAcpUsageLimitAttribution(d),
-        ...(typeof d.errorInstanceId === 'string' ? { errorInstanceId: d.errorInstanceId } : {}),
-        ...(typeof d.message === 'string' ? { message: d.message } : {}),
-        ...(typeof d.reason === 'string' ? { reason: d.reason } : {}),
-        ...(typeof d.sdkError === 'string' ? { sdkError: d.sdkError } : {}),
-      },
+      detail,
       orcaTerminal: null,
       groupTerminal: null,
       retryOwnerClientId: null,
@@ -435,7 +439,7 @@ export class AutoResumeBookkeeping {
     attemptOrOptions:
       | number
       | { surfaceError?: boolean; surfaceBanner?: boolean; restoredRecovery?: boolean },
-    maybeOptions?: { surfaceBanner: boolean; restoredRecovery?: boolean },
+    maybeOptions?: { surfaceBanner: boolean; restoredRecovery?: boolean; modelGroupRecoveryStop?: ModelGroupRecoveryStop },
   ): boolean {
     const token = typeof attemptOrOptions === 'number' ? attemptOrOptions : undefined;
     const surfaceError =
@@ -461,6 +465,7 @@ export class AutoResumeBookkeeping {
       this.suppressedErrors.delete(sessionId);
       this.suppressedErrorClients.delete(sessionId);
       if (detail) {
+        if (maybeOptions?.modelGroupRecoveryStop) recordRecoveryStop(detail, maybeOptions.modelGroupRecoveryStop);
         const persisted = this.deps.persistSuppressedError(sessionId, detail);
         if (typeof persisted === 'string' && persisted) persistedErrorId = persisted;
         if (surfaceError) this.deps.surfaceSuppressedError?.(sessionId, detail);

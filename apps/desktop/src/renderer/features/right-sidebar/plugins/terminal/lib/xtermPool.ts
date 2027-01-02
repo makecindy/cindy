@@ -610,7 +610,7 @@ export function __resetPoolForTesting(): void {
   nativeTransitions.clear();
 }
 
-function attachSelectionCopyShortcut(terminal: Terminal): void {
+export function attachSelectionCopyShortcut(terminal: Terminal): void {
   terminal.attachCustomKeyEventHandler((event: KeyboardEvent) => {
     if (!isCopyShortcut(event)) return true;
     if (!terminal.hasSelection()) return true;
@@ -624,5 +624,7 @@ function attachSelectionCopyShortcut(terminal: Terminal): void {
 function isCopyShortcut(event: KeyboardEvent): boolean {
   if (event.type !== 'keydown') return false;
   if (event.key.toLowerCase() !== 'c') return false;
-  return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+  if (event.altKey || event.shiftKey) return false;
+  const isMac = typeof window !== 'undefined' && window.electronAPI?.platform === 'darwin';
+  return isMac ? event.metaKey : event.ctrlKey || event.metaKey;
 }

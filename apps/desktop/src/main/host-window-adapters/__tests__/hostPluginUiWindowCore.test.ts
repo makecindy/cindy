@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import type { IpcMainInvokeEvent } from 'electron';
+import { ScriptTarget, transpileModule } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { MCP_APPS_INVOKE } from '../../../shared/mcpApps.js';
@@ -17,7 +19,7 @@ function fakeSender() {
 
 type Registration = Parameters<typeof registerHostIpcProxies>[0];
 type Alias = NonNullable<Registration['aliases']>[number];
-function register(alias: Alias = HOST_PLUGIN_UI_ALIAS, options: { captureWindow?: (document: { id: string }) => void } = {}) {
+function register(alias: Alias = HOST_PLUGIN_UI_ALIAS, options: { captureWindow?: (document: { id: string }) => void; registration?: Partial<Registration> } = {}) {
   const entry = findHostIpcEntry(PLUGIN_UI_NATIVE_INTEREST)!;
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
   const ipcMain = {
@@ -28,7 +30,7 @@ function register(alias: Alias = HOST_PLUGIN_UI_ALIAS, options: { captureWindow?
   const invoke = vi.fn(async (_entry: unknown, _args: readonly unknown[], _document: { id: string; signal: AbortSignal }) => ({ updates: [] }));
   const captured: Array<{ id: string }> = [];
   const routed = registerHostIpcProxies({
-    ipcMain, entries: [entry], aliases: [alias],
+    ipcMain, entries: [entry], aliases: [alias], ...options.registration,
     admit: {
       'trusted-app-renderer': event => { if (!trusted.has(event.sender)) throw new Error('[PERMISSION_DENIED] untrusted renderer'); },
       'trusted-main-shell-renderer': () => {},
@@ -105,6 +107,63 @@ describe('client-mode plugin UI interest alias', () => {
     ]) await expect(r.call(sender, MCP_APPS_INVOKE, ...args)).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
     await expect(r.call(fakeSender(), MCP_APPS_INVOKE, null, { op: 'native-interest', epoch: '1', entries: [] }))
       .rejects.toThrow(/PERMISSION_DENIED/);
+    expect(r.invoke).not.toHaveBeenCalled();
+  });
+
+  it('hands other operations to the window views only after the sender and window are proven', async () => {
+    const state = { unproven: false };
+    const views = vi.fn((_event: unknown, args: readonly unknown[], _document: { id: string; signal: AbortSignal }) =>
+      (args[1] as { op?: string } | null)?.op === 'native-interest' ? undefined : Promise.resolve('view'));
+    const r = register({ ...HOST_PLUGIN_UI_ALIAS, invoke: views }, { captureWindow: () => { if (state.unproven) throw new Error('[PERMISSION_DENIED] window not proven'); } });
+    await expect(r.call(fakeSender(), MCP_APPS_INVOKE, 'sess-1', { op: 'open' })).rejects.toThrow(/PERMISSION_DENIED/);
+    const sender = fakeSender();
+    r.trusted.add(sender);
+    state.unproven = true;
+    await expect(r.call(sender, MCP_APPS_INVOKE, 'sess-1', { op: 'open' })).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(views).not.toHaveBeenCalled();
+    state.unproven = false;
+    await expect(r.call(sender, MCP_APPS_INVOKE, 'sess-1', { op: 'open' })).resolves.toBe('view');
+    expect(r.invoke).not.toHaveBeenCalled();
+    const document = views.mock.calls[0]![2];
+    await expect(r.call(sender, MCP_APPS_INVOKE, null, { op: 'native-interest', epoch: '1', entries: [] })).resolves.toEqual({ updates: [] });
+    expect(r.invoke.mock.calls[0]![2].id).toBe(document.id);
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    expect(document.signal.aborted).toBe(true);
+  });
+});
+
+describe('desktop registration', () => {
+  it('serves both the GitHub sign-in and the plugin views while the views entry stays closed to renderers', async () => {
+    const source = readFileSync(new URL('../../bootstrap-electron.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('{', source.indexOf('const routed = registerHostIpcProxies('));
+    const literal = source.slice(start, source.indexOf('    observeEvent:', start));
+    const compiled = transpileModule(`const registration = ${literal}};`, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+    const openGithubSignIn = vi.fn(() => true);
+    const views = vi.fn(() => Promise.resolve('view'));
+    const signIn = [findHostIpcEntry('ghosts:install-github-release')!, findHostIpcEntry('ghosts:github-release')!];
+    const redeemDrag = vi.fn(() => Promise.resolve('dropped'));
+    const pluginAppEntry = findHostIpcEntry('plugin-ui:views')!;
+    const pluginActionEntry = findHostIpcEntry('plugin-ui:actions')!;
+    const interest = findHostIpcEntry(PLUGIN_UI_NATIVE_INTEREST)!;
+    const scope = { vaultWindow: undefined, ipcMain: undefined, openGithubSignIn, pluginAppEntry, pluginActionEntry, localAgentControls: [], relayHostControls: [],
+      HOST_IPC_ENTRIES: [], HOST_PLUGIN_UI_ALIAS, pluginViews: { invoke: views, redeemDrag } };
+    const { ipcMain: _ipcMain, ...registration } = new Function(...Object.keys(scope), `${compiled}\nreturn registration;`)(...Object.values(scope)) as Registration;
+    const r = register(undefined, { registration: { ...registration, entries: [...signIn, pluginAppEntry, pluginActionEntry, interest] } });
+    const sender = fakeSender();
+    r.trusted.add(sender);
+    for (const entry of signIn) await expect(r.call(sender, entry.channel, 'sign-in')).resolves.toBe(true);
+    expect(openGithubSignIn).toHaveBeenCalledTimes(2);
+    await expect(r.call(sender, MCP_APPS_INVOKE, 'sess-1', { op: 'open' })).resolves.toBe('view');
+    expect(views).toHaveBeenCalledTimes(1);
+    expect(r.handlers.has(pluginAppEntry.channel)).toBe(false);
+    expect(r.handlers.has(pluginActionEntry.channel)).toBe(false);
+    await expect(r.call(fakeSender(), 'maker:redeem-composer-attachment-drag', {})).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(redeemDrag).not.toHaveBeenCalled();
+    await expect(r.call(sender, 'maker:redeem-composer-attachment-drag', {})).resolves.toBe('dropped');
+    const calls = source.slice(source.indexOf('{', source.indexOf('pluginViews = createHostPluginViews(')), source.indexOf('const routed = registerHostIpcProxies('));
+    const deps = transpileModule(`const deps = ${calls.slice(0, calls.lastIndexOf(')'))};`, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+    const route = new Function('pluginAppEntry', 'pluginActionEntry', 'ipcProxy', `${deps}\nreturn deps.invoke;`)(pluginAppEntry, pluginActionEntry, { invoke: (entry: { channel: string }) => entry.channel }) as (request: object) => string;
+    expect(['plugin-action', 'plugin-action-cancel', 'open'].map(action => route({ action }))).toEqual(['plugin-ui:actions', 'plugin-ui:views', 'plugin-ui:views']);
     expect(r.invoke).not.toHaveBeenCalled();
   });
 });

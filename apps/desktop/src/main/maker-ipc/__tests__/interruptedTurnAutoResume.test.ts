@@ -1769,4 +1769,11 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     expect(ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
     expect(ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
   });
+
+  it('never treats acp-policy-refusal as an interrupted turn eligible for auto-resume', () => {
+    expect(isInterruptedTurnError({
+      reason: 'acp-policy-refusal',
+      message: 'HTTP 529 overloaded_error. Engine policy refused.',
+    })).toBe(false);
+  });
 });

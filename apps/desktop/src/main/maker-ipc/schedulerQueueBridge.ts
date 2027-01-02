@@ -3,7 +3,7 @@ import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import type { SchedulerQueuedPreparation } from './schedulerQueuedPreparation.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { isPriorHeldInput, type AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
 export interface SchedulerQueuedPromptObserver {
   onDiscarded(): void;
@@ -57,8 +57,8 @@ export type SchedulerEnqueueResult = { clientId: string; queuedBehindBusy?: bool
 
 export interface SchedulerQueueBridge {
   ensureQueueRestored(sessionId: string): Promise<boolean>;
-  isSessionBusy(sessionId: string): boolean;
-  hasPendingInput(sessionId: string): boolean;
+  isSessionBusy(sessionId: string, priorHeld?: ReadonlySet<string>): boolean;
+  hasPendingInput(sessionId: string, priorHeld?: ReadonlySet<string>): boolean;
   hasQueuedPrompt(sessionId: string, scheduleId: string): boolean;
   enqueuePrompt(req: SchedulerQueuedPromptRequest): Promise<SchedulerEnqueueResult>;
   rejectStartup(sessionId: string, item: AgentInputQueuedMessage, message: string): void;
@@ -75,7 +75,7 @@ export interface SchedulerQueueBridge {
 
 interface SchedulerQueueBridgeDeps<Meta> {
   coordinator: Pick<AgentInputCoordinator, 'ensureQueueRestored' | 'isQueueRestored' | 'isQueuePaused' | 'hasPendingQueuedWork' | 'hasQueuedItemWhere' | 'remove'>;
-  isSessionBusy(sessionId: string): boolean;
+  isSessionBusy(sessionId: string, priorHeld?: ReadonlySet<string>): boolean;
   getSessionMeta(sessionId: string): Promise<Meta | null>;
   getSessionRowSnapshot(sessionId: string): Promise<SessionRowSnapshot | null>;
   createId(): string;
@@ -179,8 +179,8 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
       if (!recovering) releasePrompt(sessionId, clientId);
     },
     isSessionBusy: deps.isSessionBusy,
-    hasPendingInput: sessionId => inputCoordinator.hasPendingQueuedWork(sessionId)
-      || inputCoordinator.hasQueuedItemWhere(sessionId, () => true, { includeRecovery: true }),
+    hasPendingInput: (sessionId, priorHeld) => inputCoordinator.hasPendingQueuedWork(sessionId, priorHeld)
+      || inputCoordinator.hasQueuedItemWhere(sessionId, item => !isPriorHeldInput(item, priorHeld), { includeRecovery: true }),
     ensureQueueRestored: async (sessionId) => {
       await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
       return inputCoordinator.isQueueRestored(sessionId);

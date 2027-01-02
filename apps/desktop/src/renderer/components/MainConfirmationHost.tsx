@@ -1,6 +1,9 @@
 import { useEffect } from 'react';
 import type { MainConfirmationChoice } from '../../shared/mainConfirmation';
+import { toast } from '@/lib/toast';
 import { useConfirmDialog } from './ui/confirm-dialog-provider';
+
+const NOTICE_MS = 10_000;
 
 export function MainConfirmationHost() {
   const { confirm, confirmThree } = useConfirmDialog();
@@ -11,6 +14,10 @@ export function MainConfirmationHost() {
     const offDismiss = api.onDismissed((id) => pending.get(id)?.abort());
     const offRequest = api.onRequest((request) => {
       if (!request || typeof request.requestId !== 'string' || typeof request.title !== 'string') {
+        return;
+      }
+      if (request.notice) {
+        toast.info(request.title, { duration: NOTICE_MS });
         return;
       }
       if (pending.has(request.requestId)) return;

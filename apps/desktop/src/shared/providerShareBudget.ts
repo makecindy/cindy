@@ -1,5 +1,6 @@
 import { unifiedModelKeyId } from '@cindy/model-providers';
 
+export const OWNER_TOKEN_LIMIT_UNREADABLE = 'Owner token limit could not be read';
 export const PROVIDER_SHARE_MEMBER_TOKEN_LIMIT_MAX = 1_000_000_000_000;
 export const MEMBER_TOKEN_LIMIT_UNITS = ['B', 'M', 'K', 'token'] as const;
 export type MemberTokenLimitUnit = typeof MEMBER_TOKEN_LIMIT_UNITS[number];

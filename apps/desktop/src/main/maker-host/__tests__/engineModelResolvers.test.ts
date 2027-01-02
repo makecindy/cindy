@@ -100,6 +100,20 @@ describe('Codex resolvers', () => {
 });
 
 describe('Pi resolvers', () => {
+  it('caps hosted guest overrides at the shared catalog maximum', () => {
+    const catalog = catalogFor('pi', 200_000);
+    catalog.providers.find((provider) => provider.id === 'xd')!.models.pi![0].contextWindowMax = 262_144;
+    const resolvers = createPiModelResolvers({ getCatalog: () => catalog, resolveContextProviderId: xdOnly });
+    const read = resolvers.resolveModelContextLimit;
+    const guest = { hostedGuest: true } as const;
+    expect(read('xd', 'shared-model', guest)).toBe(200_000);
+    state.limits.set('pi:xd:shared-model', 524_288);
+    expect(read('xd', 'shared-model', guest)).toBe(262_144);
+    expect(read('xd', 'shared-model')).toBe(524_288);
+    state.limits.set('pi:xd:shared-model', 190_000);
+    expect(read('xd', 'shared-model', guest)).toBe(190_000);
+  });
+
   it('resolve with the plain route resolver: an unnamed provider is the gateway descriptor', () => {
     const catalog = catalogFor('pi');
     const second = catalog.providers.find((provider) => provider.id !== 'xd')!.id;

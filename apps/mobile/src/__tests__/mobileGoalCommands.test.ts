@@ -20,18 +20,27 @@ import { reconcileNewSessionSubmitDraft } from '@/session/newSessionRuntimeRecon
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import {
-  applyHostModelGroupResult, applyHostModelGroupRoute, bindHostModelGroupSession, buildHostModelGroupRouteNote, hostModelGroupUnavailableText,
+  applyHostModelGroupResult, applyHostModelGroupRoute, bindHostModelGroupSession, buildHostModelGroupRouteNote, hostModelGroupUnavailableText, isHostModelGroupFallbackBlocked,
   resolveHostModelGroup,
 } from '@/session/hostModelGroups';
-import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
+import { mobileSourceRouteForModel, type HostModelGroupsPayload } from '@/session/sourceRouteProviders';
+import { applyPluginEnginePick, applyRemoteAgentPick, buildRemoteCreateSessionOptions, isExpandedModelGroupId } from '@/session/newSession';
+import { nextHostModelGroupSyncKey } from '@/session/useNewSessionHostDefaults';
+import { newSessionDraft } from './fixtures/newSession';
+import { createSessionStopRequests } from '@/session/sessionStopRequest';
 import { replaceCreatedSessionRoute } from '@/session/sessionDrawerNavigation';
 
-function callback(path: string, name: string) {
-  const source = ts.createSourceFile(path, readFileSync(resolve(process.cwd(), path), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const newSessionPath = 'app/sessions/new.tsx';
+const newSessionSource = ts.createSourceFile(newSessionPath, readFileSync(resolve(process.cwd(), newSessionPath), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function callback(name: string, effect = false) {
+  const source = newSessionSource;
   let body = '';
   function visit(node: ts.Node) {
     if (ts.isVariableDeclaration(node) && node.name.getText(source) === name && node.initializer && ts.isCallExpression(node.initializer)) {
       body = node.initializer.arguments[0].getText(source);
+    }
+    if (effect && ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect' && node.arguments[0]?.getText(source).includes(name)) {
+      body = node.arguments[0].getText(source);
     }
     ts.forEachChild(node, visit);
   }
@@ -39,8 +48,11 @@ function callback(path: string, name: string) {
   if (!body) throw new Error(`Missing page callback ${name}`);
   return (bindings: Record<string, unknown>) => new Function(...Object.keys(bindings), ts.transpileModule(`return (${body});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(bindings));
 }
-const newCreate = callback('app/sessions/new.tsx', 'create');
-const goalCreate = callback('app/sessions/new.tsx', 'createGoalSession');
+const newCreate = callback('create');
+const goalCreate = callback('createGoalSession');
+const draftRoute = callback('activeDraftSourceRoute');
+const restoreRoute = callback('modelGroupRestoreDeviceRef.current', true);
+const syncRoute = callback('hostModelGroupSyncKeyRef.current', true);
 const sessionSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let sendSource = '';
 let readRouteParamSource = '';
@@ -75,6 +87,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     agentAuthVerdict: 'ready', applyRemoteAgentPick: (value: unknown) => value,
     pluginEnginePick: null, applyPluginEnginePick: (value: unknown) => value,
     createNewSessionId: () => 'new-goal-task', saveNewSessionPreferences: noop,
+    beginSessionStart: noop, cancelSessionStart: noop, goalStartId: (id: string) => `goal:${id}`,
     getDeviceProvidersGen: () => 1, reconcileNewSessionSubmitDraft, targetAgentHasFast: () => false,
     withTransientRemoteRetry: (fn: () => Promise<unknown>) => fn(), openLink: noop, subscribe: vi.fn(async () => {}),
     buildRemoteCreateSessionOptions: (value: unknown) => value, normalizeCreateSessionResult: (value: unknown) => value,
@@ -89,18 +102,18 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     modelGroupDraftEffort: null,
     effectiveModelGroupId: null as string | null,
     effectiveModelGroupName: null as string | null,
-    activeAttachedSourceRouteId: null as string | null,
     activeDraftSourceRouteId: null as string | null,
     sourcePinned: false,
     hostModelGroupsPayload: null,
-    implicitMobileSourceRouteSelection,
+    attachedSourceRouteChoice: null, mobileSourceRouteForModel,
     basePillModelSummary: 'test-model',
     resolveHostModelGroup, applyHostModelGroupRoute, applyHostModelGroupResult, bindHostModelGroupSession, buildHostModelGroupRouteNote,
-    hostModelGroupUnavailableText,
+    hostModelGroupUnavailableText, isHostModelGroupFallbackBlocked,
     remoteAgentCatalogs: [], i18nInstance: { language: 'en' },
     confirmAgentUnauthenticated: vi.fn(async () => ({ unauthenticated: false, fresh: null })),
   };
   overrides(bindings);
+  bindings.activeDraftSourceRouteId = draftRoute(bindings)()?.id ?? null;
   const submitGoal = vi.fn(goalCreate(bindings) as (input: { objective: string }) => Promise<void>);
   bindings.createGoalSession = submitGoal;
   return { bindings, run: newCreate(bindings) as () => Promise<void>, submitGoal };
@@ -138,6 +151,7 @@ function existingHarness(args = 'target') {
     composerDocumentProjectedText, serializeComposerDocument, reconcileComposerProjectedText, emptyComposerDocument,
     canUseComposer: true, canConfigureSessionModel: true, attachments: [] as unknown[], attachmentsRef: { current: [] as unknown[] }, pendingUploads: [],
     sendInFlightRef: { current: false }, sending: false, setSending: vi.fn((_sending: boolean) => {}), currentSession: session,
+    sendingClientIdRef: { current: null }, setSendingMessage: vi.fn(), sessionStopRequests: createSessionStopRequests(),
     beginSendHandoff: () => () => false,
     invalidateHistoryRecoveryNavigation: vi.fn(),
     outboxConnectionBlockedNow: () => false, getPendingUploadCount: () => 0,
@@ -150,7 +164,7 @@ function existingHarness(args = 'target') {
     commandNeedsRemoteSession: () => false, extractMobileSessionReferences: () => [], selectMobileSessionRefsForHydration: () => [], outboxDispatchBlockedNow: () => false,
     runtimeOptions: { planModeSupported: true }, permissionModeOrAsk: (mode: string) => mode,
     dismissPromptRecommendation: noop, hydrateComposerMessageReferenceBodies: async (doc: unknown) => doc,
-    resolvePastedSessionLinkLabel: noop, requestMessageListFollowLatest: noop, exitQuestionReading: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
+    resolvePastedSessionLinkLabel: noop, requestMessageListFollowLatest: noop, exitQuestionReading: noop, cancelRouteFocusJump: noop, noteLocalSend: noop, hasPastePlaceholders: () => false,
     beginOutboxAttachmentHandoff: async () => ({ prepare: async () => [], release: noop }),
     attachmentPreviews: {}, incomingShareSlotOrder, buildOutboxItem, trackLateVoiceRefinement, createOutboxClientId: () => 'ordinary-message',
     status: 'online', holdBackgroundConnection: () => noop, beginBackgroundWork: noop,
@@ -176,6 +190,42 @@ function existingHarness(args = 'target') {
 }
 
 describe('new task /goal page callback', () => {
+  it.each(['restore', 'push'])('keeps the selected remote model after a stale route %s and late catalog', async (origin) => {
+    const resolveModelGroup = vi.fn();
+    const h = newHarness('/goal target', (bindings) => {
+      const id = 'src:pool:A';
+      const selection = { type: 'route', id };
+      const pick = { agentKind: 'pi', providerId: 'p', model: 'B', deviceId: 'remote', effort: '', fastMode: false };
+      Object.assign(bindings, {
+        draft: newSessionDraft({ agentKind: 'pi', providerId: 'p', model: 'A', workspaceKind: 'dialogue' }),
+        remoteAgentPick: pick, applyRemoteAgentPick, applyPluginEnginePick, buildRemoteCreateSessionOptions,
+        newSessionPreferencesLoaded: true, isSharedTaskPeer: () => false, isExpandedModelGroupId,
+        userTouchedRuntimeRef: { current: false }, modelGroupRestoreDeviceRef: { current: null },
+        newSessionPreferences: origin === 'restore' ? { modelGroupByDevice: { host: { id } } } : {},
+        hostModelGroupSyncKeyRef: { current: null }, nextHostModelGroupSyncKey,
+        hostLiveModelGroup: { deviceId: 'host', pushed: true, selection },
+        setAttachedSourceRouteChoice: (choice: unknown) => { bindings.attachedSourceRouteChoice = choice; },
+        setPinnedSourceDeviceId: vi.fn(), setModelGroupChoice: vi.fn(), persistModelPreferences: vi.fn(),
+      });
+      Object.assign(bindings.maker as object, { resolveModelGroup });
+      (origin === 'restore' ? restoreRoute : syncRoute)(bindings)();
+      expect(bindings.attachedSourceRouteChoice).toEqual({ controlledDeviceId: 'host', id });
+      expect(draftRoute(bindings)()).toBeNull();
+      bindings.hostModelGroupsPayload = {
+        groups: [], sourceRoutes: [], expandedRoutes: [{
+          id, name: 'A', parent: { id: 'pool', name: 'Pool' },
+          candidates: [{ agentKind: 'pi', providerId: 'p', model: 'A' }],
+        }],
+      } satisfies HostModelGroupsPayload;
+    });
+    await h.run();
+    expect(h.bindings.setGoalError).toHaveBeenLastCalledWith(null);
+    expect(resolveModelGroup).not.toHaveBeenCalled();
+    expect(h.bindings.maker.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'pi', model: 'B', providerId: 'p', agentDeviceId: 'remote',
+    }));
+  });
+
   it('creates one actual task and sets its Goal exactly once, preserving the handoff lock', async () => {
     const h = newHarness();
     await h.run();
@@ -250,6 +300,19 @@ describe('new task /goal page callback', () => {
     expect(resolveModelGroup).toHaveBeenCalledTimes(2);
     expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
     expect(harness.bindings.setGoalError).not.toHaveBeenLastCalledWith(expect.stringContaining('Try again'));
+  });
+  it.each(['openai', null])('blocks a goal when the draft would reuse an excluded credits provider (%s)', async providerId => {
+    const harness = newHarness('/goal target', (bindings) => {
+      Object.assign(bindings, { remoteAgentPick: null, effectiveModelGroupId: 'daily', effectiveModelGroupName: 'Daily' });
+      Object.assign(bindings.draft as object, { agentDeviceId: undefined, agentKind: 'codex', providerId, model: 'gpt-5' });
+      Object.assign(bindings.maker as object, { resolveModelGroup: async () => ({
+        outcome: 'unavailable', groupName: 'Daily', blockedFallbackProviderIds: ['openai'],
+        trace: [{ state: 'skipped', why: 'limited', providerId: 'openai', model: 'gpt-5' }],
+      }) });
+    });
+    await harness.run();
+    expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
+    expect(harness.bindings.setGoalError).toHaveBeenLastCalledWith('models.modelGroups.picker.switchUnavailableWhy');
   });
   it('hard-stops mobile Goal creation instead of falling back when smart route hits belowReserve', async () => {
     const resolveModelGroup = vi.fn().mockResolvedValueOnce({

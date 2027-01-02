@@ -8,6 +8,8 @@ export const REGION_SCREENSHOT_CHANNEL = {
   BEGIN: 'region-screenshot:begin',
   PAINTED: 'region-screenshot:painted',
   FOCUSED: 'region-screenshot:focused',
+  CROSS_DISPLAY: 'region-screenshot:cross-display',
+  CROSS_PREVIEW: 'region-screenshot:cross-preview',
   SELECTION_START: 'region-screenshot:selection-start',
   CLEAR: 'region-screenshot:clear',
   END: 'region-screenshot:end',
@@ -127,7 +129,40 @@ export interface RegionScreenshotHit {
   preferredRect?: RegionRect;
 }
 
+export interface CrossDisplayFrame extends RegionSize {
+  tiles: { image: RegionScreenshotBitmap; destination: RegionRect; profile?: Uint8Array<ArrayBuffer> }[];
+}
+
+export type CrossDisplayUpdate =
+  | { kind: 'preview'; rect: RegionRect }
+  | { kind: 'select'; rect: RegionRect; data: string }
+  | { kind: 'clear' | 'frame' }
+  | { kind: 'edits'; data: string };
+
+type CrossDisplayEdits = { data: string; offset: RegionPoint };
+type CrossDisplaySelection = { rect: RegionRect; size: RegionSize; controls: boolean };
+
+export type CrossDisplayPreview = { token: string } & (
+  | (CrossDisplaySelection & { kind: 'preview'; local: boolean })
+  | (CrossDisplaySelection & { kind: 'select'; local: true })
+  | (CrossDisplaySelection & CrossDisplayEdits & { kind: 'select'; local: false })
+  | (CrossDisplayEdits & { kind: 'edits' })
+  | (CrossDisplayEdits & { kind: 'single'; rect: RegionRect })
+);
+
+export function displayUnion(bounds: RegionRect[]): RegionRect {
+  const x = Math.min(...bounds.map(b => b.x));
+  const y = Math.min(...bounds.map(b => b.y));
+  return {
+    x, y,
+    width: Math.max(...bounds.map(b => b.x + b.width)) - x,
+    height: Math.max(...bounds.map(b => b.y + b.height)) - y,
+  };
+}
+
 export interface RegionScreenshotBegin {
+  displayBounds?: RegionRect;
+  desktopBounds?: RegionRect;
   previewProfile?: Uint8Array<ArrayBuffer>;
   translationPreference?: ScreenshotTranslationPreference;
   token: string;

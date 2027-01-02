@@ -22,9 +22,12 @@ import {
   UI_ACTION_TRIGGER_PREFIX,
 } from '../../shared/interruptedTurn';
 import {
+  findLatestEditableQueuedMessage,
   getPendingQueueRowPresentation,
   resolvePendingQueueEditSubmission,
+  resolvePendingQueueRowAvailability,
 } from '@/components/new-chat/pendingQueueRowPresentation';
+import { EXECUTION_PAUSE_LOCK_ID } from '@cindy/maker-shared/queue';
 import type { QueuedMessage } from '@/lib/makerChatStore';
 
 function queuedMessage(patch: Partial<QueuedMessage> = {}): QueuedMessage {
@@ -304,10 +307,11 @@ describe('PendingQueueBubble merge actions', () => {
   it.each([
     ['text paste', 0], ['paste text', 1], ['paste paste', 0], ['text paste text', 1],
     ['paste text text', 2], ['text paste text text text', 3], ['text text text', 3], ['text locked text', 1],
+    ['text reply', 0], ['text reply text', 1], ['reply text text', 2],
   ] as const)('limits the menu to the compatible suffix of %s', async (pattern, expected) => {
     const locked = new Set<string>();
     const queue = pattern.split(' ').map((kind, index) => {
-      const row = queuedMessage({ clientId: String(index) });
+      const row = queuedMessage({ clientId: kind === 'reply' ? 'question-reply:q:1' : String(index) });
       row.chatMessage.clientId = row.clientId;
       if (kind === 'locked') locked.add(row.clientId);
       if (kind === 'paste') row.chatMessage.pastedTextRanges = [{ start: 0, end: 6, display: 'paste' }];
@@ -839,5 +843,144 @@ describe('PendingQueuePanel hidden remote-exec wakeups', () => {
     const firstHandle = container.querySelector('.pending-queue-drag-handle') as HTMLButtonElement;
     fireEvent.keyDown(firstHandle, { key: 'ArrowDown' });
     expect(onReorder).toHaveBeenCalledWith('u1', 3);
+  });
+});
+
+describe('findLatestEditableQueuedMessage and PendingQueueBubble edit shortcut', () => {
+  it('picks the latest editable visible message and skips non-editable trailing entries', () => {
+    const editableOld = queuedMessage({ clientId: 'user-1', text: 'first' });
+    const editableLatest = queuedMessage({ clientId: 'user-2', text: 'second' });
+    const otherTask = queuedMessage({
+      clientId: 'session-3',
+      text: 'from task',
+      origin: { kind: 'session', senderSessionId: 'other', senderSessionTitle: 'Other', displayText: 'from task' },
+    });
+    const scheduled = queuedMessage({
+      clientId: 'sched-4',
+      text: 'scheduled',
+      origin: { kind: 'scheduler', scheduleId: 's1', scheduleName: 'Daily' },
+    });
+    const pluginMsg = queuedMessage({
+      clientId: 'plugin-5',
+      text: 'from plugin',
+      sourcePlugin: { pluginId: 'ext-1', name: 'Ext' },
+    });
+    const orcaMsg = queuedMessage({
+      clientId: 'orca-6',
+      text: 'orca',
+      origin: { kind: 'orca', senderLabel: 'Worker' },
+    });
+    const synthetic = queuedMessage({
+      clientId: 'sys-7',
+      text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+    });
+    const hidden = queuedMessage({
+      clientId: 'remote-exec-bg:mid-8',
+      text: `${UI_ACTION_TRIGGER_PREFIX}wakeup`,
+    });
+    const pendingEnqueue = queuedMessage({
+      clientId: 'pending-9',
+      text: 'sending',
+      isPendingEnqueue: true,
+    });
+    const remoteOutbox = queuedMessage({
+      clientId: 'remote-10',
+      text: 'waiting remote',
+      remoteDelivery: { state: 'waiting' },
+    });
+    const steering = queuedMessage({ clientId: 'steer-11', text: 'steering' });
+    const editLocked = queuedMessage({ clientId: 'locked-12', text: 'locked' });
+
+    const queue = [
+      editableOld,
+      editableLatest,
+      otherTask,
+      scheduled,
+      pluginMsg,
+      orcaMsg,
+      synthetic,
+      hidden,
+      pendingEnqueue,
+      remoteOutbox,
+      steering,
+      editLocked,
+    ];
+
+    const picked = findLatestEditableQueuedMessage(queue, {
+      steeringClientIds: ['steer-11'],
+      editLocks: ['locked-12'],
+      interactionLocks: [EXECUTION_PAUSE_LOCK_ID],
+    });
+    expect(picked?.clientId).toBe('user-2');
+
+    expect(
+      findLatestEditableQueuedMessage(queue, {
+        steeringClientIds: ['steer-11'],
+        editLocks: ['locked-12'],
+        interactionLocks: ['pending-queue-panel'],
+      }),
+    ).toBeNull();
+
+    expect(
+      findLatestEditableQueuedMessage(queue, {
+        steeringClientIds: [],
+        editLocks: [],
+        interactionLocks: [],
+        readOnly: true,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolvePendingQueueRowAvailability({
+        entry: remoteOutbox,
+        index: 0,
+        count: 1,
+        steeringClientIds: [],
+        editLocks: [],
+        interactionLocks: [],
+      }).canEdit,
+    ).toBe(false);
+  });
+
+  it('shows the Up Arrow shortcut hint on the Edit menu item without changing its accessible name', () => {
+    const entry = queuedMessage({
+      clientId: 'shortcut-1',
+      text: 'latest editable',
+      chatMessage: { ...queuedMessage().chatMessage, clientId: 'shortcut-1', content: 'latest editable' },
+    });
+    const rendered = render(
+      createElement(
+        MemoryRouter,
+        null,
+        createElement(
+          Tooltip.Provider,
+          null,
+          createElement(
+            ConfirmDialogProvider,
+            null,
+            createElement(PendingQueueBubble, {
+              pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+              entry,
+              index: 0,
+              count: 1,
+              editingClientId: null,
+              steeringClientIds: [],
+              editLocks: [],
+              interactionLocks: [],
+              editShortcut: '↑',
+              onEdit: vi.fn(),
+              onMove: vi.fn(),
+              onRemove: vi.fn(),
+            }),
+          ),
+        ),
+      ),
+    );
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') });
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+    const editItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
+    expect(editItem.getAttribute('aria-keyshortcuts')).toBe('ArrowUp');
+    expect(editItem.textContent).toContain('↑');
   });
 });

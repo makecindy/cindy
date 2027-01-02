@@ -8,6 +8,8 @@ import { createSessionListTranslator, localizeRemoteSessionListItem } from '@/se
 import {
   buildMobileHomePresentation as buildMobileHomePresentationShared,
   buildMobileHomeFilterIndex as buildSharedFilterIndex,
+  MOBILE_HOME_ALL_DEVICES,
+  type MobileHomeDeviceLike,
   type MobileHomeFilterOptions,
   sessionMatchesProjectDir,
   type MobileHomeSessionLike,
@@ -141,6 +143,32 @@ function formatDeviceNames(names: readonly string[]): string {
   } catch {
     return quoted.join(', ');
   }
+}
+
+export function resolveMobileHomePrimaryDevice(
+  devices: readonly MobileHomeDeviceLike[],
+  sessions: readonly MobileHomeSessionLike[],
+  selectedDeviceId: string | null | undefined,
+): { deviceId: string; label: string } | null {
+  const ownDevices = devices.filter((device) => !isSharedTaskPeer(device.deviceId));
+  const targetId = selectedDeviceId && selectedDeviceId !== MOBILE_HOME_ALL_DEVICES && !isSharedTaskPeer(selectedDeviceId)
+    ? selectedDeviceId
+    : null;
+  const pick = (device: MobileHomeDeviceLike) => ({
+    deviceId: device.deviceId,
+    label: deviceDisplayName(device.deviceId, device.name, ownDevices),
+  });
+  if (targetId) {
+    const selected = ownDevices.find((device) => device.deviceId === targetId);
+    if (selected) return selected.canOpen !== false ? pick(selected) : null;
+    if (sessions.some((session) =>
+      session.status !== 'deleted' && (session.canonicalDeviceId ?? session.deviceLinkDeviceId) === targetId,
+    )) {
+      return null;
+    }
+  }
+  const first = ownDevices.find((device) => device.canOpen !== false);
+  return first ? pick(first) : null;
 }
 
 export function excludeOrcaWorkerSessions<T extends Pick<RemoteSession, 'id' | 'orcaRole' | 'orcaRemoteLead'>>(

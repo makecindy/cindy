@@ -25,6 +25,7 @@ import {
 import { startThreadControlFlow } from './controlFlow';
 import { enterControl, enterDirectPicker } from './controlState';
 import { bindingStore, executeDetach } from '../binding';
+import { taskBindingIdentity } from '../bindingSnapshot';
 import type { IdentityKey, InteractiveCardSpec } from '@cindy/im';
 import type { ImChannelAdapter } from './types';
 import {
@@ -211,10 +212,8 @@ export function createSlashHandlers(
           await safeSendText(ctx, threadUi.newDeprecated);
           return true;
         }
-        if (
-          turnRunner.rotateCompanionLane &&
-          !bindingStore.get({ channel, botContextId: ctx.botContextId, userId: ctx.userId, ...(ctx.scopeKey ? { scopeKey: ctx.scopeKey } : {}) })
-        ) {
+        const identity = taskBindingIdentity(channel, ctx.botContextId, ctx.userId, ctx.scopeKey);
+        if (turnRunner.rotateCompanionLane && !bindingStore.get(identity)) {
           let companionNew: 'unbound' | 'owner-dm' | 'rotated' | { unavailable: string };
           try {
             companionNew = await turnRunner.rotateCompanionLane(ctx.botContextId, ctx.userId, ...scopeArgs);
@@ -253,12 +252,6 @@ export function createSlashHandlers(
           return true;
         }
         if (adapter.sessions.createTaskOnNew !== false && repo.createFreshSession) {
-          const identity: IdentityKey = {
-            channel,
-            botContextId: ctx.botContextId,
-            userId: ctx.userId,
-            ...(ctx.scopeKey ? { scopeKey: ctx.scopeKey } : {}),
-          };
           const attachedTargetSessionId = bindingStore.get(identity);
           const { previous } = await repo.createFreshSession(
             ctx.botContextId,
@@ -306,7 +299,7 @@ export function createSlashHandlers(
         }
         const { row } = target;
         if (row.agentKind === 'acp') {
-          const engine = await readImPluginEngine(row);
+          const engine = await readImPluginEngine(row, true);
           const section = engine ? pluginEngineModelSection(engine) : null;
           if (!section) {
             await safeSendText(ctx, imText('imBot.text.shared.slash.pluginEngineModelsUnavailable'));
@@ -515,12 +508,9 @@ export function createSlashHandlers(
           await safeSendText(ctx, threadUi.perThreadConfigUnsupported);
           return true;
         }
-        const attachedSessionId = bindingStore.get({
-          channel,
-          botContextId: ctx.botContextId,
-          userId: ctx.userId,
-          ...(ctx.scopeKey ? { scopeKey: ctx.scopeKey } : {}),
-        });
+        const attachedSessionId = bindingStore.get(
+          taskBindingIdentity(channel, ctx.botContextId, ctx.userId, ctx.scopeKey),
+        );
         const companionBound = !attachedSessionId && !!turnRunner.companionBotIdFor?.(ctx.botContextId);
         const companionRow = companionBound
           ? await turnRunner.peekCompanionRouteTarget?.(ctx.botContextId, ctx.userId, ...scopeArgs)

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
+import { openKeychain } from './desktopCredentialKey.js';
 import { runNativeAbiProbe } from './localDb/nativeAbiProbe';
 import { resolveDesktopSqliteVecExtPath } from './localDb/sqliteVecLoader';
 import { traceNativeAbiSmoke } from './nativeAbiSmokeTrace.js';
@@ -25,6 +26,7 @@ export async function runPackagedNativeAbiSmoke(): Promise<void> {
     assert.ok(process.argv.includes('--user-data-dir=' + profile), 'ABI smoke profile does not match the launcher');
     app.setPath('userData', directory);
     resultFile = path.join(directory, 'desktop-native-abi-result.json');
+    if (process.platform === 'darwin') openKeychain();
     const temporary = fs.mkdtempSync(path.join(directory, 'probe-'));
     traceNativeAbiSmoke('app:native-abi:start');
     let nativeAbi;

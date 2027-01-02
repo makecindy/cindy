@@ -125,29 +125,89 @@ export function resolveSharedProviderId(
   kind: AgentKind,
   model: string,
   providerId: string | null | undefined,
-  context: { runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'>; actualModel?: string } = {},
+  context: {
+    runtimeAxes?: Pick<Parameters<typeof resolveSessionRuntimeAxes>[0], 'effort' | 'fastMode'>;
+    actualModel?: string;
+    quotaAllows?: (providerId: string) => boolean;
+    assertQuota?: (providerId: string) => void;
+  } = {},
 ): string | null {
-  if (context.runtimeAxes) {
-    const candidates = views.filter(view => (!providerId || view.id === providerId) && isAllowed(view.id));
-    const selected = effectiveSourceIdForModel(candidates, providerId, model, kind);
-    if (selected) {
-      const offered = findCatalogModel(candidates.find(view => view.id === selected), model, kind, { exact: true });
-      if (!offered) return null;
-      if (context.actualModel !== undefined && context.actualModel !== offered.id &&
-          context.actualModel !== offered.selectedInterface?.wireModelId) return null;
-      const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
-      if (!axes.ok) {
-        throw new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`);
-      }
+  const checkRuntimeAxes = (selected: string): { ok: true } | { ok: false; error?: Error } => {
+    if (!context.runtimeAxes) return { ok: true };
+    const offered = findCatalogModel(views.find((view) => view.id === selected), model, kind, { exact: true });
+    if (!offered) return { ok: false };
+    if (context.actualModel !== undefined && context.actualModel !== offered.id &&
+        context.actualModel !== offered.selectedInterface?.wireModelId) return { ok: false };
+    const axes = resolveSessionRuntimeAxes({ model: offered, ...context.runtimeAxes, effortExplicit: true, fastExplicit: true });
+    if (!axes.ok) {
+      return {
+        ok: false,
+        error: new Error(`[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] The execution computer does not support this model's ${axes.reason === 'effort-unavailable' ? 'effort' : 'Fast setting'}.`),
+      };
     }
+    return { ok: true };
+  };
+  if (providerId) {
+    let selected: string | null;
+    if (!context.runtimeAxes) {
+      selected = views.some((view) => view.id === providerId) && isAllowed(providerId) ? providerId : null;
+    } else {
+      const candidates = views.filter((view) => view.id === providerId);
+      const matched = effectiveSourceIdForModel(candidates, providerId, model, kind);
+      if (!matched || !isAllowed(matched)) return null;
+      const checked = checkRuntimeAxes(matched);
+      if (!checked.ok) {
+        if (checked.error) throw checked.error;
+        return null;
+      }
+      selected = matched;
+    }
+    if (!selected) return null;
+    if (context.assertQuota) context.assertQuota(selected);
+    else if (context.quotaAllows && !context.quotaAllows(selected)) return null;
     return selected;
   }
-  if (providerId) {
-    return isAllowed(providerId) && views.some((view) => view.id === providerId) ? providerId : null;
+  const pick = (
+    selector: (pool: ProviderView[]) => string | null,
+    skipExhausted: boolean,
+  ): { selected: string | null; exhausted: string | null; axisError?: Error } => {
+    let candidates = [...views];
+    let exhausted: string | null = null;
+    let axisError: Error | undefined;
+    let selected = selector(candidates);
+    while (selected) {
+      if (isAllowed(selected)) {
+        const checked = checkRuntimeAxes(selected);
+        if (!checked.ok) {
+          if (checked.error) axisError ??= checked.error;
+          if (!skipExhausted) return { selected: null, exhausted, axisError };
+        } else if (!skipExhausted || !context.quotaAllows || context.quotaAllows(selected)) {
+          return { selected, exhausted, axisError };
+        } else {
+          exhausted ??= selected;
+        }
+      }
+      candidates = candidates.filter((view) => view.id !== selected);
+      selected = selector(candidates);
+    }
+    return { selected: null, exhausted, axisError };
+  };
+  const effective = pick((pool) => effectiveSourceIdForModel(pool, null, model, kind), true);
+  if (effective.selected) {
+    if (!context.quotaAllows) context.assertQuota?.(effective.selected);
+    return effective.selected;
   }
-  const shared = views.filter((view) => isAllowed(view.id));
-  return effectiveSourceIdForModel(shared, null, model, kind)
-    ?? actualSourceIdForModel(shared, null, model, kind);
+  if (effective.exhausted) {
+    context.assertQuota?.(effective.exhausted);
+    return null;
+  }
+  if (effective.axisError) throw effective.axisError;
+  if (context.runtimeAxes) return null;
+  const actual = pick((pool) => actualSourceIdForModel(pool, null, model, kind), false);
+  if (!actual.selected) return null;
+  if (context.assertQuota) context.assertQuota(actual.selected);
+  else if (context.quotaAllows && !context.quotaAllows(actual.selected)) return null;
+  return actual.selected;
 }
 
 export function resolveGuestProviderId(

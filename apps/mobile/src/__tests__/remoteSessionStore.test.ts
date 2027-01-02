@@ -7,12 +7,12 @@ import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { buildMobileToolInputDetail, MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES } from '@/session/messageToolPayloadProjection';
 import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
 import { countRemoteSessionStoreSubscribers, remoteSessionStore, resolveSessionWriteDevices, sessionMetaWriteGuard, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { goalStartId } from '@/session/sessionStarting';
 import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchControl';
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
-import { startSevereJsStallMonitor } from '@/debug/jsStallWatchdog';
-import { setJankMetricsEnabled, takeJankMetrics, timedHomeBuild } from '@/debug/jankMetrics';
+import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 
@@ -254,46 +254,6 @@ function pending(kind: string, requestId?: string, persistId?: string): PendingI
     },
   };
 }
-
-it('attributes the longest stalled tick to store work and excludes nested home builds from delivery', () => {
-  remoteSessionStore.clear();
-  let now = 0;
-  let tick!: () => void;
-  let change!: (state: 'active' | 'background') => void;
-  const reportHealth = vi.fn();
-  const stop = startSevereJsStallMonitor(vi.fn(), {
-    now: () => now,
-    getAppState: () => 'active',
-    subscribeAppState(listener) { change = listener; return { remove: vi.fn() }; },
-    setInterval(callback) { tick = callback; return 1; },
-    clearInterval: vi.fn(),
-  }, { reportHealth });
-  const build = timedHomeBuild(() => { now += 350; });
-  const off = remoteSessionStore.subscribe(() => {
-    now += 1700;
-    build(undefined);
-  });
-  try {
-    const update = (id: string) => remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session(id)]);
-    update('before');
-    change('background');
-    change('active');
-    update('peak');
-    now += 1000;
-    tick();
-    for (const delay of [0, 1200, 1300]) {
-      now += 1000 + delay;
-      tick();
-    }
-    expect(reportHealth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      durationMs: 2050, storeNotifyMs: 1700, homeBuildMs: 350, storeRebuildMs: 0,
-    }));
-  } finally {
-    off();
-    stop();
-    remoteSessionStore.clear();
-  }
-});
 
 it('coalesces running step pushes and still notifies interaction phases immediately', () => {
   vi.useFakeTimers();
@@ -3202,6 +3162,24 @@ describe('remoteSessionStore', () => {
     }
   });
 
+  it('clears Compacting status when the first accepted foreground output is a final text event', () => {
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'text',
+      data: { text: 'Final reply', isFinal: true },
+    }, 'final-only-reply');
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      status: 'Generating...',
+      isRunning: true,
+    });
+    expect(remoteSessionStore.getMessages('s1')).toContainEqual(expect.objectContaining({
+      content: 'Final reply',
+    }));
+  });
+
   it('increments message version when searchable message windows change', () => {
     const initialVersion = remoteSessionStore.getMessageVersion();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
@@ -4072,6 +4050,34 @@ describe('remoteSessionStore', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reconciles an idle completion when opening another task and on a cold sync', () => {
+    const device = 'dev-1';
+    remoteSessionStore.setDeviceSessions(device, 'PC', [session('a'), session('b')]);
+    const other = { sessionId: 'b', isTurnRunning: true, activityPhase: 'running', activityAttention: false };
+    const unread = { sessionId: 'a', isTurnRunning: false, activityPhase: 'completed',
+      activityAttention: true, activityCompletionToken: 'turn-a' };
+    const snapshot = { format: 'active-sessions-v2', sessions: [other, unread] };
+    for (let sync = 0; sync < 2; sync++) {
+      remoteSessionStore.setActiveSessionSnapshots(device, snapshot);
+      expect(remoteSessionStore.getSessionLiveActivity('a')).toMatchObject({
+        phase: 'completed', attention: true, completionToken: 'turn-a',
+      });
+      expect(remoteSessionStore.isSessionRunning('a')).toBe(false);
+      expect(remoteSessionStore.isSessionRunning('b')).toBe(true);
+    }
+    const receipt = remoteSessionStore.acknowledgeSessionAttentionOptimistically('a', 'explicit');
+    expect(receipt.previous?.completionToken).toBe('turn-a');
+    remoteSessionStore.confirmOptimisticSessionAttentionCleared('a', receipt.incomingEpoch, receipt.receiptVersion);
+    remoteSessionStore.setActiveSessionSnapshots(device, snapshot);
+    expect(remoteSessionStore.getSessionLiveActivity('a')).toBeNull();
+    remoteSessionStore.setActiveSessionSnapshots(device, {
+      ...snapshot, sessions: [other, { ...unread, activityCompletionToken: 'next' }],
+    });
+    expect(remoteSessionStore.getSessionLiveActivity('a')?.completionToken).toBe('next');
+    remoteSessionStore.setActiveSessionSnapshots(device, { ...snapshot, sessions: [other] });
+    expect(remoteSessionStore.getSessionLiveActivity('a')).toBeNull();
   });
 
   it.each(['dev-1', 'new-dev-1'])('clears absent runtime state from complete snapshots on %s', (host) => {
@@ -5254,6 +5260,137 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getGoalStatus('s1')).toBeNull();
   });
 
+  it('scopes budgetLimited starting settlement by device, sessionId, and live push (including unindexed foreign-device protection)', () => {
+    const mkGoal = (sessionId: string, objective = 'Ship it') => ({
+      sessionId,
+      status: 'budgetLimited' as const,
+      objective,
+      turnsUsed: 5,
+      tokensUsed: 1000,
+      maxTurns: 5,
+      noProgressLimit: 3,
+      budgetTokens: 1000,
+      usageResetAt: null,
+      startedAt: 1,
+      lastReason: 'budget limit reached',
+    });
+
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac A', [session('goal-s1'), session('goal-s2')]);
+    remoteSessionStore.markSessionStarting('goal-s1', goalStartId('goal-s1'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'Ship it' },
+    });
+    remoteSessionStore.markSessionStarting('goal-s2', goalStartId('goal-s2'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'Ship it' },
+    });
+
+    remoteSessionStore.applyRemotePush('dev-2', 'maker:goal:status-changed', {
+      sessionId: 'goal-s1',
+      goal: mkGoal('goal-s1'),
+    });
+    expect(remoteSessionStore.isSessionStarting('goal-s1')).toBe(true);
+    expect(remoteSessionStore.getGoalStatus('goal-s1')).toBeUndefined();
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 'goal-s1',
+      goal: mkGoal('goal-s2'),
+    });
+    expect(remoteSessionStore.isSessionStarting('goal-s1')).toBe(true);
+    expect(remoteSessionStore.isSessionStarting('goal-s2')).toBe(true);
+    expect(remoteSessionStore.getGoalStatus('goal-s1')).toBeUndefined();
+
+    remoteSessionStore.setGoalStatus('goal-s1', mkGoal('goal-s1'));
+    expect(remoteSessionStore.getGoalStatus('goal-s1')).toEqual(mkGoal('goal-s1'));
+    expect(remoteSessionStore.isSessionStarting('goal-s1')).toBe(true);
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 'goal-s1',
+      goal: mkGoal('goal-s1'),
+    });
+    expect(remoteSessionStore.isSessionStarting('goal-s1')).toBe(false);
+    expect(remoteSessionStore.isSessionStarting('goal-s2')).toBe(true);
+
+    remoteSessionStore.markSessionStarting('unindexed-s1', goalStartId('unindexed-s1'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'Unindexed task' },
+    });
+    remoteSessionStore.applyRemotePush('dev-2', 'maker:goal:status-changed', {
+      sessionId: 'unindexed-s1',
+      goal: mkGoal('unindexed-s1', 'Unindexed task'),
+    });
+    expect(remoteSessionStore.isSessionStarting('unindexed-s1')).toBe(true);
+    expect(remoteSessionStore.getGoalStatus('unindexed-s1')).toBeUndefined();
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 'unindexed-s1',
+      goal: mkGoal('unindexed-s1', 'Unindexed task'),
+    });
+    expect(remoteSessionStore.isSessionStarting('unindexed-s1')).toBe(false);
+    expect(remoteSessionStore.getGoalStatus('unindexed-s1')).toEqual(mkGoal('unindexed-s1', 'Unindexed task'));
+  });
+
+  it('keeps starting for ordinary messages, new objectives, raised limits, and active status while preserving turn settlement', () => {
+    const baseGoal = {
+      sessionId: 's1',
+      status: 'budgetLimited' as const,
+      objective: 'Old goal',
+      turnsUsed: 5,
+      tokensUsed: 1000,
+      maxTurns: 5,
+      noProgressLimit: 3,
+      budgetTokens: 1000,
+      usageResetAt: null,
+      startedAt: 1,
+      lastReason: 'budget limit reached',
+    };
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac A', [
+      session('s1', { userSendAt: '2026-01-01T00:00:10.000Z' }),
+    ]);
+
+    remoteSessionStore.markSessionStarting('s1', 'msg-client-1');
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 's1',
+      goal: baseGoal,
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(true);
+
+    remoteSessionStore.markSessionStarting('s1', goalStartId('s1'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'New goal' },
+    });
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 's1',
+      goal: baseGoal,
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(true);
+
+    remoteSessionStore.markSessionStarting('s1', goalStartId('s1'), {
+      deviceId: 'dev-1',
+      goal: { objective: 'Old goal', maxTurns: 10, budgetTokens: null, noProgressLimit: 3 },
+    });
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 's1',
+      goal: baseGoal,
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(true);
+
+    remoteSessionStore.applyRemotePush('dev-1', 'maker:goal:status-changed', {
+      sessionId: 's1',
+      goal: { ...baseGoal, status: 'active', maxTurns: 10, budgetTokens: null, lastReason: null },
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(true);
+
+    remoteSessionStore.applyRemotePush('dev-1', 'local-db:sessions:patched', {
+      sessionId: 's1',
+      patch: {
+        userSendAt: '2026-01-01T00:01:00.000Z',
+        lastTurnEndedAt: Date.parse('2026-01-01T00:01:05.000Z'),
+      },
+    });
+    expect(remoteSessionStore.isSessionStarting('s1')).toBe(false);
+  });
+
   it('requests a reseed when a push cannot be applied from local mirror state', () => {
     const reseed = vi.fn();
     remoteSessionStore.registerReseedHandler('dev-1', reseed);
@@ -5605,6 +5742,27 @@ describe('remoteSessionStore', () => {
       modelMismatch: { selected: 'claude-fable-5' },
     });
     expect(remoteSessionStore.getMessages('s2')[0].agentMeta?.modelMismatch).toBeUndefined();
+  });
+
+  it('reports every queue update of a task to its watcher, even inside one batch', () => {
+    const seen: string[][] = [];
+    const stop = remoteSessionStore.subscribeInputProjection('s1', projection => {
+      seen.push(projection.pendingQueue.map(item => item.clientId));
+    });
+    const push = (sessionId: string, ids: string[]) => {
+      const next = projection(sessionId);
+      const pendingQueue = ids.map(clientId => ({ ...next.pendingQueue[0]!, clientId }));
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:input:projection', { ...next, pendingQueue });
+    };
+    remoteSessionStore.batch(() => {
+      push('s1', ['q-1', 'q-2']);
+      push('s2', ['other']);
+      push('s1', ['q-2']);
+    });
+    expect(seen).toEqual([['q-1', 'q-2'], ['q-2']]);
+    stop();
+    push('s1', []);
+    expect(seen).toHaveLength(2);
   });
 
   it('applies input projection push and exposes an empty stable fallback', () => {
@@ -9254,22 +9412,92 @@ it('counts every kind of store subscriber and forgets the ones that left', () =>
   expect(countRemoteSessionStoreSubscribers()).toBe(before);
 });
 
-it('keeps when an automatic run started from both the pushed activity and the active-task list', () => {
-  remoteSessionStore.clear();
-  remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s-auto')]);
-  const start = () => remoteSessionStore.getSessionLiveActivity('s-auto', 'dev-1')?.autoRunStartedAtMs;
-  const push = (patch: object) => remoteSessionStore.applySessionActivity('dev-1', {
-    sessionId: 's-auto', phase: 'running', compactDetail: 'Checking', attention: false, ...patch,
+describe('a task the computer still holds restored question cards for', () => {
+  beforeEach(() => remoteSessionStore.clear());
+  const waiting = (extra: Record<string, unknown> = {}) => ({ sessionId: 'restored', phase: 'needs-interaction', attention: true, compactDetail: '', ...extra });
+  const show = () => remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('restored')]);
+
+  it('is not running after a restart when it never ran, so a new message goes straight out', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ isTurnRunning: false }));
+    expect(remoteSessionStore.getSessionLiveActivity('restored')).toMatchObject({ phase: 'needs-interaction', attention: true });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(false);
   });
-  push({ autoRunStartedAtMs: 500 });
-  expect(start()).toBe(500);
-  push({});
-  expect(start()).toBeUndefined();
-  const active = { sessionId: 's-auto', isTurnRunning: true, activityPhase: 'running', activityAttention: false };
-  remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ ...active, activityAutoRunStartedAtMs: 700 }]);
-  expect(start()).toBe(700);
-  push({ phase: 'needs-interaction', autoRunStartedAtMs: 700 });
-  expect(start()).toBeUndefined();
-  push({ autoRunStartedAtMs: 'soon' });
-  expect(start()).toBeUndefined();
+
+  it('stops counting as running once a turn ends with cards left, so a new message goes straight out', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'restored', phase: 'running', attention: false, compactDetail: '' });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(true);
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ isTurnRunning: false }));
+    expect(remoteSessionStore.getSessionLiveActivity('restored')).toMatchObject({ phase: 'needs-interaction', attention: true });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(false);
+  });
+
+  it('keeps a turn that really stopped to ask running', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'restored', phase: 'running', attention: false, compactDetail: '' });
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ interactionKind: 'ask_user_question' }));
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(true);
+  });
+
+  it('is not running once the cards are cleared', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ isTurnRunning: false }));
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'restored', phase: 'completed', attention: false, compactDetail: '' });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('restored')).toBeNull();
+  });
 });
+
+describe('restored question cards in the input projection', () => {
+  beforeEach(() => remoteSessionStore.clear());
+  const base = { sessionId: 'restored', pendingQueue: [], clearBoundaryMs: null };
+  const push = (extra: Record<string, unknown>) =>
+    remoteSessionStore.setInputProjection('restored', { ...base, ...extra }, { deviceId: 'dev-1', connectionEpoch: 1 });
+  const reply = (extra: Record<string, unknown> = {}) => remoteSessionStore.setInputProjection('restored', { ...base, ...extra });
+  const cards = () => remoteSessionStore.getInputProjection('restored').restoredQuestionClientIds;
+  const show = () => remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('restored')]);
+
+  it('keeps the remaining cards when an answer is sent while the queue is paused and no later push arrives', () => {
+    show();
+    push({ queuePaused: true, restoredQuestionClientIds: ['q1', 'q2', 'q3'], restoredQuestionBatch: 'b1' });
+    push({ queuePaused: true, restoredQuestionClientIds: ['q2', 'q3'], restoredQuestionBatch: 'b1' });
+    reply({ queuePaused: true });
+    expect(cards()).toEqual(['q2', 'q3']);
+    expect(remoteSessionStore.getInputProjection('restored').restoredQuestionBatch).toBe('b1');
+    reply({ queuePaused: true, steeringQueueClientIds: [] });
+    expect(cards()).toEqual(['q2', 'q3']);
+  });
+
+  it('keeps the cards when a reply without them lands right after a push that carried them', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1', 'q2'], restoredQuestionBatch: 'b1' });
+    reply();
+    expect(cards()).toEqual(['q1', 'q2']);
+  });
+
+  it('does not bring back a card that a push removed before a late reply arrived', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1', 'q2'], restoredQuestionBatch: 'b1' });
+    push({ restoredQuestionClientIds: ['q2'], restoredQuestionBatch: 'b1' });
+    reply();
+    expect(cards()).toEqual(['q2']);
+  });
+
+  it('clears the cards when a push says none are left', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1'], restoredQuestionBatch: 'b1' });
+    push({ restoredQuestionClientIds: [] });
+    reply();
+    expect(cards()).toEqual([]);
+  });
+
+  it('does not carry cards across going offline', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1'], restoredQuestionBatch: 'b1' });
+    remoteSessionStore.markDeviceOffline('dev-1');
+    reply();
+    expect(cards()).toBeUndefined();
+  });
+});
+

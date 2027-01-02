@@ -1,5 +1,6 @@
 import { CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1, type Topic } from '@cindy/device-link';
 import type { HistoryPageShape } from '../localDb/ipc/historyViewReader';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline';
 
 export const LEGACY_TOPIC = '*';
 
@@ -33,11 +34,12 @@ const rememberedExpiredListeners = new Set<(deviceIds: readonly string[]) => voi
 const remoteArchiveProtectionRelaxedListeners = new Set<() => void>();
 export const REMEMBERED_OFFLINE_CONTROLLER_TTL_MS = 5 * 60 * 1000;
 const MAX_REMEMBERED_OFFLINE_CONTROLLERS = 64;
-let rememberedOfflineSweepTimer: ReturnType<typeof setTimeout> | null = null;
+const monotonicNow = (): number => performance.now();
+let rememberedOfflineSweepTimer: (() => void) | null = null;
 
 function clearRememberedOfflineSweepTimer(): void {
   if (rememberedOfflineSweepTimer !== null) {
-    clearTimeout(rememberedOfflineSweepTimer);
+    rememberedOfflineSweepTimer();
     rememberedOfflineSweepTimer = null;
   }
 }
@@ -135,12 +137,10 @@ function scheduleRememberedOfflineSweep(): void {
   clearRememberedOfflineSweepTimer();
   const oldest = disconnectedAtByController.values().next().value as number | undefined;
   if (oldest === undefined) return;
-  const delayMs = Math.max(1, oldest + REMEMBERED_OFFLINE_CONTROLLER_TTL_MS - Date.now() + 1);
-  rememberedOfflineSweepTimer = setTimeout(() => {
+  rememberedOfflineSweepTimer = scheduleUnrefDeadline(() => {
     rememberedOfflineSweepTimer = null;
     pruneExpiredRememberedControllers();
-  }, delayMs);
-  (rememberedOfflineSweepTimer as { unref?: () => void }).unref?.();
+  }, oldest + REMEMBERED_OFFLINE_CONTROLLER_TTL_MS + 1, monotonicNow);
 }
 
 export function onRememberedControllersExpired(
@@ -162,7 +162,7 @@ function purgeRememberedControllerState(deviceId: string): boolean {
   return removed;
 }
 
-export function pruneExpiredRememberedControllers(now = Date.now()): string[] {
+export function pruneExpiredRememberedControllers(now = performance.now()): string[] {
   return withRemoteArchiveProtectionRelaxationCheck(() => {
     const cutoff = now - REMEMBERED_OFFLINE_CONTROLLER_TTL_MS;
     const expired: string[] = [];
@@ -189,7 +189,7 @@ function markControllerOfflineRemembered(deviceId: string): void {
       return;
     }
     disconnectedAtByController.delete(deviceId);
-    disconnectedAtByController.set(deviceId, Date.now());
+    disconnectedAtByController.set(deviceId, performance.now());
     const evicted: string[] = [];
     while (disconnectedAtByController.size > MAX_REMEMBERED_OFFLINE_CONTROLLERS) {
       const oldestId = disconnectedAtByController.keys().next().value as string | undefined;

@@ -1,8 +1,10 @@
 import type { ImageVisibleBounds } from './imageVisibleBounds';
 import { parseAppearanceDefinition, type AppearanceDefinition } from './appearanceDefinition';
+import { isThemeColorValue } from './themeColorValue';
 import { parseThemeDecorations, type ThemeDecorations } from './themeDecorations';
 
 export const LOCAL_THEME_SUFFIX = '-local';
+export const LOCAL_THEME_ID_MAX_LENGTH = 256;
 
 export function isLocalThemeId(id: string): boolean {
   return id.endsWith(LOCAL_THEME_SUFFIX);
@@ -80,12 +82,23 @@ export type LocalThemeOpenDirResult =
   | { success: true; path: string }
   | { success: false; error: string };
 
+export type LocalThemeRemoveErrorCode =
+  | 'THEME_REMOVE_INVALID'
+  | 'THEME_REMOVE_NOT_FOUND'
+  | 'THEME_REMOVE_BUSY'
+  | 'THEME_REMOVE_FAILED';
+
+export type LocalThemeRemoveResult =
+  | { success: true; id: string; packageRemoved: boolean }
+  | { success: false; code: LocalThemeRemoveErrorCode };
+
 export interface LocalThemeDocument {
   id: string;
   name: string;
   type: 'light' | 'dark';
   family?: string;
   colors: Record<string, string>;
+  ignoredColors?: string[];
   brand?: LocalThemeBrandConfig;
   appearance?: AppearanceDefinition;
   decorations?: ThemeDecorations;
@@ -130,11 +143,13 @@ export function parseLocalThemeDocument(raw: unknown, packageDocument = false): 
   }
 
   const colors: Record<string, string> = {};
+  const ignoredColors: string[] = [];
   for (const [key, value] of Object.entries(raw.colors)) {
     if (typeof value !== 'string') {
       throw new Error(`Invalid color '${key}': expected string value.`);
     }
-    colors[key] = value;
+    if (isThemeColorValue(value)) colors[key] = value;
+    else ignoredColors.push(key);
   }
 
   const brand = parseBrand(raw.brand);
@@ -150,6 +165,7 @@ export function parseLocalThemeDocument(raw: unknown, packageDocument = false): 
     type: raw.type,
     ...(family ? { family } : {}),
     colors,
+    ...(ignoredColors.length ? { ignoredColors } : {}),
     ...(brand ? { brand } : {}),
     ...(appearance ? { appearance } : {}),
     ...(decorations ? { decorations } : {}),
