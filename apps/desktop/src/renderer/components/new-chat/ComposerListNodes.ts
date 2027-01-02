@@ -668,14 +668,12 @@ export function isSelectionInListOrCodeBlock(
   const { $from, $to } = state.selection;
   if (hasListItemAncestor($from) || hasListItemAncestor($to)) return true;
   if ($from.parent.type.spec.code || $to.parent.type.spec.code) return true;
-  if (serializedPrefix !== undefined) {
-    return scanFenceState(serializedPrefix, null) !== null;
-  }
   if ($from.depth === 1 && $from.parent.type.name === 'paragraph') {
     const prefix = paragraphFenceText($from.parent, $from.parentOffset);
-    if (scanFenceState(prefix, documentFenceStateBefore(state.doc, $from.before(1))) !== null) {
-      return true;
-    }
+    return scanFenceState(prefix, documentFenceStateBefore(state.doc, $from.before(1))) !== null;
+  }
+  if (serializedPrefix !== undefined) {
+    return scanFenceState(serializedPrefix, null) !== null;
   }
   return false;
 }
