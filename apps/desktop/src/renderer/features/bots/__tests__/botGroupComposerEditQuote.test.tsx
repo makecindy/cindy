@@ -1390,5 +1390,11 @@ describe('BotGroupComposer topic mode hides main-timeline quote drafts', () => {
     textbox.setSelectionRange(textbox.value.length, textbox.value.length);
     fireEvent.keyDown(textbox, { key: 'Backspace' });
     expect(textbox.value).toBe('1、买菜\n');
+
+    textbox.readOnly = true;
+    fireEvent.change(textbox, { target: { value: '1、只读中' } });
+    textbox.setSelectionRange(textbox.value.length, textbox.value.length);
+    fireEvent.keyDown(textbox, { key: 'Enter', shiftKey: true });
+    expect(textbox.value).toBe('1、只读中');
   });
 });

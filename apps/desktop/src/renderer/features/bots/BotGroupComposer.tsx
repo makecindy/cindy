@@ -998,7 +998,14 @@ export function BotGroupComposer({
       void send();
       return;
     }
-    if (!richText && textareaRef.current instanceof HTMLTextAreaElement) {
+    if (
+      !richText &&
+      !sending &&
+      !voice.isBusy &&
+      textareaRef.current instanceof HTMLTextAreaElement &&
+      !textareaRef.current.readOnly &&
+      !textareaRef.current.disabled
+    ) {
       const el = textareaRef.current;
       const selStart = el.selectionStart;
       const selEnd = el.selectionEnd;
@@ -1106,9 +1113,15 @@ export function BotGroupComposer({
       onCompositionEndCapture={event => {
         if (event.target === botGroupInputElement(textareaRef.current)) {
           mention.composingRef.current = false;
-          if (!richText && !voice.isBusy && textareaRef.current instanceof HTMLTextAreaElement) {
+          if (
+            !richText &&
+            !sending &&
+            !voice.isBusy &&
+            !mention.list &&
+            textareaRef.current instanceof HTMLTextAreaElement
+          ) {
             const el = textareaRef.current;
-            if (botGroupListDoc(el.value)) {
+            if (!el.readOnly && !el.disabled && document.activeElement === el && botGroupListDoc(el.value)) {
               setInput(current => ({
                 ...current,
                 richText: true,
