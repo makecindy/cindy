@@ -62,25 +62,91 @@ function scanFenceState(text: string, initialFence: FenceState | null): FenceSta
   return fence;
 }
 
+function paragraphFenceLeafText(node: PMNode): string {
+  if (node.type.name === 'hardBreak') return '\n';
+  if (node.type.name === 'pastedTextChip') return String(node.attrs.text ?? '');
+  if (node.type.name === 'composerQuote') return '\n\n';
+  if (node.type.name === 'mentionChip') return '@';
+  return ' ';
+}
+
 function paragraphFenceText(paragraph: PMNode, to = paragraph.content.size): string {
-  return paragraph.textBetween(0, to, '\n', (node) => {
-    if (node.type.name === 'hardBreak') return '\n';
-    if (node.type.name === 'pastedTextChip') return String(node.attrs.text ?? '');
-    return ' ';
-  });
+  return paragraph.textBetween(0, to, '\n', paragraphFenceLeafText);
 }
 
 function paragraphOffsetIsInsideFence(paragraph: PMNode, offset: number): boolean {
   return scanFenceState(paragraphFenceText(paragraph, offset), null) !== null;
 }
 
-function documentFenceStateBefore(doc: PMNode, position: number): FenceState | null {
-  let fence: FenceState | null = null;
-  doc.forEach((node, nodeOffset) => {
-    if (nodeOffset >= position || node.type.name !== 'paragraph') return;
-    fence = scanFenceState(paragraphFenceText(node), fence);
+function expandedPrefixWidth(prefix: string): number {
+  let width = 0;
+  for (const ch of prefix) {
+    width += ch === '\t' ? 4 - (width % 4) : 1;
+  }
+  return width;
+}
+
+function appendListFenceLines(node: PMNode, baseIndent: string, lines: string[]): void {
+  const start = node.type.name === 'orderedList' ? Number(node.attrs.start) || 1 : 1;
+  node.forEach((item, _offset, index) => {
+    const rawMarker =
+      (typeof item.attrs.marker === 'string' && item.attrs.marker ? item.attrs.marker : null) ??
+      (typeof node.attrs.marker === 'string' && node.attrs.marker ? node.attrs.marker : null);
+    const rawSep =
+      (typeof item.attrs.separator === 'string' && item.attrs.separator ? item.attrs.separator : null) ??
+      (typeof node.attrs.separator === 'string' && node.attrs.separator ? node.attrs.separator : ' ');
+    const marker =
+      node.type.name === 'orderedList'
+        ? `${start + index}${rawMarker ?? '.'}${rawSep}`
+        : `${rawMarker ?? '-'}${rawSep}`;
+    const itemIndent = `${baseIndent}${' '.repeat(expandedPrefixWidth(marker))}`;
+    let firstChild = true;
+    item.forEach((child) => {
+      if (child.type.name === 'bulletList' || child.type.name === 'orderedList') {
+        appendListFenceLines(child, itemIndent, lines);
+      } else {
+        const text = child.textBetween(0, child.content.size, '\n', paragraphFenceLeafText);
+        text.split(/\r\n?|\n/).forEach((line, lineIndex) => {
+          const prefix = firstChild && lineIndex === 0 ? `${baseIndent}${marker}` : itemIndent;
+          lines.push(`${prefix}${line}`);
+        });
+      }
+      firstChild = false;
+    });
   });
-  return fence;
+}
+
+function documentFenceStateInfoBefore(
+  doc: PMNode,
+  position: number,
+): { fence: FenceState | null; seenNonWhitespace: boolean } {
+  let fence: FenceState | null = null;
+  let seenNonWhitespace = false;
+  doc.forEach((node, nodeOffset) => {
+    if (nodeOffset >= position) return;
+    if (node.type.name === 'paragraph') {
+      const rawText = paragraphFenceText(node);
+      const text = seenNonWhitespace ? rawText : rawText.trimStart();
+      if (text.length > 0) seenNonWhitespace = true;
+      fence = scanFenceState(text, fence);
+    } else if (fence) {
+      if (node.type.name === 'bulletList' || node.type.name === 'orderedList') {
+        const lines: string[] = [];
+        appendListFenceLines(node, '', lines);
+        fence = scanFenceState(lines.join('\n'), fence);
+      } else {
+        const text = node.textBetween(0, node.content.size, '\n', paragraphFenceLeafText);
+        fence = scanFenceState(text, fence);
+      }
+    } else if (node.textContent.trim().length > 0) {
+      seenNonWhitespace = true;
+    }
+  });
+  return { fence, seenNonWhitespace };
+}
+
+function documentFenceStateBefore(doc: PMNode, position: number): FenceState | null {
+  return documentFenceStateInfoBefore(doc, position).fence;
 }
 
 function plainListParagraphMarker(text: string): PlainListParagraphMarker | null {
@@ -668,14 +734,14 @@ export function isSelectionInListOrCodeBlock(
   const { $from, $to } = state.selection;
   if (hasListItemAncestor($from) || hasListItemAncestor($to)) return true;
   if ($from.parent.type.spec.code || $to.parent.type.spec.code) return true;
+  if ($from.depth === 1 && $from.parent.type.name === 'paragraph') {
+    const before = documentFenceStateInfoBefore(state.doc, $from.before(1));
+    const rawPrefix = paragraphFenceText($from.parent, $from.parentOffset);
+    const prefix = before.seenNonWhitespace ? rawPrefix : rawPrefix.trimStart();
+    return scanFenceState(prefix, before.fence) !== null;
+  }
   if (serializedPrefix !== undefined) {
     return scanFenceState(serializedPrefix, null) !== null;
-  }
-  if ($from.depth === 1 && $from.parent.type.name === 'paragraph') {
-    const prefix = paragraphFenceText($from.parent, $from.parentOffset);
-    if (scanFenceState(prefix, documentFenceStateBefore(state.doc, $from.before(1))) !== null) {
-      return true;
-    }
   }
   return false;
 }

@@ -811,4 +811,309 @@ describe('ChatInput table paste integration', () => {
       .parse(rawDocAfterLeadingIndent);
     expect(leadingIndentTree.children.map((node) => node.type)).toEqual(['table']);
   });
+
+  it('keeps raw TSV when pasting an HTML table after a ~~~ line with a mentionChip inside an unclosed fence', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: '~~~' },
+              { type: 'hardBreak' },
+              { type: 'text', text: '~~~ ' },
+              {
+                type: 'mentionChip',
+                attrs: { kind: 'file', path: 'README.md', label: 'README.md' },
+              },
+              { type: 'hardBreak' },
+            ],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toBe(`~~~\n~~~ @README.md\n${SAMPLE_TABLE_TSV}`);
+  });
+
+  it('keeps raw TSV when a top-level fence opens before a list closer and reopens after it', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '~~~' }] },
+          {
+            type: 'bulletList',
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      { type: 'text', text: 'item' },
+                      { type: 'hardBreak' },
+                      { type: 'text', text: '~~~' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '~~~' }, { type: 'hardBreak' }],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
+
+  it('keeps raw TSV when the initial draft fence has four leading spaces', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '    ~~~' }, { type: 'hardBreak' }],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
+
+  it('keeps raw TSV when a top-level fence stays open before a list item starting with ~~~', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '~~~' }] },
+          {
+            type: 'bulletList',
+            content: [
+              {
+                type: 'listItem',
+                content: [{ type: 'paragraph', content: [{ type: 'text', text: '~~~' }] }],
+              },
+            ],
+          },
+          { type: 'paragraph', content: [] },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
+
+  it('keeps raw TSV when a list closes an outer fence and then opens another fence', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '~~~' }] },
+          {
+            type: 'bulletList',
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      { type: 'text', text: 'item' },
+                      { type: 'hardBreak' },
+                      { type: 'text', text: '~~~' },
+                      { type: 'hardBreak' },
+                      { type: 'text', text: 'x' },
+                      { type: 'hardBreak' },
+                      { type: 'text', text: '~~~' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          { type: 'paragraph', content: [] },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
+
+  it('keeps raw TSV when a top-level fence stays open before an orderedList starting at 10', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '~~~' }] },
+          {
+            type: 'orderedList',
+            attrs: { start: 10 },
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      { type: 'text', text: 'item' },
+                      { type: 'hardBreak' },
+                      { type: 'text', text: '~~~' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          { type: 'paragraph', content: [] },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
+
+  it('keeps raw TSV when a top-level fence stays open before a nested bulletList containing ~~~', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '~~~' }] },
+          {
+            type: 'bulletList',
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  { type: 'paragraph', content: [{ type: 'text', text: 'outer' }] },
+                  {
+                    type: 'bulletList',
+                    content: [
+                      {
+                        type: 'listItem',
+                        content: [{ type: 'paragraph', content: [{ type: 'text', text: '~~~' }] }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          { type: 'paragraph', content: [] },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
+
+  it('keeps raw TSV when a top-level fence stays open before a list item with a multi-space separator', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '~~~' }] },
+          {
+            type: 'bulletList',
+            attrs: { marker: '-', separator: '   ' },
+            content: [
+              {
+                type: 'listItem',
+                content: [
+                  {
+                    type: 'paragraph',
+                    content: [
+                      { type: 'text', text: 'item' },
+                      { type: 'hardBreak' },
+                      { type: 'text', text: '~~~' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          { type: 'paragraph', content: [] },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
+
+  it('keeps raw TSV when an empty initial paragraph precedes a four-space-indented opening fence', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    render(<TestComposer onSend={onSend} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+
+    await act(async () => {
+      h.editor!.commands.setContent({
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [] },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '    ~~~' }, { type: 'hardBreak' }],
+          },
+        ],
+      });
+      h.editor!.commands.setTextSelection(h.editor!.state.doc.content.size - 1);
+    });
+    await dispatchPaste(h.editor!, { html: SAMPLE_TABLE_HTML, text: SAMPLE_TABLE_TSV });
+    expect(serializeEditorContent(h.editor!).text).toContain(SAMPLE_TABLE_TSV);
+    expect(serializeEditorContent(h.editor!).text).not.toContain('| Item | Qty |');
+  });
 });
