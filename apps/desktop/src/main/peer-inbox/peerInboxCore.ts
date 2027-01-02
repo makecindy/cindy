@@ -30,13 +30,14 @@ const LIST_LIMIT = 100;
 const OUTBOUND_LIMIT = 500;
 const CLAIM_LIMIT = 64;
 const SESSION_LIMIT = 500;
+const WITHDRAWN_LIMIT = 500;
 
 interface InboxClaim {
   epoch: number;
   clientId?: string;
   peerId: string;
   continuation: boolean;
-  settlement?: { operationId: string; outcome: PeerInboxOutcome };
+  settlement?: { operationId: string; outcome: PeerInboxSettlementOutcome };
 }
 
 interface ActiveClaim {
@@ -59,10 +60,11 @@ export interface PeerInboxLocalState {
   outbound: Record<string, string>;
   autoRuns: Record<string, number[]>;
   claims: Record<string, InboxClaim>;
+  withdrawn: string[];
   lastScheduleAt: number | null;
 }
 
-export const EMPTY_PEER_INBOX_LOCAL_STATE: PeerInboxLocalState = { threads: {}, sessions: {}, outbound: {}, autoRuns: {}, claims: {}, lastScheduleAt: null };
+export const EMPTY_PEER_INBOX_LOCAL_STATE: PeerInboxLocalState = { threads: {}, sessions: {}, outbound: {}, autoRuns: {}, claims: {}, withdrawn: [], lastScheduleAt: null };
 
 export function normalizePeerInboxLocalState(value: unknown): PeerInboxLocalState {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -98,6 +100,7 @@ export function normalizePeerInboxLocalState(value: unknown): PeerInboxLocalStat
     outbound: Object.fromEntries(Object.entries(strings(raw.outbound)).slice(-OUTBOUND_LIMIT)),
     autoRuns,
     claims,
+    withdrawn: Array.isArray(raw.withdrawn) ? raw.withdrawn.filter(isPeerInboxActorId).slice(-WITHDRAWN_LIMIT) : [],
     lastScheduleAt: typeof raw.lastScheduleAt === 'number' && Number.isFinite(raw.lastScheduleAt) ? raw.lastScheduleAt : null,
   };
 }
@@ -116,7 +119,8 @@ export interface PeerInboxDelivery {
   receiveMode: PeerInboxPreferences['receiveMode'];
 }
 
-export type PeerInboxOutcome = { kind: 'reply'; text: string } | { kind: 'no_reply' } | { kind: 'failed' };
+type PeerInboxSettlementOutcome = { kind: 'reply'; text: string } | { kind: 'no_reply' } | { kind: 'failed' };
+export type PeerInboxOutcome = PeerInboxSettlementOutcome | { kind: 'withdrawn' };
 
 export class PeerInboxError extends Error {
   constructor(readonly code: string, readonly status?: number) {
@@ -257,6 +261,9 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     return message ? handlesMessageHere(message) : handlesHere();
   };
 
+  const isWithdrawn = (message: PeerInboxMessage): boolean =>
+    !message.requestedAt && Boolean(local?.withdrawn.includes(message.id));
+
   function snapshot(): PeerInboxSnapshot {
     return {
       available,
@@ -336,6 +343,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
             ...Object.fromEntries(Object.entries(latest.claims).filter(([id]) => !stale.has(id))),
             [message.id]: { epoch: claim.epoch, clientId, peerId: message.fromId, continuation },
           },
+          withdrawn: latest.withdrawn.filter(id => id !== message.id),
         };
       });
     } catch (error) {
@@ -386,7 +394,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     }
     const scheduleNow = ports.now();
     const scheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, scheduleNow, preferences.scheduleMinutes);
-    const candidates = messages.filter(item => item.state === 'new' && handlesMessageHere(item)).reverse();
+    const candidates = messages.filter(item => item.state === 'new' && handlesMessageHere(item) && !isWithdrawn(item)).reverse();
     if (scheduleDue && candidates.length > 0) await updateLocal(latest => ({ ...latest, lastScheduleAt: scheduleNow }));
     if (disposed) return;
     if (!canProcessHere()) {
@@ -400,7 +408,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         capped = new Set();
         return;
       }
-      if (!handlesMessageHere(message)) continue;
+      if (!handlesMessageHere(message) || isWithdrawn(message)) continue;
       const decision = decidePeerInboxHandling({
         message: {
           id: message.id, fromId: message.fromId, replyToId: message.replyToId, requestedAt: message.requestedAt ?? null,
@@ -501,7 +509,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
 
   function scheduleWaiting(): boolean {
     return messages.some(message => message.state === 'new' && !message.claimed && !message.requestedAt
-      && handlesMessageHere(message)
+      && handlesMessageHere(message) && !isWithdrawn(message)
       && peerInboxArrivalFor(preferences, message.fromId) === 'scheduled');
   }
 
@@ -545,6 +553,10 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       }
       await updateLocal(state => {
         if (state.claims[messageId]?.settlement?.operationId !== operationId) return state;
+        if (state.withdrawn.includes(messageId)) {
+          const cached = messages.find(message => message.id === messageId);
+          if (cached) cached.requestedAt = null;
+        }
         const { [messageId]: _settled, ...claims } = state.claims;
         return { ...state, claims };
       });
@@ -560,11 +572,14 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       await updateLocal(state => {
         const entry = state.claims[messageId];
         if (!entry || entry.settlement || (entry.clientId && entry.clientId !== clientId)) return state;
-        const finalOutcome: PeerInboxOutcome = outcome.kind !== 'reply' ? outcome
+        const finalOutcome: PeerInboxSettlementOutcome = outcome.kind === 'withdrawn' ? { kind: 'failed' }
+          : outcome.kind !== 'reply' ? outcome
           : entry.continuation ? { kind: 'no_reply' } : { kind: 'reply', text: outcome.text.slice(0, PEER_INBOX_TEXT_MAX) };
         return {
           ...state,
           claims: { ...state.claims, [messageId]: { ...entry, settlement: { operationId: ports.createId(), outcome: finalOutcome } } },
+          withdrawn: outcome.kind === 'withdrawn'
+            ? [...state.withdrawn.filter(id => id !== messageId), messageId].slice(-WITHDRAWN_LIMIT) : state.withdrawn,
         };
       });
       const claim = local?.claims[messageId];
@@ -572,6 +587,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       if (claim.settlement?.outcome.kind === 'failed') {
         stopClaim(messageId, claim.epoch);
       }
+      if (outcome.kind === 'withdrawn' && !handlesClaimHere(messageId)) return;
       await flushSettlement(messageId);
     } catch (error) {
       ports.warn('settle', error);
@@ -603,6 +619,16 @@ export function createPeerInbox(ports: PeerInboxPorts) {
           applyPeerInboxPreferencePatch(normalizePeerInboxPreferences(value), action.patch));
         break;
       case 'handle':
+        if (handlesClaimHere(action.messageId)) {
+          await localWrite;
+          const state = await localState();
+          if (state.withdrawn.includes(action.messageId) && state.claims[action.messageId]?.settlement?.outcome.kind === 'failed'
+            && handlesClaimHere(action.messageId)) {
+            await flushSettlement(action.messageId);
+            if (local?.claims[action.messageId]?.settlement) throw new PeerInboxError('RELEASE_PENDING');
+          }
+          if (disposed) throw new PeerInboxError('UNAVAILABLE');
+        }
         await post(`/inbox/messages/${action.messageId}/request`, action.here ? { here: true } : {});
         break;
       case 'mark':

@@ -26038,6 +26038,37 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { action: 'abandon', withdrawn: undefined },
+    { action: 'stop', withdrawn: undefined },
+    { action: 'new input', withdrawn: undefined },
+    { action: 'withdraw', withdrawn: true },
+  ] as const)('同伴消息的自动续跑被 $action 取消时,只有用户撤回才标记 withdrawn', async ({ action, withdrawn }) => {
+    const h = createHarness();
+    const sid = `peer-auto-resume-${action}`;
+    h.setResumableTurnErrorTakeover(TAKEOVER_INFO);
+    h.setHasAssistantProgressAfter(async () => true);
+    const peerInbox = { messageId: 'message-1', claimClientId: 'peer-inbox:message-1:1' };
+    await failAfterDispatch(h, sid, makeItem(peerInbox.claimClientId, 'inbox message', { peerInbox }));
+    h.setRunning(true);
+    await expect(
+      h.coordinator.autoRetryLastError(sid, TAKEOVER_INFO.sessionTotal),
+    ).resolves.toBe('resumed');
+    await flush();
+    const [retry] = latestProjection(h.projections).pendingQueue;
+    expect(retry).toMatchObject({ autoResume: true });
+
+    if (action === 'abandon') h.coordinator.abandonAutoResume(sid);
+    else if (action === 'stop') h.coordinator.stop(sid);
+    else if (action === 'new input') h.coordinator.enqueue(sid, makeItem('q-user', 'take over'));
+    else h.coordinator.remove(sid, retry!.clientId);
+
+    const discarded = h.onDiscardedQueuedMessage.mock.calls.filter(([, item]) => item.peerInbox);
+    expect(discarded).toHaveLength(1);
+    expect(discarded[0]![1]).toMatchObject({ autoResume: true, peerInbox });
+    expect(discarded[0]![2]?.withdrawn).toBe(withdrawn);
+  });
+
   it('外部发起的 turn(无 active turn)失败不通知', async () => {
     const h = createHarness();
     const sid = 'resumable-error-external';

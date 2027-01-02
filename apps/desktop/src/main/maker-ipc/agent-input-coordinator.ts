@@ -723,7 +723,7 @@ export interface AgentInputCoordinatorDeps {
   ) => void | Promise<void>;
   noteSessionClearBoundary?: (sessionId: string, clearedAt: string | number) => void;
   transferQueueAttachments?: (sessionId: string, from: string, to: string) => void;
-  onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true; expired?: true; sealDelivery?: true }) => void;
+  onDiscardedQueuedMessage?: (sessionId: string, item: AgentInputQueuedMessage, opts?: { mergedInto?: string; admissionFailed?: true; expired?: true; sealDelivery?: true; withdrawn?: true }) => void;
   onAutoResumeDispatchFailed?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   describeQueueBehindDispatch?: (
     sessionId: string,
@@ -6589,7 +6589,7 @@ export class AgentInputCoordinator {
   }
 
   remove(sessionId: string, clientId: string): AgentInputProjection {
-    return this.removeQueuedInput(sessionId, clientId);
+    return this.removeQueuedInput(sessionId, clientId, false, false, true);
   }
 
   private isPendingSessionInputExpired(item: AgentInputQueuedMessage): boolean {
@@ -6753,7 +6753,7 @@ export class AgentInputCoordinator {
     return true;
   }
 
-  private removeQueuedInput(sessionId: string, clientId: string, admissionFailed = false, expired = false): AgentInputProjection {
+  private removeQueuedInput(sessionId: string, clientId: string, admissionFailed = false, expired = false, withdrawn = false): AgentInputProjection {
     const state = this.getState(sessionId);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', state.pendingQueue.find((item) => item.clientId === clientId));
     if (state.steeringQueueClientIds.includes(clientId) || this.isInFlightPeerSteer(sessionId, clientId)) return this.getProjection(sessionId);
@@ -6764,6 +6764,7 @@ export class AgentInputCoordinator {
     if (removed) {
       if (admissionFailed) this.discardQueuedMessage(sessionId, removed, { admissionFailed: true });
       else if (expired) this.discardQueuedMessage(sessionId, removed, { expired: true });
+      else if (withdrawn) this.discardQueuedMessage(sessionId, removed, { withdrawn: true });
       else this.discardQueuedMessage(sessionId, removed);
     }
     if (removed) {
@@ -12761,7 +12762,7 @@ export class AgentInputCoordinator {
       state.workerRecoveryAbandonment += 1;
     }
     this.supersedePendingAutoResumeRecoveries(sessionId);
-    for (const clientId of queuedClientIds) this.remove(sessionId, clientId);
+    for (const clientId of queuedClientIds) this.removeQueuedInput(sessionId, clientId);
 
     const active = state.activeTurn;
     const item = active?.item;
@@ -14647,7 +14648,7 @@ export class AgentInputCoordinator {
       this.scheduleDrain(sessionId, 'provider-group-recovery-cancelled');
     }
     for (const item of [...state.pendingQueue]) {
-      if (restore(item)) this.remove(sessionId, item.clientId);
+      if (restore(item)) this.removeQueuedInput(sessionId, item.clientId);
     }
     this.revokeOwnerManualCompanionFailover(state);
     return this.getProjection(sessionId);
@@ -14685,7 +14686,7 @@ export class AgentInputCoordinator {
       const queued = state.pendingQueue.find(item => item.clientId === retryClientId);
       if (queued) {
         this.discardReplayFollowers(sessionId, queued);
-        this.remove(sessionId, retryClientId);
+        this.removeQueuedInput(sessionId, retryClientId);
       }
     }
     return true;
