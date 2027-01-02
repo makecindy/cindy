@@ -1068,8 +1068,12 @@ function dismissPendingInteraction(
     return;
   }
   if (preserveErrorUnread) return;
-  if (options.pruneIfIdle === false || session.backgroundWorkSignal) {
-    if (session.phase === 'needs-interaction') session.phase = 'completed';
+  if (options.pruneIfIdle === false) return;
+  if (session.backgroundWorkSignal) {
+    if (session.phase === 'needs-interaction') {
+      session.phase = 'completed';
+      session.completedAt = session.completedAt ?? now;
+    }
     return;
   }
   state.sessions.delete(session.sessionId);

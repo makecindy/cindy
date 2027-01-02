@@ -3907,4 +3907,21 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(shown(21_000)?.phase).toBe('completed');
     expect(shown(21_000)?.startedAt).toBe(1_000);
   });
+
+  it('initializes completedAt when done arrives while a permission interaction is pending', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'done-during-perm', agentKind: 'claude-code' as const };
+
+    applyAgentIslandUserPrompt(state, meta, 'Deploy', 1_000);
+    applyAgentIslandInteractionRequest(state, meta, {
+      requestId: 'perm-1',
+      kind: 'permission',
+      toolName: 'Bash',
+    }, 4_000);
+    applyAgentIslandEvent(state, meta, { type: 'done', data: {} }, 8_500);
+
+    const record = state.sessions.get('done-during-perm');
+    expect(record?.phase).toBe('completed');
+    expect(record?.completedAt).toBe(8_500);
+  });
 });
