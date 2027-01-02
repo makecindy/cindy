@@ -141,6 +141,10 @@ export function createTurnEndRecorder(deps: TurnEndRecorderDeps) {
       };
     },
 
+    forgetWithdrawnStop(sessionId: string, instanceId: string, generation: number): void {
+      if (pendingStops.get(sessionId)?.turnKey === `${instanceId}:${generation}`) pendingStops.delete(sessionId);
+    },
+
     recordEnd(sessionId: string, event: EndedTurnEvent | undefined, barrier: Promise<unknown>): void {
       if (event?.turnScope === 'background') return;
       const pending = pendingStops.get(sessionId);
