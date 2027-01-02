@@ -2975,6 +2975,125 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
         });
       }
 
+      const prevHost = (globalThis as Record<string, unknown>).host;
+      (globalThis as Record<string, unknown>).host = 'page-host';
+      try {
+        const hostRead = await backend.call({
+          action: 'act',
+          targetId: 't1',
+          request: { kind: 'evaluate', fn: '() => host' },
+        } as never);
+        expect(hostRead).toMatchObject({ ok: true, data: { result: 'page-host' } });
+      } finally {
+        if (prevHost === undefined) delete (globalThis as Record<string, unknown>).host;
+        else (globalThis as Record<string, unknown>).host = prevHost;
+      }
+
+      const prevFetch = globalThis.fetch;
+      const customFetch = vi.fn(async () => new Response('ok')) as unknown as typeof fetch;
+      (globalThis as Record<string, unknown>).__cindyTestCustomFetch = customFetch;
+      try {
+        const replaceRes = await backend.call({
+          action: 'act',
+          targetId: 't1',
+          request: {
+            kind: 'evaluate',
+            fn: '() => { globalThis.fetch = globalThis.__cindyTestCustomFetch; return true; }',
+          },
+        } as never);
+        expect(replaceRes).toMatchObject({ ok: true, data: { result: true } });
+        expect(globalThis.fetch).toBe(customFetch);
+      } finally {
+        globalThis.fetch = prevFetch;
+        delete (globalThis as Record<string, unknown>).__cindyTestCustomFetch;
+      }
+
+      const sameDocStart = waitEvalStart();
+      const sameDocDone = waitEvalDone();
+      const sameDocCall = backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: { kind: 'evaluate', fn: '() => "spa"' },
+      } as never);
+      await sameDocStart;
+      wc.emit('did-start-navigation', { isSameDocument: true }, 'https://example.test/#tab', true, true);
+      await sameDocDone;
+      await expect(sameDocCall).resolves.toMatchObject({
+        ok: true,
+        data: { kind: 'evaluate', result: 'spa' },
+      });
+
+      let postMsgSettled = false;
+      const postMsgStart = waitEvalStart();
+      const postMsgDone = waitEvalDone();
+      const postMsgCall = backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: {
+          kind: 'evaluate',
+          fn: '() => { const ch = new MessageChannel(); ch.port1.postMessage("go"); ch.port1.close(); ch.port2.close(); return "posted"; }',
+        },
+      } as never).then((res) => {
+        postMsgSettled = true;
+        return res;
+      });
+      await postMsgStart;
+      await postMsgDone;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(postMsgSettled).toBe(false);
+      emitDownload('https://example.test/posted.csv');
+      await vi.advanceTimersByTimeAsync(1_600);
+      await expect(postMsgCall).resolves.toMatchObject({
+        ok: true,
+        data: {
+          kind: 'evaluate',
+          result: 'posted',
+          downloads: [{ fileName: 'report.csv', state: 'completed' }],
+        },
+      });
+
+      let bodyPendingSettled = false;
+      let finishBody!: () => void;
+      const pendingBodyResponse = new Response(new ReadableStream({
+        start(controller) {
+          finishBody = () => {
+            controller.enqueue(new Uint8Array([1, 2]));
+            controller.close();
+          };
+        },
+      }));
+      (globalThis as Record<string, unknown>).__cindyTestResp = pendingBodyResponse;
+      try {
+        const bodyDone = waitEvalDone();
+        const bodyCall = backend.call({
+          action: 'act',
+          targetId: 't1',
+          request: {
+            kind: 'evaluate',
+            fn: '() => { void globalThis.__cindyTestResp.blob(); return "reading"; }',
+          },
+        } as never).then((res) => {
+          bodyPendingSettled = true;
+          return res;
+        });
+        await bodyDone;
+        await vi.advanceTimersByTimeAsync(400);
+        expect(bodyPendingSettled).toBe(false);
+        emitDownload('https://example.test/blob-body.csv');
+        finishBody();
+        await vi.advanceTimersByTimeAsync(1_600);
+        await expect(bodyCall).resolves.toMatchObject({
+          ok: true,
+          data: {
+            kind: 'evaluate',
+            result: 'reading',
+            downloads: [{ fileName: 'report.csv', state: 'completed' }],
+          },
+        });
+      } finally {
+        delete (globalThis as Record<string, unknown>).__cindyTestResp;
+      }
+
       await backend.dispose();
     } finally {
       vi.useRealTimers();

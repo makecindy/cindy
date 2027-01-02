@@ -1065,7 +1065,10 @@ export class RsbWebviewBackend implements BrowserBackend {
             };
             const wasLoading = Boolean(wcWithEvents.isLoading?.());
             const networkSeqBefore = this.network.activitySeq(wc);
-            const onNavigation = () => {
+            const onNavigation = (...args: unknown[]) => {
+              const event = args[0] as { isSameDocument?: unknown } | undefined;
+              const isInPlace = args[2];
+              if (event?.isSameDocument === true || isInPlace === true) return;
               navigationObserved = true;
             };
             const navEvents = [

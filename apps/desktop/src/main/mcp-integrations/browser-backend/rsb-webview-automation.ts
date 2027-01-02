@@ -40,8 +40,8 @@ export function resolveCursorCoordinateScale(
 
 const EVALUATE_DOWNLOAD_ENVELOPE_KEY = '__cindyEvaluateDownloadEnvelope_v1';
 
-function buildEvaluateDownloadProbeBody(invokeExpr: string): string {
-  return `
+function buildEvaluateDownloadProbeRunner(): string {
+  return `function(runCandidate) {
     var mayStartDownload = false;
     var mark = function() { mayStartDownload = true; };
     var restores = [];
@@ -72,6 +72,7 @@ function buildEvaluateDownloadProbeBody(invokeExpr: string): string {
         }
         restores.push(function() {
           try {
+            if (obj[key] !== wrapped) return;
             if (hasOwn) obj[key] = orig;
             else delete obj[key];
           } catch (_) {}
@@ -91,6 +92,44 @@ function buildEvaluateDownloadProbeBody(invokeExpr: string): string {
     var pendingIntervals = new Set();
     var pendingRafs = new Set();
     var pendingRequests = 0;
+    var trackAsyncPromise = function(orig) {
+      return function() {
+        var ret = orig.apply(this, arguments);
+        if (ret && typeof ret.then === "function") {
+          pendingRequests += 1;
+          var dec = function() {
+            Promise.resolve().then(function() {
+              pendingRequests = Math.max(0, pendingRequests - 1);
+            });
+          };
+          ret.then(dec, dec);
+        }
+        return ret;
+      };
+    };
+    var trackLoadEndTarget = function(orig) {
+      return function() {
+        pendingRequests += 1;
+        var settled = false;
+        var done = function() {
+          if (settled) return;
+          settled = true;
+          pendingRequests = Math.max(0, pendingRequests - 1);
+        };
+        try {
+          if (this && typeof this.addEventListener === "function") {
+            this.addEventListener("loadend", done, { once: true });
+          } else {
+            mark();
+            done();
+          }
+          return orig.apply(this, arguments);
+        } catch (err) {
+          done();
+          throw err;
+        }
+      };
+    };
     if (typeof HTMLElement !== "undefined") patch(HTMLElement.prototype, "click", markAndForward);
     if (typeof HTMLAnchorElement !== "undefined" && Object.prototype.hasOwnProperty.call(HTMLAnchorElement.prototype, "click")) {
       patch(HTMLAnchorElement.prototype, "click", markAndForward);
@@ -107,8 +146,11 @@ function buildEvaluateDownloadProbeBody(invokeExpr: string): string {
       patch(HTMLFormElement.prototype, "submit", markAndForward);
       patch(HTMLFormElement.prototype, "requestSubmit", markAndForward);
     }
+    if (typeof MessagePort !== "undefined") patch(MessagePort.prototype, "postMessage", markAndForward);
+    if (typeof BroadcastChannel !== "undefined") patch(BroadcastChannel.prototype, "postMessage", markAndForward);
     if (host) {
       patch(host, "open", markAndForward);
+      patch(host, "postMessage", markAndForward);
       patch(host, "setTimeout", function(orig) {
         return function() {
           var args = Array.prototype.slice.call(arguments);
@@ -171,49 +213,34 @@ function buildEvaluateDownloadProbeBody(invokeExpr: string): string {
           return orig.apply(this, arguments);
         };
       });
-      patch(host, "fetch", function(orig) {
-        return function() {
-          var ret = orig.apply(this, arguments);
-          if (ret && typeof ret.then === "function") {
-            pendingRequests += 1;
-            var dec = function() { pendingRequests = Math.max(0, pendingRequests - 1); };
-            ret.then(dec, dec);
-          }
-          return ret;
-        };
-      });
+      patch(host, "fetch", trackAsyncPromise);
+    }
+    if (typeof Response !== "undefined" && Response.prototype) {
+      patch(Response.prototype, "blob", trackAsyncPromise);
+      patch(Response.prototype, "arrayBuffer", trackAsyncPromise);
+      patch(Response.prototype, "text", trackAsyncPromise);
+      patch(Response.prototype, "json", trackAsyncPromise);
+      patch(Response.prototype, "bytes", trackAsyncPromise);
+    }
+    if (typeof FileReader !== "undefined" && FileReader.prototype) {
+      patch(FileReader.prototype, "readAsDataURL", trackLoadEndTarget);
+      patch(FileReader.prototype, "readAsArrayBuffer", trackLoadEndTarget);
+      patch(FileReader.prototype, "readAsText", trackLoadEndTarget);
+      patch(FileReader.prototype, "readAsBinaryString", trackLoadEndTarget);
     }
     if (typeof URL !== "undefined") patch(URL, "createObjectURL", markAndForward);
     if (typeof XMLHttpRequest !== "undefined") {
-      patch(XMLHttpRequest.prototype, "send", function(orig) {
-        return function() {
-          pendingRequests += 1;
-          var settled = false;
-          var done = function() {
-            if (settled) return;
-            settled = true;
-            pendingRequests = Math.max(0, pendingRequests - 1);
-          };
-          try {
-            if (this && typeof this.addEventListener === "function") {
-              this.addEventListener("loadend", done, { once: true });
-            } else {
-              mark();
-              done();
-            }
-            return orig.apply(this, arguments);
-          } catch (err) {
-            done();
-            throw err;
-          }
-        };
-      });
+      patch(XMLHttpRequest.prototype, "send", trackLoadEndTarget);
     }
     if (typeof window !== "undefined") {
       if (window.navigation && typeof window.navigation.addEventListener === "function") {
+        var onNavigate = function(ev) {
+          if (ev && ev.hashChange === true && !ev.downloadRequest) return;
+          mark();
+        };
         try {
-          window.navigation.addEventListener("navigate", mark);
-          restores.push(function() { window.navigation.removeEventListener("navigate", mark); });
+          window.navigation.addEventListener("navigate", onNavigate);
+          restores.push(function() { window.navigation.removeEventListener("navigate", onNavigate); });
         } catch (_) {
           mark();
         }
@@ -268,46 +295,48 @@ function buildEvaluateDownloadProbeBody(invokeExpr: string): string {
       }
     }
     return Promise.resolve().then(function() {
-      return ${invokeExpr};
+      return runCandidate();
     }).then(function(result) {
       return Promise.resolve().then(function() {
-        if (observer) inspectMutations(observer.takeRecords());
-        if (
-          pendingTimeouts.size > 0
-          || pendingIntervals.size > 0
-          || pendingRafs.size > 0
-          || pendingRequests > 0
-        ) {
-          mark();
-        }
-        cleanup();
-        return { ${EVALUATE_DOWNLOAD_ENVELOPE_KEY}: true, value: result, mayStartDownload: mayStartDownload };
+        return Promise.resolve().then(function() {
+          if (observer) inspectMutations(observer.takeRecords());
+          if (
+            pendingTimeouts.size > 0
+            || pendingIntervals.size > 0
+            || pendingRafs.size > 0
+            || pendingRequests > 0
+          ) {
+            mark();
+          }
+          cleanup();
+          return { ${EVALUATE_DOWNLOAD_ENVELOPE_KEY}: true, value: result, mayStartDownload: mayStartDownload };
+        });
       });
     }, function(err) {
       cleanup();
       throw err;
     });
-  `;
+  }`;
 }
 
 function buildProbedEvaluateExpression(fnSource: string): string {
   return `(() => {
-    var candidate = eval("(" + ${JSON.stringify(fnSource)} + ")");
+    var candidate = (0, eval)("(" + ${JSON.stringify(fnSource)} + ")");
     if (typeof candidate !== "function") {
       throw new Error("evaluate source did not produce a function");
     }
-    ${buildEvaluateDownloadProbeBody('candidate()')}
+    return (${buildEvaluateDownloadProbeRunner()})(function() { return candidate(); });
   })()`;
 }
 
 function buildProbedCallFunctionOnDeclaration(): string {
   return `function(fnSource) {
-    var candidate = eval("(" + fnSource + ")");
+    var candidate = (0, eval)("(" + fnSource + ")");
     if (typeof candidate !== "function") {
       throw new Error("evaluate source did not produce a function");
     }
     var target = this;
-    ${buildEvaluateDownloadProbeBody('candidate(target)')}
+    return (${buildEvaluateDownloadProbeRunner()})(function() { return candidate(target); });
   }`;
 }
 
