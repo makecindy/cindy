@@ -18,7 +18,12 @@ import { createLogger } from '../logger.js';
 const log = createLogger('remote-desktop-service');
 
 export function hasPendingDesktopStop(profile: string): boolean {
-  return fs.existsSync(stopRequestPath(path.join(profile, 'remote-desktop-service')));
+  try {
+    fs.lstatSync(stopRequestPath(path.join(profile, 'remote-desktop-service')));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT';
+  }
 }
 
 export async function consumeDesktopStop(profile: string, disable: () => Promise<unknown>) {

@@ -62,6 +62,40 @@ it('retains a menu stop across a failed settings write until the desktop switch 
   }
 });
 
+it.each(['EACCES', 'EIO'] as const)('keeps remote desktop disabled when stop marker check fails with %s after startup write failure', async (errCode) => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'menu-stop-err-'));
+  const file = stopRequestPath(path.join(profile, 'remote-desktop-service'));
+  const disable = vi.fn().mockRejectedValueOnce(new Error('offline'));
+  const store = createDeviceLinkSettingsStore({
+    getUserDataDir: () => profile,
+    withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+    preserveUnreadable: false,
+  });
+  try {
+    await store.writeDeviceLinkSetting('remoteDesktopEnabled', true);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'stopped');
+    await expect(consumeDesktopStop(profile, disable)).rejects.toThrow('offline');
+    store.setRemoteDesktopStopGuard(() => hasPendingDesktopStop(profile));
+
+    const origLstat = fs.lstatSync;
+    const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation((target, ...rest) => {
+      if (String(target) === file) {
+        throw Object.assign(new Error(`${errCode}: cannot stat stop marker`), { code: errCode });
+      }
+      return (origLstat as (...args: unknown[]) => fs.Stats)(target, ...rest);
+    });
+    try {
+      expect(hasPendingDesktopStop(profile)).toBe(true);
+      expect(store.readDeviceLinkSettings().remoteDesktopEnabled).toBe(false);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  } finally {
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
 it('only provisions for an authorized desktop, invalidates before account changes, and leaves the service on app exit', async () => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'standby-'));
   const root = path.join(profile, 'remote-desktop-service');
