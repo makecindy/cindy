@@ -369,6 +369,7 @@ import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
 import { resolveFastSupported, resolveProviderModelContextWindow } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
+import { isPiRequestSizeError } from './manualCompactFeedback';
 import { getRemoteResourcePeerEpoch } from '@/features/device-link/remoteResourceCollectionCooldown';
 import {
   createSessionScopedRequestGuard,
@@ -6051,6 +6052,13 @@ function CCAgentSessionContent({
       }
     };
   }, [compactRequestGuard, sessionId]);
+  const recoveryPending = recoveryRequested || syntheticContinuationPending || !!activeReconnect?.recoveryAction;
+  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
+    && !recoveryPending && !error && !credentialSwitchWait
+    && !isStreaming && !agentStatus.isRunning && !!sessionId;
+  const compactTailRef = useRef<{ clientId: string; text: string } | null>(null);
+  compactTailRef.current = showErrorTailBanner && errorTailMsg && errorTailText
+    ? { clientId: errorTailMsg.clientId, text: errorTailText } : null;
   const handleCompactRequest = useCallback(async () => {
     const sourceSession = session;
     if (!sourceSession || contextCompactionPending) return;
@@ -6090,9 +6098,19 @@ function CCAgentSessionContent({
         const maker = makerApiForSticky(sourceSessionId);
         setPendingContextCompactions((pending) => new Set(pending).add(sourceSessionId));
         try {
+          const requestTooLarge = isPiRequestSizeError(
+            sourceSession.agentKind,
+            makerChatStore.getSnapshot(sourceSessionId),
+            compactTailRef.current,
+          );
           const result = await maker.compactSession(sourceSessionId);
           if (!compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
-          if (result?.noop) {
+          if (result?.noop && requestTooLarge) {
+            toast.info(t('ccAgent.sidebar.sessionMenu.compactNothingAfterLargeRequest'), {
+              duration: 8000,
+              pauseOnHover: true,
+            });
+          } else if (result?.noop) {
             toast.info(t('ccAgent.sidebar.sessionMenu.compactNothing'));
           } else if (result) {
             toast.success(t('ccAgent.sidebar.sessionMenu.compactSuccess'));
@@ -6848,10 +6866,6 @@ function CCAgentSessionContent({
     pendingGoalConsumedRef.current = false;
   }, [sessionId]);
 
-  const recoveryPending = recoveryRequested || syntheticContinuationPending || !!activeReconnect?.recoveryAction;
-  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
-    && !recoveryPending && !error && !credentialSwitchWait
-    && !isStreaming && !agentStatus.isRunning && !!sessionId;
   const showLiveErrorBanner = !readOnly && !!error && !recoveryRequested && !hasInlineOverloadRetry({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
   });
