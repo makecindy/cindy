@@ -10,15 +10,22 @@ interface OriginClient {
 const MAX_PUBLISHED_ORIGIN_FLOORS = 256;
 const lastPublishedByScope = new Map<string, number>();
 const lastPublishedByClient = new WeakMap<OriginClient, number>();
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
+}
 function normalizeOriginBase(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    const pathname = parsed.pathname.replace(/\/+$/, '');
+    const pathname = stripTrailingSlashes(parsed.pathname);
     return `${parsed.origin}${pathname}`;
   } catch {
-    return trimmed.replace(/\/+$/, '');
+    return stripTrailingSlashes(trimmed);
   }
 }
 function originFloorKey(client: OriginClient, certificate: DeviceCertificate): string | null {
