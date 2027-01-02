@@ -16,17 +16,19 @@ import type {
   ExternalVideoSink,
   ResolveVideoSourceContext,
 } from '../remoteDesktopService.js';
+import { KDE_PORTAL_APP_ID, readKdeOutputs } from './linuxKde.js';
 import type { NativeInputDisplayBounds } from './nativeInputBridge.js';
 
 const execFileAsync = promisify(execFile);
 
-export type LinuxSessionKind = 'gnome-wayland' | 'hyprland' | 'x11' | 'unsupported';
+export type LinuxSessionKind = 'gnome-wayland' | 'kde-wayland' | 'hyprland' | 'x11' | 'unsupported';
 
 export interface LinuxNativeDisplay extends NativeInputDisplayBounds {
   sessionKind: Exclude<LinuxSessionKind, 'unsupported'>;
   scale: number;
   captureOutput: string;
   gnomeConnector?: string;
+  portalArgs?: string[];
 }
 
 const VALID_OUTPUT_NAME = /^[A-Za-z0-9_.-]{1,80}$/;
@@ -41,10 +43,11 @@ export function isWaylandEnv(env: NodeJS.ProcessEnv = process.env): boolean {
 export function detectLinuxSessionKind(env: NodeJS.ProcessEnv = process.env): LinuxSessionKind {
   if (isWaylandEnv(env)) {
     if (env.HYPRLAND_INSTANCE_SIGNATURE?.trim()) return 'hyprland';
-    const desktop = (env.XDG_CURRENT_DESKTOP ?? '')
+    const desktops = (env.XDG_CURRENT_DESKTOP ?? '')
       .split(':')
-      .some((part) => part.trim().toUpperCase() === 'GNOME');
-    if (desktop) return 'gnome-wayland';
+      .map((part) => part.trim().toUpperCase());
+    if (desktops.includes('GNOME')) return 'gnome-wayland';
+    if (desktops.includes('KDE')) return 'kde-wayland';
     return 'unsupported';
   }
   if (env.DISPLAY?.trim()) return 'x11';
@@ -303,8 +306,22 @@ export function parseXrandrOutputs(report: string): LinuxNativeDisplay[] {
 
 export async function probeLinuxDisplays(
   env: NodeJS.ProcessEnv = process.env,
+  kdeApprovalFile?: string,
 ): Promise<LinuxNativeDisplay[]> {
   const session = detectLinuxSessionKind(env);
+  if (session === 'kde-wayland') {
+    if (!kdeApprovalFile) return [];
+    const outputs = await readKdeOutputs(env).catch(() => []);
+    return outputs.map((output) => ({
+      ...output,
+      id: `kde:${output.name}`,
+      scale: 1,
+      sessionKind: 'kde-wayland',
+      captureOutput: 'portal',
+      portalArgs: [KDE_PORTAL_APP_ID, kdeApprovalFile, `${output.x},${output.y}`],
+    }));
+  }
+
   if (session === 'gnome-wayland') {
     const gnomeBin = resolveLinuxGnomeCaptureBinary();
     if (!gnomeBin) return [];
@@ -379,6 +396,9 @@ export function buildLinuxInputServeArgs(display: LinuxNativeDisplay): string[] 
     if (!display.gnomeConnector || !VALID_OUTPUT_NAME.test(display.gnomeConnector)) return null;
     return ['--gnome', display.gnomeConnector];
   }
+  if (display.sessionKind === 'kde-wayland') {
+    return display.portalArgs ? ['--portal', ...display.portalArgs] : null;
+  }
   if (display.sessionKind === 'hyprland') {
     return [];
   }
@@ -394,20 +414,21 @@ export function buildLinuxCaptureSpawnSpec(
     gnomeCaptureBinaryPath?: string | null;
   } = {},
 ): { executable: string; args: string[] } | null {
+  const kde = display.sessionKind === 'kde-wayland';
   const executable =
-    display.sessionKind === 'gnome-wayland'
+    kde || display.sessionKind === 'gnome-wayland'
       ? (options.gnomeCaptureBinaryPath ?? resolveLinuxGnomeCaptureBinary())
       : (options.captureBinaryPath ?? resolveLinuxCaptureBinary());
   if (!executable || !fs.existsSync(executable)) return null;
 
-  const mode = options.cursorOverlay ? 'cursor-overlay' : 'video';
+  const mode = options.cursorOverlay && !kde ? 'cursor-overlay' : 'video';
   const quality = Math.max(25, Math.min(95, Math.round(options.quality ?? 70)));
   const scale = Number.isFinite(display.scale) && display.scale >= 0.25 && display.scale <= 8
     ? display.scale
     : 1;
   return {
     executable,
-    args: [mode, String(scale), String(quality), display.captureOutput],
+    args: [mode, String(scale), String(quality), display.captureOutput, ...(display.portalArgs ?? [])],
   };
 }
 
@@ -437,6 +458,7 @@ export class LinuxCaptureSession {
   private pumpHidden = false;
   private pumpBackground = false;
   private pumpForceKeyframe = true;
+  private pumpStopLease: ResolveVideoSourceContext['stopLease'];
 
   constructor(options: {
     env?: NodeJS.ProcessEnv;
@@ -465,6 +487,8 @@ export class LinuxCaptureSession {
     settings?: RemoteDesktopVideoSettings,
   ): Promise<string | RemoteDesktopCursorFrame | null> {
     if (this.inFlight) return null;
+    const kde = display.sessionKind === 'kde-wayland';
+    if (kde) cursorOverlay = false;
     const spec = buildLinuxCaptureSpawnSpec(display, {
       cursorOverlay,
       quality: this.jpegQualityFor(settings),
@@ -496,10 +520,13 @@ export class LinuxCaptureSession {
         child.on('error', () => {
           if (this.child === child) this.stopChild();
         });
-        child.on('exit', () => {
+        child.on('exit', (code) => {
           if (this.child === child) {
+            const userStopped = code === 6 || code === 3;
+            const stopLease = kde && (userStopped || this.lastJpeg) ? this.pumpStopLease : undefined;
             this.cancelPending?.(new Error('LINUX_CAPTURE_EXITED'));
             this.stopChild();
+            stopLease?.(userStopped);
           }
         });
       }
@@ -602,6 +629,7 @@ export class LinuxCaptureSession {
     this.pumpHidden = false;
     this.pumpBackground = false;
     this.pumpForceKeyframe = true;
+    this.pumpStopLease = context?.stopLease;
     this.lastPushedJpeg = '';
     this.lastPushedCursor = undefined;
     this.lastCursorJson = '';
@@ -754,6 +782,7 @@ export class LinuxCaptureSession {
     if (lease && this.pumpLease && this.pumpLease !== lease) return;
     this.pumpGeneration += 1;
     this.pumpLease = null;
+    this.pumpStopLease = undefined;
     this.pumpStep = null;
     this.pumpStepping = false;
     this.pumpDrainUnsub?.();

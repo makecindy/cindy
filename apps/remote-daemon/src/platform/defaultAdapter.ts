@@ -38,6 +38,7 @@ import type {
   PlatformDesktopAdapter,
   ResolveVideoSourceContext,
 } from '../remoteDesktopService.js';
+import { KdePortalAccess } from './linuxKde.js';
 import {
   buildLinuxCaptureSpawnSpec,
   buildLinuxInputCheckArgs,
@@ -164,7 +165,7 @@ export function resolveNativePlatformCaptureBinary(
     return mediaBin && fs.existsSync(mediaBin) ? mediaBin : null;
   }
   if (platform === 'linux') {
-    if (detectLinuxSessionKind() === 'gnome-wayland') {
+    if (['gnome-wayland', 'kde-wayland'].includes(detectLinuxSessionKind())) {
       return resolveLinuxGnomeCaptureBinary() ?? resolveLinuxCaptureBinary();
     }
     return resolveLinuxCaptureBinary();
@@ -327,6 +328,7 @@ export interface DefaultPlatformAdapterOptions {
   onInput?: (events: DesktopInput[]) => void;
   inputBinaryPath?: string;
   logsDir?: string;
+  stateDir?: string;
   mediaBinaryPath?: string;
   macCaptureBinaryPath?: string;
   macViewerDisplayBinaryPath?: string;
@@ -375,6 +377,7 @@ export function createDefaultPlatformAdapter(
   const mediaBinaryPath = options.mediaBinaryPath ?? resolveDefaultNativeMediaBinary();
   const resolveMacCapture = () => options.macCaptureBinaryPath ?? resolveMacOsH264CaptureBinary();
   const macDisplayAwake = platform === 'darwin' ? createMacDisplayAwakeGuard(resolveMacCapture) : null;
+  const kde = platform === 'linux' && detectLinuxSessionKind(env) === 'kde-wayland' ? new KdePortalAccess(env) : null;
   let lastLinuxDisplays: LinuxNativeDisplay[] = [];
   let lastWindowsDisplays: WindowsNativeDisplay[] = [];
 
@@ -393,7 +396,7 @@ export function createDefaultPlatformAdapter(
       return lastWindowsDisplays;
     }
     if (platform === 'linux') {
-      lastLinuxDisplays = await probeLinuxDisplays(env);
+      lastLinuxDisplays = await probeLinuxDisplays(env, options.stateDir && path.join(options.stateDir, 'kde-approval'));
       return lastLinuxDisplays;
     }
     return [];
@@ -715,6 +718,10 @@ export function createDefaultPlatformAdapter(
       return resolveExplorerView(display, action);
     } : undefined,
     async canControl() {
+      if (kde) {
+        return Boolean(nativeInput.getBinaryPath()) &&
+          kde.ready(options.linuxGnomeCaptureBinaryPath ?? resolveLinuxGnomeCaptureBinary());
+      }
       return nativeInput.canControl();
     },
     async readFrame(displayId, cursorOverlay = false, signal, lease) {
@@ -883,6 +890,11 @@ export function createDefaultPlatformAdapter(
         });
         if (!spec) {
           throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+        }
+        if (kde && target.portalArgs && !await kde.approved(spec.executable, target.portalArgs, (approved) => {
+          context?.stopLease?.(!approved);
+        })) {
+          throw new Error('DESKTOP_CAPTURE_PENDING');
         }
         return { kind: 'external' };
       }

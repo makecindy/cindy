@@ -102,6 +102,7 @@ export async function runCli(argv: string[]): Promise<number> {
       adapter: createDefaultPlatformAdapter({
         synthetic,
         logsDir: store.paths.logsDir,
+        stateDir: store.paths.stateDir,
         mediaBinaryPath,
         ...(grant ? { windowsDesktopInstallDir: grant.installDir } : {}),
       }),

@@ -60,6 +60,7 @@ export interface ResolveVideoSourceContext {
   cursorOverlay?: boolean;
   postUnlockDelayMs?: number;
   systemAudio?: boolean;
+  stopLease?: (userStopped: boolean) => void;
 }
 
 export interface ExternalVideoSink {
@@ -463,6 +464,10 @@ export class RemoteDesktopService {
             cursorOverlay: cursorOverlay === true,
             postUnlockDelayMs: recentlyUnlocked ? POST_UNLOCK_CAPTURE_SETTLE_MS : 0,
             ...(systemAudio ? { systemAudio: true } : {}),
+            ...(this.adapter.platform === 'linux' ? { stopLease: (userStopped: boolean) => {
+              if (userStopped) this.stopLeaseByUser(lease.lease);
+              else if (this.controller.hasLease(lease.lease)) this.stop(undefined, undefined, 'display-changed');
+            } } : {}),
           };
           capturePhase = true;
           const videoSource = this.adapter.resolveVideoSource

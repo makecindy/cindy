@@ -30,12 +30,13 @@ static struct zwlr_virtual_pointer_v1 *pointer;
 static struct xkb_keymap *keymap;
 static struct xkb_state *state;
 static bool keys[256], buttons[3];
-static bool use_x11, use_gnome;
+static bool use_x11, use_gnome, use_portal;
 static volatile sig_atomic_t stopping;
 #include "x11.h"
 static uint32_t codepoint(const unsigned char **cursor);
 #ifdef CINDY_GNOME
 #include "gnome.h"
+#include "kde.h"
 #else
 /* Built without GIO headers: the GNOME backend reports itself unavailable. */
 static bool gnome_open(const char *connector) { (void)connector; return false; }
@@ -46,6 +47,12 @@ static bool gnome_scroll(double dx, double dy) { (void)dx; (void)dy; return fals
 static bool gnome_text(const char *text) { (void)text; return false; }
 static void gnome_close(void) {}
 static volatile int gnome_closed;
+#define kde_open(target) false
+#define kde_move gnome_move
+#define kde_button gnome_button
+#define kde_key gnome_key
+#define kde_scroll gnome_scroll
+#define kde_text gnome_text
 #endif
 static const uint32_t button_codes[] = {BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 static uint32_t now(void) {
@@ -114,7 +121,7 @@ static void key(uint32_t code, bool down) {
     return;
   keys[code] = down;
   if (use_gnome) {
-    if (!gnome_key(code, down))
+    if (!(use_portal ? kde_key : gnome_key)(code, down))
       gnome_failed = true;
     return;
   }
@@ -131,7 +138,7 @@ static void release_all(void) {
     for (uint32_t i = 0; i < 256; i++)
       if (keys[i]) key(i, false);
     for (int i = 0; i < 3; i++)
-      if (buttons[i]) { gnome_button(button_codes[i], false); buttons[i] = false; }
+      if (buttons[i]) { (use_portal ? kde_button : gnome_button)(button_codes[i], false); buttons[i] = false; }
     return;
   }
   if (use_x11) {
@@ -266,7 +273,7 @@ static bool text_input(const char *text) {
     return true;
   release_all(); // Text commits are not keyboard shortcuts; never leave
                  // modifiers held.
-  if (use_gnome) return gnome_text(text);
+  if (use_gnome) return (use_portal ? kde_text : gnome_text)(text);
   if (use_x11) return x11_text(text);
   uint32_t syms[4096];
   size_t count = 0;
@@ -363,11 +370,11 @@ static bool event(json_object *object, bool apply) {
       return false;
     if (apply && use_gnome) {
       // Absolute motion first, so a click targets its requested surface.
-      if (!gnome_move(x, y))
+      if (!(use_portal ? kde_move : gnome_move)(x, y))
         return false;
       if (click) {
         buttons[(int)button] = down;
-        if (!gnome_button(button_codes[(int)button], down))
+        if (!(use_portal ? kde_button : gnome_button)(button_codes[(int)button], down))
           return false;
       }
     } else if (apply && use_x11) {
@@ -399,7 +406,7 @@ static bool event(json_object *object, bool apply) {
         !number(object, "dy", -2000, 2000, &y))
       return false;
     if (apply && use_gnome) {
-      if (!gnome_scroll(x, y))
+      if (!(use_portal ? kde_scroll : gnome_scroll)(x, y))
         return false;
     } else if (apply && use_x11) x11_scroll(x, y);
     else if (apply) {
@@ -483,12 +490,13 @@ int main(int argc, char **argv) {
   // X11 is explicit. Never inject through XWayland for a Wayland lease.
   use_x11 = argc >= 2 && !strcmp(argv[1], "--x11");
   // GNOME (Mutter) is explicit too: --gnome --check | --gnome <connector>.
-  use_gnome = argc == 3 && !strcmp(argv[1], "--gnome");
+  use_portal = argc == 5 && !strcmp(argv[1], "--portal");
+  use_gnome = use_portal || (argc == 3 && !strcmp(argv[1], "--gnome"));
   if (use_x11) {
     check = argc == 3 && !strcmp(argv[2], "--check");
     if (!check && argc != 6) return 2;
   } else if (use_gnome) {
-    check = !strcmp(argv[2], "--check");
+    check = !use_portal && !strcmp(argv[2], "--check");
   } else if (argc > 1 && !check && !validate) return 2;
   signal(SIGTERM, interrupted);
   signal(SIGINT, interrupted);
@@ -497,7 +505,8 @@ int main(int argc, char **argv) {
   signal(SIGALRM, interrupted);
   alarm(6);
   if (use_gnome) {
-    if (!gnome_open(check ? NULL : argv[2])) { gnome_close(); return 2; }
+    if (!(use_portal ? kde_open(argv + 2)
+                     : gnome_open(check ? NULL : argv[2]))) { gnome_close(); return 2; }
     if (check) { puts("ready"); gnome_close(); return 0; }
   } else if (use_x11) {
     if (!x11_open(check ? NULL : argv + 2)) return 2;
@@ -596,6 +605,7 @@ int main(int argc, char **argv) {
     }
   }
   if (use_gnome) {
+    if (use_portal && gnome_closed) return 6;
     if (!gnome_closed) release_all();
     gnome_close();
   } else if (use_x11) {

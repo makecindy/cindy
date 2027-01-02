@@ -14,6 +14,8 @@
  *   --check            interfaces present, PipeWire and JPEG usable; no session
  *   --monitors         JSON list of logical monitors (connector, geometry)
  *   video|cursor-overlay <scale> <quality> gnome:<connector>
+ *   --check-portal <app>, --approve-portal <app> <file> <x,y>
+ *   video <scale> <quality> portal <app> <file> <x,y>
  */
 #define _GNU_SOURCE
 #include "cursor_shape.h"
@@ -76,6 +78,10 @@ static GVariant *call(const char *name, const char *path, const char *iface,
     g_error_free(error);
   return result;
 }
+#define portal_bus bus
+#define portal_call call
+#include "../portal.h"
+static struct portal_session portal;
 static int valid_connector(const char *name) {
   size_t n = strlen(name);
   if (!n || n > 80)
@@ -556,7 +562,9 @@ static int connect_stream(void) {
   g.stream = pw_stream_new(
       g.core, "Cindy remote desktop",
       pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY,
-                        "Capture", PW_KEY_MEDIA_ROLE, "Screen", NULL));
+                        "Capture", PW_KEY_MEDIA_ROLE, "Screen",
+                        portal.path ? PW_KEY_NODE_DONT_RECONNECT : NULL, "true",
+                        NULL));
   if (!g.stream)
     return -1;
   pw_stream_add_listener(g.stream, &g.stream_listener, &stream_events, NULL);
@@ -715,6 +723,7 @@ static int send_frame(void) {
   return ferror(stdout) || fflush(stdout) ? -1 : 0;
 }
 
+static int check_media(void);
 static int check(void) {
   const char *names[] = {SCREEN_CAST, "org.gnome.Mutter.RemoteDesktop",
                          "org.gnome.Mutter.DisplayConfig"};
@@ -743,7 +752,10 @@ static int check(void) {
     g_variant_unref(inner);
     g_variant_unref(version);
   }
-  if (value < 2 || jpeg_open())
+  return value < 2 ? 1 : check_media();
+}
+static int check_media(void) {
+  if (jpeg_open())
     return 1;
   pw_init(NULL, NULL);
   struct pw_loop *loop = pw_loop_new(NULL);
@@ -773,9 +785,12 @@ int main(int argc, char **argv) {
   alarm(5);
   int probe = argc == 2 && !strcmp(argv[1], "--check");
   int monitors = argc == 2 && !strcmp(argv[1], "--monitors");
-  if (!probe && !monitors) {
-    if (argc != 5 || strncmp(argv[4], "gnome:", 6) ||
-        !valid_connector(argv[4] + 6))
+  int portal_probe = argc == 3 && !strcmp(argv[1], "--check-portal");
+  int approve = argc == 5 && !strcmp(argv[1], "--approve-portal");
+  int use_portal = argc == 8 && !strcmp(argv[4], "portal");
+  if (!probe && !monitors && !portal_probe && !approve) {
+    if (!use_portal && (argc != 5 || strncmp(argv[4], "gnome:", 6) ||
+                        !valid_connector(argv[4] + 6)))
       return 2;
     g.overlay = !strcmp(argv[1], "cursor-overlay");
     if (!g.overlay && strcmp(argv[1], "video"))
@@ -795,6 +810,12 @@ int main(int argc, char **argv) {
     return check();
   if (monitors)
     return print_monitors();
+  if (portal_probe)
+    return portal_register(argv[2]) ? check_media() : 1;
+  if (approve) {
+    alarm(120);
+    return portal_start(&portal, argv + 2, true, on_closed);
+  }
   int status = 1;
   if (jpeg_open())
     return 1;
@@ -802,8 +823,15 @@ int main(int argc, char **argv) {
     read_cursor_theme();
   pw_init(NULL, NULL);
   g.loop = pw_loop_new(NULL);
-  if (!g.loop || start_session(argv[4] + 6))
+  if (!g.loop)
     goto done;
+  if (use_portal) {
+    status = portal_start(&portal, argv + 5, false, on_closed);
+    g.node = portal.node;
+  }
+  if (use_portal ? status : start_session(argv[4] + 6))
+    goto done;
+  status = 1;
   pw_loop_enter(g.loop);
   if (connect_stream()) {
     pw_loop_leave(g.loop);
@@ -820,6 +848,10 @@ int main(int argc, char **argv) {
       pw_loop_iterate(g.loop, 0);
     while (g_main_context_iteration(NULL, FALSE))
       ;
+    for (int i = 0; portal.path && g.failed && !g.closed && i < 50; i++) {
+      g_usleep(10000);
+      g_main_context_iteration(NULL, FALSE);
+    }
     if (g.failed && !g.closed) {
       GVariant *reply = call(SCREEN_CAST, SCREEN_CAST_PATH,
                              "org.freedesktop.DBus.Properties", "Get",

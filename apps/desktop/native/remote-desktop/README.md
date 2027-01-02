@@ -137,6 +137,31 @@ Mixed microphone/legacy-desktop requests were rejected by Chromium's bad-IPC
 validation before our permission callback. These synthetic tests do not replace
 real system audio, Windows lock/UAC or mobile cross-NAT release validation.
 
+## KDE Plasma Wayland control
+
+Only the independent remote daemon uses this backend; while it reports capture and
+control ready, the desktop app routes connections to it. The capture and input helpers
+each open their own `org.freedesktop.portal.RemoteDesktop` session through `portal.h`,
+sharing one restore token. KDE only issues that token to an application with a desktop
+entry, so the daemon installs a hidden `com.xd.cindy.remotedesktop.desktop`. The first
+connection runs `--approve-portal`, which shows the KDE consent dialog, and the viewer
+reconnects once it is accepted. The token is saved in the daemon's `state/kde-approval`
+(0600, never logged or passed in argv). Later sessions hold a file lock while restoring
+and check the portal permission store first, so a missing or revoked approval exits
+instead of opening a dialog.
+
+Each helper session uses one output, chosen by its `kscreen-doctor` position after
+moving the layout to the origin as KWin does. Switching screens reopens the sessions,
+and losing the captured screen makes the viewer reconnect. Stopping the session from
+the tray exits with code 6 and ends remote control. US-layout ASCII is typed as keys.
+Other text opens one more session on first use and goes to KWin as an EIS text event
+through `libei`, loaded at runtime, so it bypasses the input method and leaves the
+clipboard alone. Before Plasma 6.8 that text is ignored, and XWayland applications
+drop its non-ASCII characters.
+
+Release builds need the `gio-unix-2.0` and `libpipewire-0.3` development packages;
+without them the build skips the GNOME and KDE backends with a warning.
+
 ## Persistent remote-exit covers
 
 Windows `--away-guard` keeps physical keyboard/mouse input behind the cover while
