@@ -413,4 +413,107 @@ describe('RsbWebviewArtifacts', () => {
     expect(fs.existsSync(savedPaths[1])).toBe(false);
     expect(fs.existsSync(savedPaths.at(-1)!)).toBe(true);
   });
+
+  it('returns after short settleMs, accepts late downloads in background grace, and reports them once per owning session', async () => {
+    const harness = artifactHarness();
+    const artifacts = createArtifacts(1_500);
+    const startedAt = Date.now();
+
+    const evalRes = await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-a', timeoutMs: 1_000, settleMs: 20, backgroundGrace: true },
+      async () => 'ok',
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(evalRes).toEqual({ value: 'ok', downloads: [] });
+    expect(elapsedMs).toBeLessThan(300);
+
+    const lateItem = downloadItem('completed');
+    const event = { preventDefault: vi.fn() };
+    harness.emitDownload(lateItem, event);
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(lateItem.setSavePath).toHaveBeenCalledTimes(1);
+    lateItem.finish();
+    await Promise.resolve();
+
+    expect(artifacts.diagnostics('session-a').recentArtifacts).toHaveLength(1);
+    expect(artifacts.takeLateDownloads(harness.wc, 'session-b')).toEqual([]);
+    const delivered = artifacts.takeLateDownloads(harness.wc, 'session-a');
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ fileName: 'unsafe.txt', state: 'completed', path: lateItem.savedPath() });
+    expect(artifacts.takeLateDownloads(harness.wc, 'session-a')).toEqual([]);
+    await artifacts.dispose();
+  });
+
+  it('allows a follow-up capture during the background window without throwing or cross-attributing downloads', async () => {
+    const harness = artifactHarness();
+    const artifacts = createArtifacts(1_500);
+
+    await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-a', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+      async () => 'first',
+    );
+
+    const prevItem = downloadItem('completed');
+    harness.emitDownload(prevItem);
+
+    const nextItem = downloadItem('completed');
+    const nextRes = await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-a', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+      async () => {
+        prevItem.finish();
+        harness.emitDownload(nextItem);
+        setTimeout(() => nextItem.finish(), 0);
+        return 'second';
+      },
+    );
+
+    expect(nextRes.value).toBe('second');
+    expect(nextRes.downloads).toHaveLength(1);
+    expect(nextRes.downloads[0]!.path).toBe(nextItem.savedPath());
+    const late = artifacts.takeLateDownloads(harness.wc, 'session-a');
+    expect(late).toHaveLength(1);
+    expect(late[0]!.path).toBe(prevItem.savedPath());
+    await artifacts.dispose();
+  });
+
+  it('cleans up background captures and late downloads on clearTab, destroyed, clearSession, and dispose', async () => {
+    const wcEvents = new Map<string, Set<() => void>>();
+    const harness = artifactHarness();
+    Object.assign(harness.wc, {
+      once: (ev: string, fn: () => void) => {
+        const set = wcEvents.get(ev) ?? new Set();
+        set.add(fn);
+        wcEvents.set(ev, set);
+      },
+      removeListener: (ev: string, fn: () => void) => { wcEvents.get(ev)?.delete(fn); },
+    });
+    const artifacts = createArtifacts(1_500);
+
+    await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-a', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+      async () => 'first',
+    );
+    const inFlight = downloadItem('cancelled');
+    harness.emitDownload(inFlight);
+    await artifacts.clearSession('session-a');
+    expect(inFlight.cancel).toHaveBeenCalledTimes(1);
+    expect(artifacts.takeLateDownloads(harness.wc, 'session-a')).toEqual([]);
+
+    await artifacts.capture(
+      harness.wc,
+      { sessionId: 'session-a', timeoutMs: 1_000, settleMs: 10, backgroundGrace: true },
+      async () => 'second',
+    );
+    const onDestroy = downloadItem('cancelled');
+    harness.emitDownload(onDestroy);
+    for (const fn of [...(wcEvents.get('destroyed') ?? [])]) fn();
+    await Promise.resolve();
+    expect(onDestroy.cancel).toHaveBeenCalledTimes(1);
+    await artifacts.dispose();
+  });
 });

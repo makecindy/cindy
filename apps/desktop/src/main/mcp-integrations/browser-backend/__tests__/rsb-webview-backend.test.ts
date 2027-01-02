@@ -2758,6 +2758,104 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
     }
   });
 
+  it('returns evaluate without waiting full 2s grace, captures late downloads in background, and reports them once on the next tab action', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-evaluate-bg-grace-'));
+    try {
+      const session = new EventEmitter();
+      const wc = fakeWc();
+      let evalSeq = 0;
+      const sendCommand = vi.fn(async (method: string) => {
+        if (method === 'Runtime.evaluate') {
+          evalSeq += 1;
+          return { result: { value: { seq: evalSeq } } };
+        }
+        if (method === 'Accessibility.getFullAXTree') return { nodes: [] };
+        return {};
+      });
+      Object.assign(wc, {
+        id: 201,
+        once: vi.fn(),
+        removeListener: vi.fn(),
+        session,
+        debugger: {
+          isAttached: () => true,
+          attach: vi.fn(),
+          detach: vi.fn(),
+          sendCommand,
+          on: vi.fn(),
+          removeListener: vi.fn(),
+        },
+      });
+      const registry = new TabRegistry({ lookupWebContents: (id) => (id === wc.id ? wc : null), logger: logger() });
+      registry.report({ sessionId: 's1', tabId: 't1', webContentsId: wc.id });
+      const backend = new RsbWebviewBackend({
+        registry,
+        getActiveSessionId: () => 's1',
+        bridge: { getHostWebContents: () => null, logger: logger() },
+        logger: logger(),
+        artifactRoot: () => root,
+        artifactDownloadGraceMs: 2_000,
+      });
+
+      const startedAt = Date.now();
+      const first = await backend.call({
+        action: 'act',
+        sessionId: 's1',
+        targetId: 't1',
+        request: { kind: 'evaluate', targetId: 't1', fn: '() => ({ seq: 1 })' },
+      } as never);
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(first.ok).toBe(true);
+      expect(elapsedMs).toBeLessThan(400);
+
+      let doneHandler: ((_e: unknown, state: string) => void) | undefined;
+      const lateItem = {
+        getFilename: () => 'late-report.csv',
+        getURL: () => 'https://example.test/late-report.csv',
+        getMimeType: () => 'text/csv',
+        getTotalBytes: () => 12,
+        getReceivedBytes: () => 12,
+        setSavePath: vi.fn((filePath: string) => { writeFileSync(filePath, 'a,b\n1,2\n'); }),
+        cancel: vi.fn(),
+        on: vi.fn(),
+        once: vi.fn((event: string, fn: (_e: unknown, state: string) => void) => {
+          if (event === 'done') doneHandler = fn;
+        }),
+      };
+      const event = { preventDefault: vi.fn() };
+      session.emit('will-download', event, lateItem, wc);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      doneHandler?.({}, 'completed');
+      await Promise.resolve();
+
+      const second = await backend.call({
+        action: 'act',
+        sessionId: 's1',
+        targetId: 't1',
+        request: { kind: 'evaluate', targetId: 't1', fn: '() => ({ seq: 2 })' },
+      } as never);
+      expect(second.ok).toBe(true);
+      expect(second.data).toMatchObject({
+        kind: 'evaluate',
+        lateDownloads: [{ fileName: 'late-report.csv', state: 'completed' }],
+      });
+      expect((second.data as { downloads?: unknown }).downloads).toBeUndefined();
+
+      const third = await backend.call({
+        action: 'console',
+        sessionId: 's1',
+        targetId: 't1',
+      } as never);
+      expect(third.ok).toBe(true);
+      expect((third.data as { lateDownloads?: unknown }).lateDownloads).toBeUndefined();
+
+      await backend.dispose();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['before', 'after'])('guards tabs registered %s backend startup without a prior capture', async (when) => {
     const session = new EventEmitter();
     const wc = fakeWc();

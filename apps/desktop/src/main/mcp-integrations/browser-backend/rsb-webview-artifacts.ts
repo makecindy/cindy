@@ -54,9 +54,17 @@ interface ArtifactCapture {
   pending: PendingDownload[];
   usedNames: Set<string>;
   reservedBytes: number;
+  onDone?: (artifact: BrowserArtifact) => void;
+}
+
+interface BackgroundCapture {
+  capture: ArtifactCapture;
+  closeWindow: () => void;
+  cancel: () => Promise<void>;
 }
 
 const DOWNLOAD_GRACE_MS = 2_000;
+const DEFAULT_BACKGROUND_SETTLE_MS = 50;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const MAX_DOWNLOADS_PER_CAPTURE = 8;
@@ -166,6 +174,9 @@ export class RsbWebviewArtifacts {
   }>();
   private readonly sessions = new Set<SessionLike>();
   private readonly captures = new Map<WebContents, ArtifactCapture>();
+  private readonly backgroundCaptures = new Set<BackgroundCapture>();
+  private readonly lateDownloads: Array<{ wc: WebContents; sessionId: string; artifact: BrowserArtifact }> = [];
+  private readonly destroyedListeners = new Map<WebContents, () => void>();
   private readonly recent: BrowserArtifact[] = [];
   private readonly artifactSessions = new Map<string, string>();
   private readonly preparedRoots = new Set<string>();
@@ -181,7 +192,7 @@ export class RsbWebviewArtifacts {
 
   async capture<T>(
     wc: WebContents,
-    context: { sessionId: string; timeoutMs?: number },
+    context: { sessionId: string; timeoutMs?: number; settleMs?: number; backgroundGrace?: boolean },
     action: () => Promise<T>,
   ): Promise<{ value: T; downloads: BrowserArtifact[] }> {
     this.assertActive();
@@ -217,13 +228,26 @@ export class RsbWebviewArtifacts {
       usedNames: new Set(),
       reservedBytes: 0,
     };
+    for (const bg of this.backgroundCaptures) {
+      if (bg.capture.webContents === wc && bg.capture.accepting) bg.closeWindow();
+    }
     this.captures.set(wc, capture);
 
     let value: T;
     try {
       value = await action();
-      await wait(this.downloadGraceMs);
+      const settleMs = context.backgroundGrace
+        ? Math.min(this.downloadGraceMs, Math.max(0, context.settleMs ?? DEFAULT_BACKGROUND_SETTLE_MS))
+        : this.downloadGraceMs;
+      if (settleMs > 0 && (!context.backgroundGrace || capture.pending.length === 0)) await wait(settleMs);
       this.assertActive();
+      if (context.backgroundGrace && capture.pending.length === 0) {
+        this.captures.delete(wc);
+        const remainingMs = this.downloadGraceMs - settleMs;
+        if (remainingMs > 0) this.startBackgroundCapture(wc, capture, remainingMs, boundedTimeout(context.timeoutMs));
+        else { capture.accepting = false; await this.removeDirectory(directory); }
+        return { value, downloads: [] };
+      }
     } catch (err) {
       capture.accepting = false;
       this.captures.delete(wc);
@@ -259,19 +283,34 @@ export class RsbWebviewArtifacts {
       if (timeoutHandle) clearTimeout(timeoutHandle);
     }
     for (const artifact of downloads) {
-      if (artifact.state === 'completed' && artifact.path && artifact.bytes === undefined) {
-        artifact.bytes = await this.fileSize(artifact.path);
-        this.assertActive();
-      }
-      this.recent.push(artifact);
-      this.artifactSessions.set(artifact.id, context.sessionId);
-      if (artifact.path && artifact.bytes) this.retainedBytes += artifact.bytes;
+      await this.recordArtifact(context.sessionId, artifact);
+      this.assertActive();
     }
-    await this.trimRecent();
     if (!downloads.some((artifact) => artifact.state === 'completed')) {
       await this.removeDirectory(directory);
     }
     return { value, downloads };
+  }
+
+  takeLateDownloads(wc: WebContents, sessionId: string): BrowserArtifact[] {
+    const taken: BrowserArtifact[] = [];
+    for (let i = 0; i < this.lateDownloads.length; ) {
+      const entry = this.lateDownloads[i]!;
+      if (entry.wc === wc && entry.sessionId === sessionId) {
+        taken.push({ ...entry.artifact });
+        this.lateDownloads.splice(i, 1);
+      } else i += 1;
+    }
+    return taken;
+  }
+
+  clearTab(wc: WebContents): Promise<void> {
+    this.detachDestroyedListener(wc);
+    return this.cancelBackground((c) => c.webContents === wc);
+  }
+
+  clearSession(sessionId: string): Promise<void> {
+    return this.cancelBackground((c) => c.sessionId === sessionId);
   }
 
   diagnostics(sessionId?: string): { activeCaptures: number; recentArtifacts: BrowserArtifact[] } {
@@ -300,11 +339,17 @@ export class RsbWebviewArtifacts {
     this.sessions.clear();
     const active = [...this.captures.values()];
     this.captures.clear();
-    await Promise.all(active.map(async (capture) => {
-      capture.accepting = false;
-      for (const pending of capture.pending) pending.item.cancel();
-      await this.removeDirectory(capture.directory);
-    }));
+    const backgrounds = [...this.backgroundCaptures];
+    this.lateDownloads.length = 0;
+    for (const wc of [...this.destroyedListeners.keys()]) this.detachDestroyedListener(wc);
+    await Promise.all([
+      ...active.map(async (capture) => {
+        capture.accepting = false;
+        for (const pending of capture.pending) pending.item.cancel();
+        await this.removeDirectory(capture.directory);
+      }),
+      ...backgrounds.map((bg) => bg.cancel()),
+    ]);
     const retained = this.recent.splice(0);
     this.artifactSessions.clear();
     this.retainedBytes = 0;
@@ -343,6 +388,14 @@ export class RsbWebviewArtifacts {
       if (capture?.accepting) {
         owner.trackDownload(capture, item);
         return;
+      }
+    }
+    for (const owner of owners) {
+      for (const bg of owner.backgroundCaptures) {
+        if (bg.capture.webContents === wc && bg.capture.accepting) {
+          owner.trackDownload(bg.capture, item);
+          return;
+        }
       }
     }
     for (const owner of owners) {
@@ -393,7 +446,7 @@ export class RsbWebviewArtifacts {
         }
       }
       const url = displayUrl(item.getURL());
-      finishDownload({
+      const artifact: BrowserArtifact = {
         id,
         fileName,
         ...(state === 'completed' && pending.filePath ? { path: pending.filePath } : {}),
@@ -403,7 +456,9 @@ export class RsbWebviewArtifacts {
         state,
         startedAt,
         finishedAt: new Date().toISOString(),
-      });
+      };
+      capture.onDone?.(artifact);
+      finishDownload(artifact);
     });
 
     const quotaReason = this.quotaReason(capture, totalBytes);
@@ -501,6 +556,9 @@ export class RsbWebviewArtifacts {
       if (!artifact) break;
       evicted.push(artifact);
       this.artifactSessions.delete(artifact.id);
+      for (let i = this.lateDownloads.length - 1; i >= 0; i -= 1) {
+        if (this.lateDownloads[i]!.artifact.id === artifact.id) this.lateDownloads.splice(i, 1);
+      }
       if (artifact.path && artifact.bytes) this.retainedBytes -= artifact.bytes;
     }
     await Promise.all(evicted.map((artifact) => (
@@ -535,6 +593,99 @@ export class RsbWebviewArtifacts {
         this.logger.warn('failed to remove empty browser artifact session directory', { err });
       }
     }
+  }
+
+  private async cancelBackground(predicate: (capture: ArtifactCapture) => boolean): Promise<void> {
+    for (let i = this.lateDownloads.length - 1; i >= 0; i -= 1) {
+      const e = this.lateDownloads[i]!;
+      if (predicate({ webContents: e.wc, sessionId: e.sessionId } as ArtifactCapture)) this.lateDownloads.splice(i, 1);
+    }
+    await Promise.all([...this.backgroundCaptures].filter((bg) => predicate(bg.capture)).map((bg) => bg.cancel()));
+  }
+
+  private detachDestroyedListener(wc: WebContents): void {
+    const listener = this.destroyedListeners.get(wc);
+    if (!listener) return;
+    this.destroyedListeners.delete(wc);
+    (wc as unknown as { removeListener?: (ev: string, fn: () => void) => void }).removeListener?.('destroyed', listener);
+  }
+
+  private async recordArtifact(
+    sessionId: string,
+    artifact: BrowserArtifact,
+    isCancelled?: () => boolean,
+    onRecorded?: () => void,
+  ): Promise<boolean> {
+    if (artifact.state === 'completed' && artifact.path && artifact.bytes === undefined) {
+      artifact.bytes = await this.fileSize(artifact.path);
+    }
+    if (this.disposed || isCancelled?.()) {
+      if (artifact.path) await this.removeArtifactFile(artifact.path);
+      return false;
+    }
+    this.recent.push(artifact);
+    this.artifactSessions.set(artifact.id, sessionId);
+    if (artifact.path && artifact.bytes) this.retainedBytes += artifact.bytes;
+    onRecorded?.();
+    await this.trimRecent();
+    return true;
+  }
+
+  private startBackgroundCapture(wc: WebContents, capture: ArtifactCapture, graceMs: number, timeoutMs: number): void {
+    const emitter = wc as unknown as { once?: (ev: string, fn: () => void) => void };
+    if (typeof emitter.once === 'function' && !this.destroyedListeners.has(wc)) {
+      const onDestroyed = () => { this.destroyedListeners.delete(wc); void this.clearTab(wc); };
+      this.destroyedListeners.set(wc, onDestroyed);
+      emitter.once('destroyed', onDestroyed);
+    }
+    const recordJobs: Promise<void>[] = [];
+    let cancelled = false;
+    let completedAny = false;
+    let closed = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    const closeWindow = () => {
+      if (closed) return;
+      closed = true;
+      if (graceTimer) clearTimeout(graceTimer);
+      capture.accepting = false;
+      void (async () => {
+        if (capture.pending.length > 0 && !cancelled && !this.disposed) {
+          timeoutTimer = setTimeout(() => { for (const p of capture.pending) p.item.cancel(); }, timeoutMs);
+          timeoutTimer.unref?.();
+          await Promise.allSettled(capture.pending.map((p) => p.done));
+          clearTimeout(timeoutTimer);
+        }
+        await Promise.allSettled(recordJobs);
+        this.backgroundCaptures.delete(bg);
+        if (cancelled || this.disposed || !completedAny) await this.removeDirectory(capture.directory);
+      })();
+    };
+    const bg: BackgroundCapture = {
+      capture,
+      closeWindow,
+      cancel: async () => {
+        cancelled = true;
+        closed = true;
+        if (graceTimer) clearTimeout(graceTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        capture.accepting = false;
+        this.backgroundCaptures.delete(bg);
+        for (const p of capture.pending) p.item.cancel();
+        await Promise.allSettled(recordJobs);
+        if (this.disposed || !completedAny) await this.removeDirectory(capture.directory);
+      },
+    };
+    capture.onDone = (artifact) => {
+      if (cancelled || this.disposed) return;
+      recordJobs.push(this.recordArtifact(capture.sessionId, artifact, () => cancelled, () => {
+        if (artifact.state === 'completed') completedAny = true;
+        this.lateDownloads.push({ wc, sessionId: capture.sessionId, artifact });
+      }).then(() => undefined));
+    };
+    this.backgroundCaptures.add(bg);
+    graceTimer = setTimeout(closeWindow, graceMs);
+    graceTimer.unref?.();
   }
 
   private async removeDirectory(directory: string): Promise<void> {

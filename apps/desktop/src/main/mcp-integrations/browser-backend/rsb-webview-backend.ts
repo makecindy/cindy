@@ -832,10 +832,11 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const tabId = this.extractTargetId(req);
     if (!tabId) return actionFailed(req.action, 'targetId required');
+    const closingWc = this.opts.registry.getWebContentsByTabId(tabId);
     const ownedBySession =
       this.opts.registry.listBySession(sessionId).some((r) => r.tabId === tabId)
       || (
-        !this.opts.registry.getWebContentsByTabId(tabId)
+        !closingWc
         && !this.isTabOwnedByOtherSession(tabId, sessionId)
       );
     const result = await dispatchTabOp(
@@ -844,6 +845,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       () => this.assertActive(),
     );
     if (!result.ok) return actionFailed(req.action, result.error);
+    if (closingWc) void this.artifacts?.clearTab(closingWc);
     if (ownedBySession) {
       this.releaseControlForTab(tabId);
     }
@@ -1061,6 +1063,7 @@ export class RsbWebviewBackend implements BrowserBackend {
               {
                 sessionId: this.resolveSessionId(requestWithInnerTarget) ?? 'rsb',
                 timeoutMs: inner.timeoutMs ?? req.timeoutMs,
+                backgroundGrace: true,
               },
               () => this.automation.evaluate(tabId, wc, automationRequest),
             )
@@ -1217,7 +1220,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       const buffer = ensureConsoleBuffer(resolved.wc, this.opts.logger);
       const messages = buffer.drain();
       return actionOk(req.action, { tabId, messages });
-    });
+    }, req);
   }
 
   private async handleUpload(req: BackendRequest): Promise<BackendResult> {
@@ -1331,7 +1334,7 @@ export class RsbWebviewBackend implements BrowserBackend {
         clear: req.clear === true,
       });
       return actionOk(req.action, { tabId, requests });
-    });
+    }, req);
   }
 
   private async handleResponseBody(req: BackendRequest): Promise<BackendResult> {
@@ -1349,7 +1352,7 @@ export class RsbWebviewBackend implements BrowserBackend {
         timeoutMs: req.timeoutMs,
       });
       return actionOk(req.action, { tabId, response });
-    });
+    }, req);
   }
 
   private recordActivity(req: BackendRequest, ok: boolean): void {
@@ -1489,6 +1492,7 @@ export class RsbWebviewBackend implements BrowserBackend {
 
   clearSessionMarks(sessionId: string): void {
     if (this.disposing) return;
+    void this.artifacts?.clearSession(sessionId);
     if ((this.activeCallsBySession.get(sessionId) ?? 0) > 0) {
       this.sessionClearGeneration.set(
         sessionId,
@@ -1548,7 +1552,8 @@ export class RsbWebviewBackend implements BrowserBackend {
       retainControl: () => (() => void),
     ) => Promise<T>,
   ): Promise<T> {
-    const control = this.claimTabControl(this.resolveSessionId(req), tabId, true, req);
+    const sessionId = this.resolveSessionId(req);
+    const control = this.claimTabControl(sessionId, tabId, true, req);
     let controlRetained = false;
     try {
       return await this.withTabPin(tabId, wc, (retainTabPin) => {
@@ -1561,7 +1566,7 @@ export class RsbWebviewBackend implements BrowserBackend {
             return control.release;
           },
         );
-      });
+      }, req);
     } finally {
       if (!controlRetained) control.release();
     }
@@ -1746,6 +1751,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     tabId: string,
     wc: WebContents,
     body: (retainTabPin: () => (() => void)) => Promise<T>,
+    req?: BackendRequest,
   ): Promise<T> {
     this.assertActive();
     const releasePin = this.acquireTabPin(tabId);
@@ -1771,6 +1777,13 @@ export class RsbWebviewBackend implements BrowserBackend {
         return releasePin;
       });
       this.assertActive();
+      const res = result && typeof result === 'object' ? (result as unknown as BackendResult) : null;
+      if (req && res?.ok && res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
+        const lateDownloads = this.artifacts?.takeLateDownloads(wc, this.resolveSessionId(req) ?? 'rsb');
+        if (lateDownloads?.length) {
+          return { ...res, data: { ...(res.data as Record<string, unknown>), lateDownloads } } as T;
+        }
+      }
       return result;
     } finally {
       if (!retained) releasePin();
