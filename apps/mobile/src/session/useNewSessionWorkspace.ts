@@ -305,6 +305,7 @@ export interface NewSessionWorkspaceActionsInput extends Pick<
   | "workspaceKindPreferenceOverridesRef"
   | "setNewSessionPreferences"
   | "userTouchedWorkspaceRef"
+  | "userTouchedDeviceRef"
   | "initialWorkspaceKeyRef"
   | "loadBrowsePath"
 > {
@@ -330,6 +331,7 @@ export function useNewSessionWorkspaceActions(
     workspaceKindPreferenceOverridesRef,
     setNewSessionPreferences,
     userTouchedWorkspaceRef,
+    userTouchedDeviceRef,
     setWorkspacePickerOpen,
     initialWorkspaceKeyRef,
     loadBrowsePath,
@@ -347,6 +349,7 @@ export function useNewSessionWorkspaceActions(
   const rememberWorkingDirForDevice = useCallback(
     (workingDir: string) => {
       if (!selectedDeviceId || !workingDir.trim()) return undefined;
+      userTouchedDeviceRef.current = true;
       workingDirPreferenceOverridesRef.current[selectedDeviceId] = workingDir;
       if (workspaceKindPreferenceOverridesRef) {
         workspaceKindPreferenceOverridesRef.current[selectedDeviceId] =
@@ -369,7 +372,7 @@ export function useNewSessionWorkspaceActions(
       );
       return { deviceId: selectedDeviceId, workingDir };
     },
-    [selectedDeviceId],
+    [selectedDeviceId, userTouchedDeviceRef],
   );
   const chooseWorkingDir = useCallback(
     (workingDir: string) => {
