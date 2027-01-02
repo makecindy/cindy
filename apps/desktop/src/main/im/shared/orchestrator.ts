@@ -63,6 +63,47 @@ async function readActiveChannelLink(sessionId: string, role: 'canonical' | 'cha
   return link;
 }
 
+const WECHAT_MIRROR_SAFE_CODES = new Set([
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_CORRUPT',
+  'SQLITE_FULL',
+  'SQLITE_IOERR',
+  'SQLITE_READONLY',
+  'SQLITE_CANTOPEN',
+  'SQLITE_CONSTRAINT',
+  'SQLITE_MISUSE',
+  'SQLITE_NOMEM',
+  'SQLITE_PROTOCOL',
+  'SQLITE_ERROR',
+  'ENOENT',
+  'EACCES',
+  'EPERM',
+  'EBUSY',
+  'EMFILE',
+  'ENOSPC',
+  'EIO',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ABORT_ERR',
+  'ERR_INVALID_STATE',
+]);
+
+function wechatMirrorFailureCode(error: unknown): string {
+  const candidates: unknown[] = [
+    (error as { code?: unknown } | null | undefined)?.code,
+    (error as { cause?: { code?: unknown } } | null | undefined)?.cause?.code,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const upper = candidate.trim().toUpperCase();
+      if (WECHAT_MIRROR_SAFE_CODES.has(upper)) return upper;
+    }
+  }
+  return 'UNKNOWN_ERROR';
+}
+
 type ChannelTurnSession = Parameters<ImTurnRunner['attachSessionOutput']>[0];
 
 async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrchestrator | null> {
@@ -71,8 +112,8 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
   const mirrorEnabled = (o: ImOrchestrator): boolean => {
     if (o.adapter.channel !== 'wechat') return false;
     try { return o.mirrorLocalTurns?.() === true; }
-    catch {
-      log.warn('wechat local mirror setting check failed');
+    catch (error) {
+      log.warn('wechat local mirror setting check failed', { code: wechatMirrorFailureCode(error) });
       return false;
     }
   };
@@ -87,8 +128,8 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
   try {
     [row] = await getDbClient().drizzle.select().from(sessionsTable)
       .where(eq(sessionsTable.id, session.id)).limit(1);
-  } catch {
-    log.warn('wechat local mirror session lookup failed');
+  } catch (error) {
+    log.warn('wechat local mirror session lookup failed', { code: wechatMirrorFailureCode(error) });
     return null;
   }
   if (!row || row.status === 'deleted' || row.status === 'archived' || row.source !== 'wechat' ||
@@ -114,8 +155,8 @@ async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrc
     orchestrator.turnRunner.attachSessionOutput(session, peerId, {
       attached: false, nativeChannel: true, mirrorLocal: true, finalRouteCurrent,
     }, undefined);
-  } catch {
-    log.warn('wechat local mirror output attach failed');
+  } catch (error) {
+    log.warn('wechat local mirror output attach failed', { code: wechatMirrorFailureCode(error) });
     return null;
   }
   return orchestrator;

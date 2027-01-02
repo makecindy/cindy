@@ -1086,25 +1086,35 @@ describe('personal WeChat desktop reply mirroring', () => {
     }
   });
 
-  it('logs warnings when personal WeChat local mirror checks or attach fail', async () => {
+  it('logs warnings with allowlisted diagnostic codes and redacts raw error messages when personal WeChat local mirror fails', async () => {
     const output = createMirrorOrchestrator();
     try {
       mocks.logWarn.mockClear();
-      mocks.mirrorLocalTurns.mockImplementationOnce(() => { throw new Error('settings boom'); });
+      mocks.mirrorLocalTurns.mockImplementationOnce(() => {
+        throw Object.assign(new Error('secret-settings-token-123'), { code: 'EACCES' });
+      });
       await publishChannelTurn(session, 'starting');
       expect(mocks.attach).not.toHaveBeenCalled();
-      expect(mocks.logWarn).toHaveBeenCalledTimes(1);
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror setting check failed', { code: 'EACCES' });
 
       mocks.mirrorLocalTurns.mockReturnValue(true);
-      mocks.limit.mockRejectedValueOnce(new Error('db boom'));
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('secret-db-row-wx-peer'), { code: 'SQLITE_BUSY' }));
       await publishChannelTurn(session, 'starting');
-      expect(mocks.attach).not.toHaveBeenCalled();
-      expect(mocks.logWarn).toHaveBeenCalledTimes(2);
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'SQLITE_BUSY' });
+
+      mocks.limit.mockRejectedValueOnce(Object.assign(new Error('corrupt-db-page'), { cause: { code: 'SQLITE_CORRUPT' } }));
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror session lookup failed', { code: 'SQLITE_CORRUPT' });
 
       mocks.limit.mockResolvedValue([wechatRow]);
-      mocks.attach.mockImplementationOnce(() => { throw new Error('attach boom'); });
+      mocks.attach.mockImplementationOnce(() => {
+        throw Object.assign(new Error('sensitive-user-payload'), { code: 'CUSTOM_SECRET_CODE' });
+      });
       await publishChannelTurn(session, 'starting');
-      expect(mocks.logWarn).toHaveBeenCalledTimes(3);
+      expect(mocks.logWarn).toHaveBeenLastCalledWith('wechat local mirror output attach failed', { code: 'UNKNOWN_ERROR' });
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('secret');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('sensitive');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('CUSTOM_SECRET_CODE');
     } finally {
       output.unregister();
     }
