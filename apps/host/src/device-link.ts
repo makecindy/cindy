@@ -3770,6 +3770,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let daemonEdgeStatus: { connected: boolean; issue: string | null } | null = null;
   let lastRemotePluginControlEnabled: boolean | null = null;
   let lastRemotePluginRevoked = new Set<string>();
+  let lastRemotePluginDisabledControl = new Set<string>(settings.readDeviceLinkSettings().disabledControlDeviceIds);
 
   const isRemotePluginPeerBaseEligible = (peerId: string): boolean => {
     const localSettings = settings.readDeviceLinkSettings();
@@ -3976,6 +3977,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!nextRevoked.has(id)) remotePluginCallService.onPeerRestored(id);
     }
     lastRemotePluginRevoked = nextRevoked;
+    const nextDisabledControl = new Set(value.disabledControlDeviceIds);
+    for (const id of nextDisabledControl) {
+      if (!lastRemotePluginDisabledControl.has(id)) remotePluginCallService.onPeerControlDisabled(id);
+    }
+    for (const id of lastRemotePluginDisabledControl) {
+      if (!nextDisabledControl.has(id) && isRemotePluginPeerBaseEligible(id)) {
+        remotePluginCallService.onPeerOnline(id);
+      }
+    }
+    lastRemotePluginDisabledControl = nextDisabledControl;
     if (delegatedToDaemon || !deps.canRegister() || value.remoteControlEnabled || issue === 'device-removed') releaseSetupWindows();
     for (const window of setupWindows.values()) {
       for (const [peer, expires] of window.peers) {

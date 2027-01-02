@@ -82,6 +82,15 @@ export interface RemotePluginIconCacheStore {
 }
 
 export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, now: () => number = Date.now) {
+  let inFlightUpdates = 0;
+  const runUpdate = async (mutator: (current: RemotePluginIconCacheData) => RemotePluginIconCacheData): Promise<void> => {
+    inFlightUpdates += 1;
+    try {
+      await store.update(mutator);
+    } finally {
+      inFlightUpdates -= 1;
+    }
+  };
   return {
     getForDevice(deviceId: string): RemotePluginIconSnapshot {
       const trimmed = deviceId.trim();
@@ -163,14 +172,14 @@ export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, n
       };
 
       const snapshot = store.read();
-      if (computeNext(snapshot) === snapshot) return;
-      await store.update(computeNext);
+      if (inFlightUpdates === 0 && computeNext(snapshot) === snapshot) return;
+      await runUpdate(computeNext);
     },
     async clearDevice(deviceId: string): Promise<void> {
       const trimmed = deviceId.trim();
       if (!trimmed) return;
-      if (!Object.hasOwn(store.read().deviceRefs, trimmed)) return;
-      await store.update((current) => {
+      if (inFlightUpdates === 0 && !Object.hasOwn(store.read().deviceRefs, trimmed)) return;
+      await runUpdate((current) => {
         if (!Object.hasOwn(current.deviceRefs, trimmed)) return current;
         const nextDeviceRefs = { ...current.deviceRefs };
         delete nextDeviceRefs[trimmed];
@@ -187,8 +196,8 @@ export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, n
     },
     async clearAll(): Promise<void> {
       const snapshot = store.read();
-      if (Object.keys(snapshot.icons).length === 0 && Object.keys(snapshot.deviceRefs).length === 0) return;
-      await store.update((current) => {
+      if (inFlightUpdates === 0 && Object.keys(snapshot.icons).length === 0 && Object.keys(snapshot.deviceRefs).length === 0) return;
+      await runUpdate((current) => {
         if (Object.keys(current.icons).length === 0 && Object.keys(current.deviceRefs).length === 0) return current;
         return { icons: {}, deviceRefs: {} };
       });

@@ -85,4 +85,78 @@ describe('createRemotePluginIconCache', () => {
     await cache.putForDevice('mac-1', [refA], {});
     expect(updateSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('serializes clearDevice and clearAll behind an in-flight putForDevice so cleared icons do not survive', async () => {
+    let state: RemotePluginIconCacheData = { icons: {}, deviceRefs: {} };
+    let queue: Promise<void> = Promise.resolve();
+    let releaseFirstWrite!: () => void;
+    const firstWriteStarted = new Promise<void>((resolve) => {
+      releaseFirstWrite = resolve;
+    });
+    let allowCommit!: () => void;
+    const commitGate = new Promise<void>((resolve) => {
+      allowCommit = resolve;
+    });
+    let first = true;
+    const store = {
+      read: () => state,
+      update: async (mutator: (current: RemotePluginIconCacheData) => RemotePluginIconCacheData) => {
+        const run = queue.then(async () => {
+          if (first) {
+            first = false;
+            releaseFirstWrite();
+            await commitGate;
+          }
+          state = normalizeRemotePluginIconCacheData(mutator(state));
+        });
+        queue = run;
+        await run;
+      },
+    };
+
+    const cache = createRemotePluginIconCache(store, () => 1_000);
+    const pendingPut = cache.putForDevice('mac-1', [refA], { [refA]: iconA });
+    await firstWriteStarted;
+
+    const pendingClear = cache.clearDevice('mac-1');
+    allowCommit();
+    await Promise.all([pendingPut, pendingClear]);
+
+    expect(cache.getForDevice('mac-1')).toEqual({ refs: [], icons: {} });
+    expect(store.read().icons).toEqual({});
+
+    first = true;
+    let releaseSecondWrite!: () => void;
+    const secondWriteStarted = new Promise<void>((resolve) => {
+      releaseSecondWrite = resolve;
+    });
+    let allowSecondCommit!: () => void;
+    const secondCommitGate = new Promise<void>((resolve) => {
+      allowSecondCommit = resolve;
+    });
+    const storeAll = {
+      read: () => state,
+      update: async (mutator: (current: RemotePluginIconCacheData) => RemotePluginIconCacheData) => {
+        const run = queue.then(async () => {
+          if (first) {
+            first = false;
+            releaseSecondWrite();
+            await secondCommitGate;
+          }
+          state = normalizeRemotePluginIconCacheData(mutator(state));
+        });
+        queue = run;
+        await run;
+      },
+    };
+    const cacheAll = createRemotePluginIconCache(storeAll, () => 2_000);
+    const pendingPutAll = cacheAll.putForDevice('mac-2', [refB], { [refB]: iconB });
+    await secondWriteStarted;
+    const pendingClearAll = cacheAll.clearAll();
+    allowSecondCommit();
+    await Promise.all([pendingPutAll, pendingClearAll]);
+
+    expect(cacheAll.getForDevice('mac-2')).toEqual({ refs: [], icons: {} });
+    expect(storeAll.read().icons).toEqual({});
+  });
 });

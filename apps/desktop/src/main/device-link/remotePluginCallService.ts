@@ -692,7 +692,7 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
         if (handshake.isInitialHandshakePending(peer)) pendingHandshake = true;
       }
     }
-    const candidates = peerList.filter((peer) => handshake.isSupported(peer) && !catalogStore.hasDevice(peer));
+    const candidates = peerList.filter((peer) => handshake.isSupported(peer) && deps.isPeerEligible(peer) && !catalogStore.hasDevice(peer));
     if (candidates.length === 0) return { partial: pendingHandshake };
 
     let partial = pendingHandshake;
@@ -723,7 +723,7 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     const { partial } = await ensureCatalogHydrated(filterDeviceId);
     const entries = catalogStore
       .listAll(filterDeviceId)
-      .filter((entry) => handshake.isSupported(entry.deviceId));
+      .filter((entry) => handshake.isSupported(entry.deviceId) && deps.isPeerEligible(entry.deviceId));
     return { entries, partial };
   }
 
@@ -734,14 +734,14 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     const { partial } = await ensureCatalogHydrated();
     const entries = catalogStore
       .search(query)
-      .filter((entry) => handshake.isSupported(entry.deviceId));
+      .filter((entry) => handshake.isSupported(entry.deviceId) && deps.isPeerEligible(entry.deviceId));
     return { entries, partial };
   }
 
   function findMatchingRemotePlugins(ghostId: string, namespace?: string | null): RemotePluginCatalogEntry[] {
     return catalogStore
       .findMatching(ghostId, namespace)
-      .filter((entry) => handshake.isSupported(entry.deviceId));
+      .filter((entry) => handshake.isSupported(entry.deviceId) && deps.isPeerEligible(entry.deviceId));
   }
 
   async function getRemotePluginInfo(

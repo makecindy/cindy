@@ -129,6 +129,7 @@ export const REMOTE_PLUGIN_CALL_DEFAULT_TIMEOUT_MS = 120_000;
 export const REMOTE_PLUGIN_MAX_CONCURRENT_PER_CALLER = 8;
 export const REMOTE_PLUGIN_MAX_CONCURRENT_GLOBAL = 24;
 export const REMOTE_PLUGIN_RECEIPT_CACHE_MAX = 512;
+export const REMOTE_PLUGIN_RECEIPT_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 export const REMOTE_PLUGIN_RECEIPT_TTL_MS = 10 * 60_000;
 export const REMOTE_PLUGIN_RECEIPT_ENVELOPE_HEADROOM_BYTES = 16 * 1024;
 export const REMOTE_PLUGIN_MAX_RECEIPT_FRAME_BYTES = 2 * 1024 * 1024 - REMOTE_PLUGIN_RECEIPT_ENVELOPE_HEADROOM_BYTES;
@@ -670,6 +671,7 @@ export interface RemotePluginCallManagerDeps {
   maxConcurrentPerCaller?: number;
   maxConcurrentGlobal?: number;
   maxReceiptBytes?: number;
+  maxReceiptCacheBytes?: number;
 }
 
 interface InFlightCall {
@@ -687,6 +689,7 @@ interface StoredReceipt {
   generation: number;
   response: RemotePluginReceiptPushFrame['response'];
   completedAt: number;
+  bytes: number;
 }
 
 function callKey(callerDeviceId: string, callId: string): string {
@@ -704,6 +707,7 @@ function measureJsonBytes(value: unknown): number {
 export class RemotePluginCallManager {
   private readonly inFlight = new Map<string, InFlightCall>();
   private readonly receipts = new Map<string, StoredReceipt>();
+  private receiptBytesTotal = 0;
   private globalGeneration = 1;
   private readonly callerGenerations = new Map<string, number>();
 
@@ -717,15 +721,26 @@ export class RemotePluginCallManager {
     return this.globalGeneration * 1_000_000 + (this.callerGenerations.get(callerDeviceId) ?? 0);
   }
 
+  private deleteReceipt(key: string): void {
+    const existing = this.receipts.get(key);
+    if (!existing) return;
+    this.receipts.delete(key);
+    this.receiptBytesTotal = Math.max(0, this.receiptBytesTotal - existing.bytes);
+  }
+
   private pruneReceipts(): void {
     const cutoff = this.now() - REMOTE_PLUGIN_RECEIPT_TTL_MS;
     for (const [key, entry] of this.receipts) {
-      if (entry.completedAt < cutoff) this.receipts.delete(key);
+      if (entry.completedAt < cutoff) this.deleteReceipt(key);
     }
-    while (this.receipts.size > REMOTE_PLUGIN_RECEIPT_CACHE_MAX) {
+    const maxCacheBytes = this.deps.maxReceiptCacheBytes ?? REMOTE_PLUGIN_RECEIPT_CACHE_MAX_BYTES;
+    while (
+      this.receipts.size > REMOTE_PLUGIN_RECEIPT_CACHE_MAX
+      || (this.receipts.size > 1 && this.receiptBytesTotal > maxCacheBytes)
+    ) {
       const oldest = this.receipts.keys().next().value;
       if (oldest === undefined) break;
-      this.receipts.delete(oldest);
+      this.deleteReceipt(oldest);
     }
   }
 
@@ -736,16 +751,20 @@ export class RemotePluginCallManager {
     response: RemotePluginReceiptPushFrame['response'],
   ): void {
     if (this.generationFor(callerDeviceId) !== generation) return;
-    this.pruneReceipts();
     const key = callKey(callerDeviceId, callId);
-    this.receipts.delete(key);
+    this.deleteReceipt(key);
+    const measured = measureJsonBytes(response);
+    const bytes = Number.isFinite(measured) ? measured : 0;
     this.receipts.set(key, {
       callerDeviceId,
       callId,
       generation,
       response,
       completedAt: this.now(),
+      bytes,
     });
+    this.receiptBytesTotal += bytes;
+    this.pruneReceipts();
   }
 
   private buildPayloadTooLargeFrame(callId: string): RemotePluginReceiptPushFrame {
@@ -821,7 +840,7 @@ export class RemotePluginCallManager {
       return { ok: true, accepted: true, callId, deduped: true };
     }
     if (done && done.generation !== currentGen) {
-      this.receipts.delete(key);
+      this.deleteReceipt(key);
     }
 
     if (this.inFlight.has(key)) {
@@ -897,7 +916,7 @@ export class RemotePluginCallManager {
     const done = this.receipts.get(key);
     if (done) {
       if (done.generation !== currentGen) {
-        this.receipts.delete(key);
+        this.deleteReceipt(key);
       } else {
         return { ok: true, state: 'done', response: this.guardFrameSize(callId, done.response).response };
       }
@@ -920,7 +939,7 @@ export class RemotePluginCallManager {
     if (opts?.clearReceipts) {
       this.callerGenerations.set(callerDeviceId, (this.callerGenerations.get(callerDeviceId) ?? 0) + 1);
       for (const [key, receipt] of this.receipts) {
-        if (receipt.callerDeviceId === callerDeviceId) this.receipts.delete(key);
+        if (receipt.callerDeviceId === callerDeviceId) this.deleteReceipt(key);
       }
     }
     for (const active of this.inFlight.values()) {
@@ -935,6 +954,7 @@ export class RemotePluginCallManager {
       this.globalGeneration += 1;
       this.callerGenerations.clear();
       this.receipts.clear();
+      this.receiptBytesTotal = 0;
     }
     for (const active of this.inFlight.values()) {
       active.cancelled = true;
