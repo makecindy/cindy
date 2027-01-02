@@ -12993,6 +12993,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       catalogs: [...remoteAgentCatalogs, ...switchOfferRemoteCatalogs],
       revokedDeviceIds: revokedDevices,
     };
+    return () => {
+      liveSwitchOfferRef.current = {
+        accountGeneration: -1, scope: '', offer: null, catalogs: [], revokedDeviceIds: new Set<string>(),
+      };
+    };
   }, [auth.accountGeneration, switchOfferScope, sessionModelGroupSwitchOffer, remoteAgentCatalogs, switchOfferRemoteCatalogs, revokedDevices]);
   const switchOfferApplyingRef = useRef(false);
   const applyModelGroupSwitchOffer = async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
