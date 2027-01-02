@@ -878,6 +878,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       selectedDeviceId,
     ],
   );
+  const workspaceCatalogLoading = registeredProjects.refreshing && !registeredProjects.settled && !registeredProjects.authoritative;
   const initialWorkspaceCandidates = useMemo(
     () => recentWorkspaces.filter((item) => item.exists !== false),
     [recentWorkspaces],
@@ -7561,10 +7562,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                     );
                   })}
                 </View>
-              ) : (
+              ) : !workspaceCatalogLoading && !registeredProjects.incomplete ? (
                 <Text style={styles.workspaceEmptyText}>{t('session.new.noProjects')}</Text>
-              )}
-              {registeredProjects.incomplete ? (
+              ) : null}
+              {workspaceCatalogLoading && !registeredProjects.incomplete && recentWorkspaces.length === 0 ? (
+                <Text style={styles.workspaceEmptyText} accessibilityLiveRegion="polite" testID="newSession.projectListLoading">
+                  {t('devices.resources.loading')}
+                </Text>
+              ) : registeredProjects.incomplete ? (
                 <ProjectListIncompleteNotice
                   refreshing={registeredProjects.refreshing}
                   onRetry={registeredProjects.retry}
@@ -7793,6 +7798,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         devices={deviceOptions}
         selectedDeviceId={selectedDeviceId}
         workspaces={recentWorkspaces}
+        workspaceListLoading={workspaceCatalogLoading}
         workspaceListIncomplete={registeredProjects.incomplete}
         workspaceListRefreshing={registeredProjects.refreshing}
         onRetryWorkspaceList={registeredProjects.retry}

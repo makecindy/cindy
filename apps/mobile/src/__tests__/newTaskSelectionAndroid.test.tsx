@@ -28,7 +28,7 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (s: string) => s }),
 }));
 vi.mock("@/components/AppText", () => ({
-  Text: ({ children }: any) => <span>{children}</span>,
+  Text: ({ children, testID }: any) => <span data-testid={testID}>{children}</span>,
 }));
 vi.mock("@/theme", () => ({
   fontWeight: {},
@@ -289,4 +289,23 @@ it("restores the surface after a busy drag-dismiss and retains the failure retry
   expect(props.onChoose).toHaveBeenCalledExactlyOnceWith("D:/project");
   act(() => surface.props.onClose());
   expect(props.onClose).toHaveBeenCalledOnce();
+});
+
+it("shows initial project catalog loading without disabling present rows or Browse", () => {
+  render({ page: "workspace", workspaceListLoading: true, workspaceListRefreshing: true,
+    workspaces: [] });
+  const indicator = () => container.querySelector('[data-testid="newSession.projectListLoading"]');
+  expect(indicator()).not.toBeNull();
+  click("workspaceBrowseOption");
+  expect(props.onBrowse).toHaveBeenCalledTimes(1);
+
+  render({ workspaces: [{ title: "Loaded", workingDir: "D:/project" }] });
+  expect(indicator()).toBeNull();
+  click("workspaceProjectOption");
+  expect(props.onProject).toHaveBeenCalledExactlyOnceWith("D:/project");
+  render({ workspaces: [], workspaceListIncomplete: true, onRetryWorkspaceList: vi.fn() });
+  expect(indicator()).toBeNull();
+  expect(container.textContent).toContain("session.new.projectListIncomplete");
+  render({ workspaceListLoading: false, workspaceListIncomplete: false, workspaceListRefreshing: false });
+  expect(indicator()).toBeNull();
 });
