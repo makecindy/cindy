@@ -29,7 +29,7 @@ export function createProviderShareVisibilityStore(options: {
             .filter(([id]) => id.length > 0)
             .map(([id, value]) => {
               if (!value || typeof value !== 'object' || Array.isArray(value)) {
-                return [id, { quota: false, revision: 0 }];
+                return [id, { quota: false, revision: -1 }];
               }
               return [
                 id,
@@ -90,7 +90,7 @@ export function createProviderShareVisibilityStore(options: {
               [providerId]: {
                 quota,
                 ...(usage ? { usage: true } : {}),
-                revision: (previous?.revision ?? 0) + 1,
+                revision: Math.max(0, previous?.revision ?? 0) + 1,
               },
             },
           };

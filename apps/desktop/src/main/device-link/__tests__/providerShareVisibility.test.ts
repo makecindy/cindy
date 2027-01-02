@@ -90,10 +90,13 @@ describe('share visibility persistence', () => {
       }),
     );
     const store = make();
-    expect(store.read('nullEntry')).toEqual({ quota: false, usage: false, revision: 0 });
-    expect(store.read('primitiveEntry')).toEqual({ quota: false, usage: false, revision: 0 });
-    expect(store.read('arrayEntry')).toEqual({ quota: false, usage: false, revision: 0 });
+    expect(store.read('nullEntry')).toEqual({ quota: false, usage: false, revision: -1 });
+    expect(store.read('primitiveEntry')).toEqual({ quota: false, usage: false, revision: -1 });
+    expect(store.read('arrayEntry')).toEqual({ quota: false, usage: false, revision: -1 });
     expect(store.read('validEntry')).toEqual({ quota: true, usage: true, revision: 4 });
     expect(store.read('untouched')).toEqual({ quota: true, usage: false, revision: 0 });
+    expect(store.read('nullEntry').revision).not.toBe(store.read('untouched').revision);
+    await store.set('nullEntry', { quota: true }, () => {});
+    expect(store.read('nullEntry')).toEqual({ quota: true, usage: false, revision: 1 });
   });
 });
