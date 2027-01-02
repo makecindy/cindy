@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createResponsesChatHandler, translateResponsesRequest } from '@cindy/responses-chat-bridge';
+import type { ProxyOptions } from '@cindy/anthropic-compat-proxy';
+import { beginAppSessionBoundary } from '../../appSessionState.js';
 import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-bridge';
 
 vi.mock('../../mcp-integrations/codexEnvironment.desktop.js', () => ({ hasAttestedCodexDescendantMcpContext: () => false, canCodexDescendantCallGhost: async () => false, getAttestedCodexDescendantWorkingDir: () => undefined }));
@@ -3620,6 +3622,119 @@ describe('codex proxy host', () => {
   afterEach(() => {
     delete process.env.XDT_CODEX_PROXY_DUMP_TRANSFORMED_BODY;
     if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('resolves Codex delta context from bound threads and the current managed route', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.gatewayBaseUrl = 'http://127.0.0.1:43211';
+    let credential = 'fixture-key';
+    host.setCodexProxyGatewayKeyReader(() => credential);
+    host.registerComposed('delta-task', 'delta-parent', 'instruction fixture');
+    expect(host.registerChildThread('delta-parent', 'delta-child')).toBe(true);
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43210', dispose: async () => {},
+    });
+    await host.ensureCodexProxyReady();
+    try {
+      const options = mockState.createAnthropicCompatProxy.mock.calls[0][0] as ProxyOptions;
+      const resolve = options.resolveDeltaContext!;
+      expect(resolve).toBeTypeOf('function');
+      const input = (thread: string) => ({
+        request: { reqId: 1, method: 'POST', url: '/v1/responses', headers: { 'thread-id': thread } },
+        route: null,
+        upstreamBase: 'http://127.0.0.1:43211/v1',
+        headers: { authorization: `Bearer ${credential}` },
+      });
+      const parent = resolve(input('delta-parent'));
+      const child = resolve(input('delta-child'));
+      expect(parent).toMatchObject({ gateway: 'http://127.0.0.1:43211', endpoint: 'http://127.0.0.1:43211/v1', credential });
+      expect(child?.identity).toBeDefined();
+      expect(child?.identity).not.toBe(parent?.identity);
+      expect(resolve(input('delta-unknown'))).toBeNull();
+      expect(resolve({ ...input('delta-parent'), route: { upstreamOverride: 'https://custom.invalid' } })).toBeNull();
+      expect(resolve({
+        ...input('delta-parent'),
+        request: { ...input('delta-parent').request, headers: {
+          'x-openai-subagent': 'guardian',
+          'x-codex-parent-thread-id': 'delta-parent',
+          'x-client-request-id': 'delta-parent',
+        } },
+      })).toBeNull();
+
+      const release = beginAppSessionBoundary();
+      try { expect(resolve(input('delta-parent'))).toBeNull(); }
+      finally { release(); }
+      credential = 'rotated-fixture';
+      expect(resolve(input('delta-parent'))?.credential).toBe(credential);
+    } finally {
+      await host.disposeCodexProxy();
+    }
+  });
+
+  it('requires a live host-issued BYOK credential and the bound provider on Codex Responses routes', async () => {
+    const host = await freshCodexProxyHost();
+    const { getActiveCatalog, setManagedProviders } = await import('../active-catalog.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const { beginProviderRouteMutation } = await import('../provider-route.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const { buildByokProvider } = await import('../../model-access/byokProvider.js');
+    const { setByokCredentialReader, setByokEndpointReader, setByokManagedProviderReader } = await import('../../model-access/byokCredentials.js');
+    const id = 'byok-fixture';
+    const endpoint = 'https://fixture-gateway.invalid/v1';
+    const model = 'fixture-enterprise/chat';
+    const apiKey = 'fake-enterprise-key';
+    let issued = false;
+    setManagedProviders([buildByokProvider({
+      provider: { id, name: id, connectionRevision: 1,
+        models: [{ id: model, mode: 'chat', agents: ['codex'], currency: 'USD', perAgent: { codex: { wireProtocol: 'openai-responses' } } }],
+        imageBinding: { enabled: true, modelId: 'image', wireModel: 'image', litellmModel: 'fixture-enterprise/image', supportsEdit: false },
+      },
+      credential: { providerId: id, status: 'ready', connectionRevision: 1, endpoint, apiKey },
+    })]);
+    setByokCredentialReader(provider => provider === id && issued ? apiKey : null);
+    setByokEndpointReader(provider => provider === id && issued ? endpoint : null);
+    setByokManagedProviderReader(provider => provider === id && issued);
+    setSessionProvider('enterprise-session', id);
+    host.registerComposed('enterprise-session', 'enterprise-thread', '');
+    const routes = deriveCodexCustomProviderRoutes(getActiveCatalog());
+    host.setCodexAppliedCustomProviderRoutes(routes);
+    const namespaced = `/_cindy/custom-provider/${routes.find(route => route.providerId === id)!.routeId}/responses`;
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: async () => {} });
+    await host.ensureCodexProxyReady();
+    try {
+      const options = mockState.createAnthropicCompatProxy.mock.calls[0][0] as ProxyOptions;
+      const resolve = options.resolveDeltaContext!;
+      const input = {
+        request: { reqId: 1, method: 'POST', url: '/v1/responses', headers: { 'thread-id': 'enterprise-thread' } },
+        route: { upstreamOverride: endpoint },
+        upstreamBase: endpoint, headers: { authorization: `Bearer ${apiKey}` },
+      };
+      expect(resolve(input)).toBeNull();
+      issued = true;
+      expect(resolve({ ...input, upstreamBase: 'https://customer-upstream.invalid/v1' })).toBeNull();
+      expect(resolve({ ...input, headers: { authorization: 'Bearer fake-user-key' } })).toBeNull();
+      expect(resolve({ ...input, route: null })).toBeNull();
+      const captured = resolve(input);
+      expect(captured).toMatchObject({ endpoint, credential: apiKey });
+      expect(resolve({ ...input, request: { ...input.request, url: namespaced } })).toEqual(captured);
+      expect(resolve({ ...input, request: { ...input.request, url: namespaced.replace('/responses', '/images/generations') } })).toBeNull();
+      const mutation = beginProviderRouteMutation(id);
+      try {
+        expect(resolve(input)).toBeNull();
+        mutation.commit();
+      } finally {
+        mutation();
+      }
+      expect(resolve(input)?.identity).toBeDefined();
+      expect(resolve(input)?.identity).not.toBe(captured?.identity);
+    } finally {
+      await host.disposeCodexProxy();
+      clearSessionProvider('enterprise-session');
+      setManagedProviders([]);
+      setByokCredentialReader(() => null);
+      setByokEndpointReader(() => null);
+      setByokManagedProviderReader(() => false);
+    }
   });
 
   it('returns loopback root endpoint when proxy is ready (proxy 按 model 拼上游 path)', async () => {
@@ -9867,10 +9982,8 @@ describe('codex proxy host', () => {
       status: 200,
       requestHeaders: { 'thread-id': 'thread-1' },
       responseHeaders: { 'content-type': 'application/json' },
-      requestBody: Buffer.from(JSON.stringify({
-        model: 'gpt-5.5',
-        service_tier: 'priority',
-      })),
+      requestMeta: { model: 'gpt-5.5', requestServiceTier: 'priority' },
+      requestBody: Buffer.from('{"model":"old","service_tier":"old"}'),
     });
     sink?.onData?.(Buffer.from(JSON.stringify({
       id: 'resp_123',
@@ -9885,6 +9998,28 @@ describe('codex proxy host', () => {
     expect(line).toMatch(/upstreamServiceTier\s+:\s+priority/);
     expect(line).toMatch(/responseId\s+:\s+resp_123/);
     expect(line).toMatch(/sessionId\s+:\s+session-1/);
+  });
+
+  it('keeps missing diagnostic model and service tier null with extracted metadata', async () => {
+    const host = await freshCodexProxyHost();
+    mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: async () => {} });
+    await host.ensureCodexProxyReady();
+    try {
+      const observer = mockState.createAnthropicCompatProxy.mock.calls[0][0].responseObserver;
+      const sink = observer({
+        reqId: 7, method: 'POST', url: '/v1/responses', upstreamBase: 'https://fixture.invalid',
+        status: 200, requestHeaders: { 'thread-id': 'fixture' },
+        responseHeaders: { 'content-type': 'application/json' },
+        requestMeta: { model: '' }, requestBody: Buffer.from('{"model":"old","service_tier":"old"'),
+      });
+      sink?.onData?.(Buffer.from('{"id":"fixture"}'));
+      sink?.onEnd?.();
+      const line = String(mockState.logger.info.mock.calls.find(call => String(call[0]).includes('codex provider service tier observed'))?.[0] ?? '');
+      expect(line).toMatch(/^  model +: null$/m);
+      expect(line).toMatch(/^  requestServiceTier +: null$/m);
+    } finally {
+      await host.disposeCodexProxy();
+    }
   });
 
   it('records xAI rate-limit headers from Codex proxy upstream responses', async () => {

@@ -1,3 +1,5 @@
+import { resolveByokRequestDelta } from './byokRequestDeltaCore.js';
+import { randomUUID } from 'node:crypto';
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { bindHttpModelRequest, observeClaudeModelResponse } from './model-request-usage.js';
 import { captureClaudeRequestStartedAt, createUsagePricingObserver } from './model-usage-pricing.js';
@@ -5,6 +7,7 @@ import { captureClaudeRequestStartedAt, createUsagePricingObserver } from './mod
 import { getSessionSubscriptionAccount } from '../subscription-accounts/session.js';
 import {
   createAnthropicCompatProxy,
+  clearManagedRequestDeltas,
   createActiveStripTransform,
   createDuplicateToolUseIdRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
@@ -37,6 +40,7 @@ import {
   type RoutingTransform,
 } from '@cindy/anthropic-compat-proxy';
 
+import { onAppSessionInvalidated } from '../appSessionState.js';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, anthropicCatalogModelIds, isAnthropicWireModel } from './claude-gateway-config.js';
 import { getActiveCatalog } from './active-catalog.js';
 import { BUNDLED_CATALOG, providerModelRecord, modelWithInterface, type Provider, type ProviderModelRecord } from '@cindy/model-providers';
@@ -202,12 +206,14 @@ const log = createMakerLogger('cc-proxy');
 let _handle: ProxyHandle | null = null;
 let _startPromise: Promise<void> | null = null;
 let _stopPromise: Promise<void> | null = null;
+let _unsubscribeDeltaReset: (() => void) | undefined;
 let _disposeGeneration = 0;
 const requestSizeProviders = new WeakMap<Readonly<Record<string, string>>, string>();
 const claudeRequestDispatchedAt = new WeakMap<Readonly<Record<string, string>>, number>();
 const claudeModelSwitchProbes = new WeakSet<RequestTransformCtx['headers']>();
 
 let _readGatewayKey: () => string | null = () => null;
+const piDeltaRegistrations = new WeakMap<AbortSignal, string>();
 
 function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, wireModel: string, ctx: RequestTransformCtx, sessionId?: string): RoutingDecision {
   if (route.localHandler) return route;
@@ -1273,6 +1279,40 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
     const observeClaudeSessionActivity = createClaudeSessionActivityResponseObserver(observeCcSessionId);
     const handle = await createAnthropicCompatProxy({
       upstream: () => claudeUpstreamEndpoint(),
+      resolveDeltaContext: outbound => {
+        const { request, route } = outbound;
+        if (ownerBoundDispatchUnsafe(request) || headerValue(request.headers, GUEST_ROUTE_HEADER)) return null;
+        const defaultContext = (identity: string[]) => {
+          if (route?.upstreamOverride) return null;
+          const credential = _readGatewayKey();
+          const gateway = claudeUpstreamEndpoint();
+          return credential && gateway ? { gateway, endpoint: gateway, credential, identity: JSON.stringify(identity) } : null;
+        };
+        const piSession = headerValue(request.headers, 'x-cindy-pi-session-id');
+        if (piSession) {
+          const token = headerValue(request.headers, 'x-cindy-pi-session-token');
+          const registration = getPiProxySessionSignal(piSession, token);
+          if (!registration || registration.aborted || guestProviderRouteForSession(piSession)) return null;
+          const provider = getPiProxySessionProvider(piSession, token);
+          const selected = isPiProxySubagentRoute(piSession, token) ? provider : getSessionProvider(piSession);
+          if ((provider && provider !== 'xd') || (selected && selected !== 'xd') || readPoolExecutionRoute(piSession)) return null;
+          let registrationId = piDeltaRegistrations.get(registration);
+          if (registrationId === undefined) {
+            registrationId = randomUUID();
+            piDeltaRegistrations.set(registration, registrationId);
+          }
+          return defaultContext(['pi', piSession, registrationId]);
+        }
+        const sdkSession = headerValue(request.headers, 'x-claude-code-session-id');
+        const session = sdkSession && observeCcSessionId(sdkSession);
+        if (!session || guestProviderRouteForSession(session)) return null;
+        const identity = ['claude', session, sdkSession];
+        const provider = getSessionProvider(session);
+        const pool = readPoolExecutionRoute(session);
+        if (pool && pool.connectionId !== provider) return null;
+        if (provider && provider !== 'xd') return resolveByokRequestDelta(outbound, provider, 'claude-code', identity);
+        return pool ? null : defaultContext(identity);
+      },
       ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
       resolveWebSocketUpstream: resolvePiWebSocketUpstream,
       prepareWebSocketRequest: createPiWebSocketRequestPreparer(),
@@ -1435,6 +1475,7 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
       await handle.dispose();
       return;
     }
+    _unsubscribeDeltaReset = onAppSessionInvalidated(() => clearManagedRequestDeltas());
     _handle = handle;
     log.debug('proxy ready', { url: _handle.url, upstream: claudeUpstreamEndpoint() });
   } catch (err) {
@@ -1474,6 +1515,8 @@ async function disposeAnthropicCompatProxy(): Promise<void> {
   _disposeGeneration += 1;
   const h = _handle;
   _handle = null;
+  _unsubscribeDeltaReset?.();
+  _unsubscribeDeltaReset = undefined;
   const starting = _startPromise;
   const stop = Promise.resolve().then(async () => {
     await starting;

@@ -127,7 +127,7 @@ import {
 
 type HostProviderConfig = ReturnType<typeof createHostProviderConfig>;
 
-export interface HostGateway { readonly endpoint?: string; readonly credential?: string | null }
+export interface HostGateway { readonly endpoint?: string; readonly credential?: string | null; }
 
 export interface HostProviderRoute { anthropicBaseUrl: string; apiKey?: string | null }
 export type HostProviderRouteResolver = (providerId: string, agent: AgentKind) => Promise<HostProviderRoute | null>;

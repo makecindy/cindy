@@ -1,3 +1,4 @@
+export { clearManagedRequestDeltaGateway, clearManagedRequestDeltas, managedDeltaRoute, trimTrailingSlashes } from './delta-request.js';
 export { createAnthropicCompatProxy } from './server.js';
 export { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
 export { recoverInlineAttachments, recoverOversizedMessage } from './oversized-attachments.js';
@@ -142,6 +143,8 @@ export type {
   ProxyHandle,
   ProxyLogger,
   ProxyOptions,
+  ManagedDeltaContext,
+  OutboundDeltaContext,
   RecoveryRule,
   ResponseObserver,
   ResponseObserverCtx,

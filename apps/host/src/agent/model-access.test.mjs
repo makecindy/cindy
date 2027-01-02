@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createHostModelAccess } from './model-access.ts';
+import { setProviderDisabled } from '../../../desktop/src/main/maker-host/model-disable-store.ts';
 import { effectiveXdGatewayBaseUrl } from '../../../desktop/src/main/model-access/effectiveEndpoint.ts';
 
-function fixture(request) {
+function fixture(request, requestDelta) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-model-access-'));
   configureHostOwner({ userDataDir: profile, ownerId: 'gateway-owner' });
   let key = null;
@@ -16,7 +17,7 @@ function fixture(request) {
   const statuses = [];
   const service = createHostModelAccess({ ownerId: 'gateway-owner', region: 'global',
     readKey: () => key, writeKey: value => { key = value; return true; },
-    request: (...args) => { requests++; return request(...args); },
+    request: (...args) => { requests++; return request(...args); }, requestDelta,
     publish: status => statuses.push(status), onKeyChanged: () => { changed++; },
     isProfileHeld: () => false, profileHoldGeneration: () => 0,
   });

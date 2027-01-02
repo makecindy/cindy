@@ -1,3 +1,4 @@
+import { requestDeltas } from '../../../../packages/anthropic-compat-proxy/src/delta-request.js';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -43,6 +44,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostByokCodexRefresher, createHostByokRuntime, type HostByokCredentialStore } from './byok-runtime.js';
 import { configureHostOwner } from './claude-auth.mjs';
+import { createHostPiNativeProviders } from './pi-native-providers.js';
 import { createHostProviderConfig } from './provider-config.js';
 
 const OWNER_A = 'enterprise-member-a';
@@ -412,6 +414,46 @@ test('cutover exclusive BYOK exposes enterprise models in selector, routes sends
   assert.equal(serialized.includes(FAKE_KEY_A), false, 'enterprise secret key must never appear in views, events, replies, or logs');
 });
 
+test('managed Pi BYOK continues to use the direct route without starting a compat proxy', async t => {
+  const providerId = 'byok-native-fixture';
+  const model = 'fixture-enterprise/responses';
+  const f = await createHostByokFixture(t, {
+    profileMode: 'exclusive',
+    serverApi: async requestPath => {
+      if ((BYOK_PROVIDERS_PATHS as readonly string[]).includes(requestPath)) return providersPayload(ORG_A, 'fixture-revision', [{
+        id: providerId, models: [{ id: model, agents: ['pi'] }],
+      }]) as never;
+      if (requestPath === BYOK_CREDENTIALS_PATH) {
+        return credentialsPayload(ORG_A, [{ providerId, status: 'ready' }]) as never;
+      }
+      throw new Error(`unexpected fixture path ${requestPath}`);
+    },
+  });
+  f.runtime.setOwner(OWNER_A, REALM, ORG_A, 1);
+  assert.equal(await f.runtime.sync(), true);
+  let ready = false;
+  let starts = 0;
+  const endpoint = 'http://127.0.0.1:43121';
+  const pi = createHostPiNativeProviders({
+    userDataDir: process.cwd(), piBinaryPath: null, getCatalog: getActiveCatalog, endpoint: () => endpoint,
+    claudeProxy: { isReady: () => ready, async ready() { starts++; ready = true; } },
+    providerConfig: f.providerConfig,
+  });
+  const resolve = (remoteHostId?: string, purpose?: 'startup' | 'preview' | 'live-refresh') =>
+    pi.resolvePiNativeProviders({ sessionId: 'native-fixture', workingDir: process.cwd(), providerId, model, remoteHostId, purpose });
+  const direct = await resolve('remote-fixture');
+  const original = direct.providers.find(value => value.id === providerId)!;
+  assert.ok(original);
+  assert.equal(original.models[0]?.baseUrl ?? original.baseUrl, 'https://enterprise-gateway.invalid/v1');
+  assert.ok(Object.values(direct.env).includes(FAKE_KEY_A));
+  assert.equal(starts, 0);
+
+  assert.deepEqual(await resolve(), direct);
+  assert.deepEqual(await resolve(undefined, 'preview'), direct);
+  assert.deepEqual(await resolve(undefined, 'live-refresh'), direct);
+  assert.equal(starts, 0);
+});
+
 test('admin model revocation, unavailable managed provider, and org departure fail closed without falling back to local keys', async (t) => {
   let stage: 'initial' | 'revoked-codex-model' | 'provider-unavailable' = 'initial';
   const f = await createHostByokFixture(t, {
@@ -462,8 +504,15 @@ test('admin model revocation, unavailable managed provider, and org departure fa
   assert.equal(await f.runtime.sync(), true);
   assert.equal(f.providerConfig.readKey('byok-acme', 'codex'), FAKE_KEY_A);
 
+  const gateway = readByokInferenceBase('byok-acme')!;
+  const platform = requestDeltas.retainGateway(gateway, 'fake-platform-key');
+  const original = requestDeltas.retainGateway(gateway, FAKE_KEY_A, 'byok-acme');
+  t.after(() => requestDeltas.clear());
   stage = 'revoked-codex-model';
   assert.equal(await f.runtime.sync(), true);
+  assert.equal(requestDeltas.isCurrentGateway(original), false);
+  assert.equal(requestDeltas.isCurrentGateway(platform), true);
+  const afterRevision = requestDeltas.retainGateway(gateway, FAKE_KEY_A, 'byok-acme');
   assert.equal(readByokCredential('byok-acme', 'codex'), null);
   assert.equal(f.providerConfig.readKey('byok-acme', 'codex'), null, 'revoked enterprise agent must never fall back to local custom key');
   const viewsAfterRevoke = await f.providerConfig.publicViews(false);
@@ -474,6 +523,8 @@ test('admin model revocation, unavailable managed provider, and org departure fa
 
   stage = 'provider-unavailable';
   assert.equal(await f.runtime.sync(), true);
+  assert.equal(requestDeltas.isCurrentGateway(afterRevision), false);
+  assert.equal(requestDeltas.isCurrentGateway(platform), true);
   assert.equal(isInstalledByokProvider('byok-acme'), true);
   assert.equal(readByokCredential('byok-acme', 'claude-code'), null);
   assert.equal(f.providerConfig.readKey('byok-acme', 'codex'), null);

@@ -578,7 +578,8 @@ export function initModelAccess(): void {
   const sync = getSync();
   unsubscribeProviderDisable?.();
   unsubscribeProviderDisable = onProviderDisableChange((providerId) => {
-    if (providerId === 'xd') sync.handleProviderAccessChange();
+    if (providerId !== 'xd') return;
+    sync.handleProviderAccessChange();
   });
   setQuotaCredentialStatusReader(() => {
     const auth = authManager.getAuthState();

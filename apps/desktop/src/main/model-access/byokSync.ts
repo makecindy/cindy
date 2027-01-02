@@ -433,7 +433,9 @@ export function createByokSync(deps: ByokSyncDependencies) {
         if (existing) next.push({ provider, credential: existing.credential });
       }
       if (credential?.connectionRevision !== provider.connectionRevision) continue;
-      if (credential.status === 'ready') next.push({ provider, credential });
+      if (credential.status === 'ready') {
+        next.push({ provider, credential });
+      }
     }
     if (!publish(next, catalog?.providers ?? [], true, guard)) return;
     if (guard && !guard()) return;

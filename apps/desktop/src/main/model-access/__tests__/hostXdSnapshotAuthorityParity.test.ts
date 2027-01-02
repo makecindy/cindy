@@ -3,9 +3,10 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
   type Pending = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
   const state = {
-    auth: { isAuthenticated: true, user: { id: 'user-a' } } as { isAuthenticated: boolean; user: { id: string } | null },
+    auth: { isAuthenticated: true, user: { id: 'user-a' } } as { mode?: string; isAuthenticated: boolean; user: { id: string } | null },
+    platformDisabled: false,
     authListeners: [] as Array<(auth: { isAuthenticated: boolean; user: { id: string } | null }) => void>,
-    onStatusChange: null as null | ((status: { state: string }) => void),
+    onStatusChange: null as null | ((status: { state: string; source?: string }) => void),
     pending: [] as Pending[],
   };
   const listExecutableMediaModelsSpy = vi.fn(async () => ({ unavailable: [] }));
@@ -22,13 +23,14 @@ vi.mock('../../authManager.js', () => ({
   onAuthStateChange: (listener: (auth: typeof h.state.auth) => void) => { h.state.authListeners.push(listener); },
   getAuthState: () => h.state.auth,
   getActiveAuthRealm: () => 'global',
+  isPassiveSharedUserDataInstance: () => false,
 }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
   serverApiFetch: () => h.next(),
   ServerApiError: class ServerApiError extends Error {},
 }));
 vi.mock('../credentialsSync.js', () => ({
-  createCredentialsSync: (deps: { onStatusChange: (status: { state: string }) => void }) => {
+  createCredentialsSync: (deps: { onStatusChange: (status: { state: string; source?: string }) => void }) => {
     h.state.onStatusChange = deps.onStatusChange;
     return {
       getStatus: () => ({ state: 'ok' }), sync: async () => ({ state: 'ok' }), retry: async () => ({ state: 'ok' }),
@@ -55,16 +57,20 @@ vi.mock('../../plugin-market/service.js', () => ({
 }));
 vi.mock('../byokIpc.js', () => ({ registerByokIpc: () => {} }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: () => {} }));
-vi.mock('../byokRuntime.js', () => ({ createByokRuntime: () => ({ setOwner: () => {}, sync: async () => {}, getStatus: () => ({}) }) }));
+vi.mock('../byokRuntime.js', () => ({
+  createByokRuntime: () => {
+    return { setOwner: () => {}, sync: async () => {}, getStatus: () => ({}) };
+  },
+}));
 vi.mock('../byokCache.js', () => ({ createByokCache: () => ({}) }));
-vi.mock('../credentialsStore.js', () => ({ getModelAccessCredentialsStore: () => ({}) }));
+vi.mock('../credentialsStore.js', () => ({ getModelAccessCredentialsStore: () => ({ getServerEndpoint: () => 'http://gateway.example.test' }) }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
 vi.mock('../gatewayKeyRejection.js', () => ({ installCindyGatewayKeyRejectionReporter: () => {}, noteCindyGatewayKeyReplaced: () => {} }));
 vi.mock('../../cindy-brain/ghostSetupChangeBus.js', () => ({ getGhostSetupChangeBus: () => ({ emitAll: () => {} }) }));
 vi.mock('../mediaModels.js', () => ({ executableMediaRefreshFailures: () => 0, isExecutableMediaAnnouncementPending: () => false, noteExecutableMediaAnnounced: () => {}, listExecutableMediaModels: h.listExecutableMediaModelsSpy, resetExecutableMediaModelCache: () => {} }));
 vi.mock('../quotaCredentialState.js', () => ({ cloudQuotaOwnerKey: () => 'owner', noteQuotaCredentialStatus: () => {}, setQuotaCredentialStatusReader: () => {} }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({
-  migrateLegacyNamespacedModelDisableOverrides: () => {}, onProviderDisableChange: () => () => {}, readModelDisableOverrides: () => ({}),
+  migrateLegacyNamespacedModelDisableOverrides: () => {}, onProviderDisableChange: () => () => {}, readModelDisableOverrides: () => ({ disabledProviders: { xd: h.state.platformDisabled } }),
 }));
 
 import { initModelAccess, resetModelAccessForTest } from '../index.js';
@@ -239,4 +245,3 @@ describe('Host XD snapshot authority matches the desktop', () => {
     });
   });
 });
-

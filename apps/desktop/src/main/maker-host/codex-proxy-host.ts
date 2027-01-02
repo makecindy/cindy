@@ -1,3 +1,4 @@
+import { resolveByokRequestDelta } from './byokRequestDeltaCore.js';
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { bindHttpModelRequest, captureModelResponse, takeHttpModelRequest, WebSocketModelUsage } from './model-request-usage.js';
 import { withCopilotForwardHeaders } from './copilot-account-url.js';
@@ -45,10 +46,11 @@ import {
   type CodexDownshiftModelRejection,
   type CodexUpstreamCapacitySignal,
 } from '@cindy/maker-core';
-import { isAppSessionBoundaryPending } from '../appSessionState.js';
+import { isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 
 import {
   createAnthropicCompatProxy,
+  clearManagedRequestDeltas,
   recoverOversizedMessage,
   createActiveStripTransform,
   createEmptyResponsesAssistantMessageRecoveryRule,
@@ -3293,8 +3295,9 @@ function selectedThreadIdFromObserver(ctx: ResponseObserverCtx): string {
   return selectedThreadIdFromHeaders(ctx.requestHeaders);
 }
 
-function logProviderServiceTier(ctx: ResponseObserverCtx, body: Record<string, unknown>): boolean {
-  const request = readRequestMeta(ctx.requestBody);
+function logProviderServiceTier(
+  ctx: ResponseObserverCtx, body: Record<string, unknown>, request: ReturnType<typeof readRequestMeta>,
+): boolean {
   const upstream = readProviderResponseMeta(body);
   const threadId = selectedThreadIdFromObserver(ctx);
   const sessionId = sessionIdFromHeaders(ctx.requestHeaders) ?? null;
@@ -3483,6 +3486,9 @@ function createCodexResponseObserver(): ResponseObserver {
       return null;
     }
 
+    const request = ctx.requestMeta
+      ? { model: ctx.requestMeta.model || null, requestServiceTier: ctx.requestMeta.requestServiceTier || null }
+      : readRequestMeta(ctx.requestBody);
     const startedAt = Date.now();
     const utf8Decoder = new StringDecoder('utf8');
     let done = false;
@@ -3504,7 +3510,6 @@ function createCodexResponseObserver(): ResponseObserver {
     let lastFrameKeys: string[] | null = null;
 
     const buildSseDiagnosticFields = () => {
-      const request = readRequestMeta(ctx.requestBody);
       const upstreamHeaders = collectSafeUpstreamTraceHeaders(ctx.responseHeaders);
       return {
         reqId: ctx.reqId,
@@ -3571,7 +3576,7 @@ function createCodexResponseObserver(): ResponseObserver {
       if (terminalEvent) {
         seenTerminalEvent = true;
         if (terminalEvent === 'response.completed') {
-          done = logProviderServiceTier(ctx, evt.data);
+          done = logProviderServiceTier(ctx, evt.data, request);
         } else {
           if (terminalEvent === 'response.failed' || terminalEvent === 'error') {
             const failureTags = extractSafeSseFailureTags(evt.data);
@@ -3598,7 +3603,7 @@ function createCodexResponseObserver(): ResponseObserver {
       const serviceTier = responseStringField(response, 'service_tier') ?? responseStringField(response, 'serviceTier');
       if (!serviceTier) return;
       seenTerminalEvent = true;
-      done = logProviderServiceTier(ctx, evt.data);
+      done = logProviderServiceTier(ctx, evt.data, request);
     };
 
     const warnOversized = () => {
@@ -3680,7 +3685,7 @@ function createCodexResponseObserver(): ResponseObserver {
         }
         const body = parseJsonObject(text + utf8Decoder.end());
         if (!body) return;
-        done = logProviderServiceTier(ctx, body);
+        done = logProviderServiceTier(ctx, body, request);
       },
       onError: (err) => {
         if (done) return;
@@ -5349,6 +5354,31 @@ async function createCodexProxyHandle(
   };
   const handle = await createAnthropicCompatProxy({
     upstream: () => buildCodexGatewayBaseUrl(),
+    resolveDeltaContext: outbound => {
+      const { request, route } = outbound;
+      if (isAppSessionBoundaryPending() || guestProviderId) return null;
+      const context = providerContextForRequest(request.headers, '');
+      const threadId = selectedThreadIdFromHeaders(request.headers);
+      const guardianParent = guardianParentThreadIdFromHeaders(request.headers);
+      if (guardianParent && (!headerValue(request.headers, 'thread-id') || threadId === guardianParent)) return null;
+      if (!context.sessionId || threadToSession.get(threadId) !== context.sessionId
+        || guestProviderRouteForSession(context.sessionId)) return null;
+      const identity = ['codex', context.sessionId, threadId];
+      if (context.providerId && context.providerId !== 'xd') {
+        if (!context.providerId.startsWith('byok-')) return null;
+        const customPath = parseCodexCustomProviderPath(request.url);
+        if (customPath.kind !== 'not-custom-provider-route' && (customPath.kind !== 'route'
+          || customPath.pathKind !== 'responses'
+          || customProviderRouteSnapshot(customPath.routeId, frozenCustomProviderRoutes)?.providerId !== context.providerId)) return null;
+        return resolveByokRequestDelta(outbound, context.providerId, 'codex', identity);
+      }
+      if (route?.upstreamOverride || isCodexCustomProviderNamespacePath(request.url)) return null;
+      const credential = _readGatewayKey();
+      const gateway = claudeUpstreamEndpoint();
+      return credential && gateway ? {
+        gateway, endpoint: buildCodexGatewayBaseUrl(), credential, identity: JSON.stringify(identity),
+      } : null;
+    },
     ...(ports.authorizeInbound ? { authorizeInbound: ports.authorizeInbound } : {}),
     transformRequest: createTransformRequestChain(frozenAuthInjection, execAdapter, pricing, guestProviderId !== undefined,
       ctx => { plaintextCollaborationResponses.add(ctx.headers); }, frozenCustomProviderRoutes).map(
@@ -5637,8 +5667,10 @@ async function createCodexProxyHandle(
     },
   });
   proxyHandle = handle;
+  const unsubscribeDeltaReset = onAppSessionInvalidated(() => clearManagedRequestDeltas());
   const dispose = handle.dispose.bind(handle);
   handle.dispose = async () => {
+    unsubscribeDeltaReset();
     alive = false;
     proxyAliveAbort.abort();
     await dispose();

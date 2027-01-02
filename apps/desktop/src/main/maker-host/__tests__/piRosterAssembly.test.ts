@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   ripgrepPath: '',
   userDataPath: '',
   remoteByom: false,
+  byokKey: null as string | null,
 }));
 
 vi.mock('../cli-proxy-bridge.js', () => ({
@@ -131,7 +132,7 @@ vi.mock('../custom-provider-header-secrets.js', () => ({
 }));
 
 vi.mock('../../secrets/providerSecretStore.js', () => ({
-  readCustomProviderKey: () => null,
+  readCustomProviderKey: (provider: string) => provider === 'byok-fixture' ? state.byokKey : null,
 }));
 
 vi.mock('../memory-settings-store.js', () => ({
@@ -199,7 +200,7 @@ vi.mock('../../../../../../packages/maker-core/src/agents/pi/rpc-client.js', () 
   },
 }));
 
-import { buildPiAgent } from '../pi-host.js';
+import { buildPiAgent, resolvePiNativeProviders } from '../pi-host.js';
 import { setXdGatewayModels } from '../active-catalog.js';
 
 const logger = {
@@ -259,6 +260,48 @@ describe('buildPiAgent roster prompt assembly', () => {
   afterAll(() => {
     if (suiteRoot) {
       rmSync(suiteRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps host-issued Pi BYOK credentials on the direct route', async () => {
+    const id = 'byok-fixture';
+    const model = 'fixture-enterprise/messages';
+    const endpoint = 'https://fixture-gateway.invalid';
+    const key = 'fake-enterprise-key';
+    const { setManagedProviders } = await import('../active-catalog.js');
+    const { buildByokProvider } = await import('../../model-access/byokProvider.js');
+    const { setByokCredentialReader, setByokEndpointReader, setByokManagedProviderReader } = await import('../../model-access/byokCredentials.js');
+    setManagedProviders([buildByokProvider({
+      provider: { id, name: id, connectionRevision: 1, models: [
+        { id: model, mode: 'chat', agents: ['pi'], currency: 'USD', perAgent: { pi: { wireProtocol: 'anthropic-messages' } } },
+      ] },
+      credential: { providerId: id, status: 'ready', apiKey: key, endpoint, connectionRevision: 1 },
+    })]);
+    setByokCredentialReader(provider => provider === id ? key : null);
+    setByokEndpointReader(provider => provider === id ? endpoint : null);
+    setByokManagedProviderReader(provider => provider === id);
+    state.byokKey = key;
+    const launch = async (remoteHostId?: string, bound = true) => {
+      const result = await resolvePiNativeProviders({ sessionId: bound ? 'fixture-session' : undefined,
+        workingDir: state.userDataPath, providerId: id, model, remoteHostId, purpose: 'preview' });
+      const provider = result.providers.find(candidate => candidate.id === id)!;
+      return { provider, key: result.env[provider.apiKeyEnvVar!] };
+    };
+    try {
+      const direct = await launch('remote-test-host');
+      expect(direct.provider.models[0]?.baseUrl ?? direct.provider.baseUrl).toBe(endpoint);
+      expect(direct.key).toBe(key);
+      expect(await launch()).toEqual(direct);
+      expect(await launch('remote-test-host')).toEqual(direct);
+      expect(await launch(undefined, false)).toEqual(direct);
+      state.byokKey = 'fixture-key-from-a-different-source';
+      expect((await launch()).provider).toEqual(direct.provider);
+    } finally {
+      state.byokKey = null;
+      setManagedProviders([]);
+      setByokCredentialReader(() => null);
+      setByokEndpointReader(() => null);
+      setByokManagedProviderReader(() => false);
     }
   });
 

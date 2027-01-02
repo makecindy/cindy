@@ -101,6 +101,7 @@ export interface ResponseObserverCtx {
   readonly outboundHeaders?: Readonly<Record<string, string>>;
   readonly responseHeaders: Readonly<Record<string, string>>;
   readonly requestBody: Buffer;
+  readonly requestMeta?: { readonly model?: string; readonly requestServiceTier?: string };
 }
 
 export interface ResponseObserverSink {
@@ -139,9 +140,25 @@ export interface InboundRejection {
   message: string;
 }
 
+export interface OutboundDeltaContext {
+  readonly request: RequestTransformCtx;
+  readonly route: RoutingDecision | null;
+  readonly upstreamBase: string;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export interface ManagedDeltaContext {
+  readonly providerId?: string;
+  readonly gateway: string;
+  readonly endpoint: string;
+  readonly credential: string;
+  readonly identity: string;
+}
+
 type WebSocketTransformCtx = Pick<RequestTransformCtx, 'url' | 'headers' | 'upstreamBase'>;
 
 export interface ProxyOptions {
+  resolveDeltaContext?: (ctx: OutboundDeltaContext) => ManagedDeltaContext | null;
   upstream: string | null | undefined | (() => string | null | undefined);
   transformRequest?: RequestTransform[];
   authorizeInbound?: (ctx: InboundAdmissionCtx) => InboundRejection | null;

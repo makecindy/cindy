@@ -1,3 +1,4 @@
+import { clearManagedRequestDeltaGateway } from '@cindy/anthropic-compat-proxy';
 import { isProviderDisabled } from '@cindy/model-providers';
 import type { AuthRegion } from '@cindy/auth-client';
 import { createCredentialsSync, type CredentialsPayload, type CredentialsRotationScope } from '../../../desktop/src/main/model-access/credentialsSync.js';
@@ -31,6 +32,7 @@ export function createHostModelAccess(options: {
   const check = () => { if (!current()) throw new Error('MODEL_ACCESS_OWNER_CHANGED'); };
   const enabled = () => cloudAuthenticated && current() && !isProviderDisabled(readModelDisableOverrides(), 'xd');
   const held = () => options.isProfileHeld();
+
   let pendingSync: 'silent' | 'normal' | null = null;
   const heldRefusal = () => holdError(heldCredentialMessage('the Cindy AI Key is not synchronized'));
   const resume = () => {
@@ -59,6 +61,8 @@ export function createHostModelAccess(options: {
     const previous = options.readKey();
     assertCommit?.();
     if (!persist(value, assertCommit)) return false;
+    const endpoint = metadata.getServerEndpoint();
+    if (previous && previous !== value && endpoint) clearManagedRequestDeltaGateway(endpoint, previous);
     if (previous && previous !== value) replaced.add(keyFingerprint(previous));
     try { options.onKeyChanged(); }
     catch { log.warn('Codex refresh could not be scheduled after saving its new gateway key'); }
@@ -79,7 +83,10 @@ export function createHostModelAccess(options: {
     readXdKey: () => { check(); return options.readKey(); },
     writeXdKey: (value, guard) => write(value, options.writeKey, guard),
     store,
-    onStatusChange: status => { if (current()) options.publish(status); },
+    onStatusChange: status => {
+      if (!current()) return;
+      options.publish(status);
+    },
     log,
   });
   const rejection = createGatewayKeyRejectionReporter({

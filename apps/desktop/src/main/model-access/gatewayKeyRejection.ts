@@ -1,3 +1,4 @@
+import { clearManagedRequestDeltaGateway, clearManagedRequestDeltas } from '@cindy/anthropic-compat-proxy';
 import { keyFingerprint, createGatewayKeyRejectionReporter, bearerKeyFromHeaders, type GatewayKeyRejectionReporter } from './gatewayKeyRejectionCore.js';
 export { CINDY_KEY_REJECTION_RETRIGGER_WINDOW_MS, createGatewayKeyRejectionReporter, bearerKeyFromHeaders, type GatewayKeyRejectionDeps, type GatewayKeyRejectionReporter } from './gatewayKeyRejectionCore.js';
 
@@ -15,9 +16,15 @@ const replacedGatewayKeyFingerprints = new Set<string>();
 let historyClearListenerInstalled = false;
 
 export function noteCindyGatewayKeyReplaced(previousKey: string | null, nextKey: string): void {
-  if (!previousKey || !nextKey || previousKey === nextKey || isAppSessionBoundaryPending()) return;
+  if (!nextKey || previousKey === nextKey || isAppSessionBoundaryPending()) return;
+  if (!previousKey) return;
+  const endpoint = getModelAccessCredentialsStore().getServerEndpoint();
+  if (endpoint) clearManagedRequestDeltaGateway(endpoint, previousKey);
   if (!historyClearListenerInstalled) {
-    addProviderSecretsClearedListener(() => replacedGatewayKeyFingerprints.clear());
+    addProviderSecretsClearedListener(() => {
+      replacedGatewayKeyFingerprints.clear();
+      clearManagedRequestDeltas();
+    });
     historyClearListenerInstalled = true;
   }
   replacedGatewayKeyFingerprints.add(keyFingerprint(previousKey));

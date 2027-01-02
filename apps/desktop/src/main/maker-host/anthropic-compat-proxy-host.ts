@@ -12,6 +12,7 @@ import { claudeUpstreamEndpoint } from './runtime-configs.js';
 import { readSilentEncryptedRetrySettings } from './silent-encrypted-retry-store.js';
 import { createAnthropicCompatProxyHost } from './anthropicCompatProxyHostCore.js';
 
+
 const desktopProxy = createAnthropicCompatProxyHost({
   createAttachmentRecovery: (...args) => createAttachmentRecovery(...args),
   createRequestSizeController: (...args) => createRequestSizeController(...args),
