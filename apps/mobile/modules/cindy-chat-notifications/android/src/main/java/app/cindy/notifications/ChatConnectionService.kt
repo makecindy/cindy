@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -117,6 +118,19 @@ class ChatConnectionService : Service() {
     runCatching { getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networkCallback) }
       .onFailure { Log.w(TAG, "stage=network-callback error=${it.javaClass.simpleName}") }
   }
+  private fun launchIntent(): Intent? {
+    val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+    val entry = launch.component ?: return launch
+    val target = try {
+      packageManager.getActivityInfo(entry, PackageManager.MATCH_DISABLED_COMPONENTS).targetActivity
+    } catch (_: PackageManager.NameNotFoundException) {
+      null
+    }
+    if (target == null) return launch
+    val className = if (target.startsWith(".")) "$packageName$target" else target
+    return launch.setClassName(this, className)
+  }
+
   private fun promoteToForeground(config: ChatConnection?): Boolean {
     return try {
       val title = config?.title?.takeIf { it.isNotBlank() }
@@ -125,7 +139,7 @@ class ChatConnectionService : Service() {
       if (Build.VERSION.SDK_INT >= 26) {
         manager?.createNotificationChannel(NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_LOW))
       }
-      val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
+      val open = launchIntent()?.let {
         PendingIntent.getActivity(this, ID, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
       }
       val builder = NotificationCompat.Builder(this, CHANNEL)

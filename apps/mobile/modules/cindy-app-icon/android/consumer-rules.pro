@@ -1,0 +1,2 @@
+-keep class app.cindy.appicon.CindyAppIconModule { *; }
+-keep class app.cindy.appicon.AppIconUpdateReceiver { *; }
