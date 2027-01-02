@@ -151,6 +151,7 @@ export const remoteScheduleEventStore = {
     const runningStateChanged =
       projection.event.type !== 'read'
       && projection.event.type !== 'all-read'
+      && projection.event.type !== 'fired'
       && (projection.refresh.sessionIndex || projection.refresh.scheduleList);
     noteScheduleEventInIndexCache(deviceId, {
       invalidate: projection.refresh.sessionIndex || projection.refresh.scheduleList || clearsUnread,

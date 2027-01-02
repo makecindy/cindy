@@ -702,4 +702,25 @@ describe('a message just sent from this phone', () => {
     expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-order')?.running).not.toBe(true);
     clearSessionScheduleIndexCache();
   });
+
+  it('keeps a schedule-only Worker running across another schedule starting before the index refresh finishes', async () => {
+    clearSessionScheduleIndexCache();
+    const lead = task('sched-lead-fired', { orcaRole: 'lead' });
+    const child = worker('sched-worker-fired', 'sched-lead-fired');
+    remoteSessionStore.setDeviceSessions(MAC, 'Mac', [...TASKS, lead, child]);
+    const running = new Map<string, RemoteSessionScheduleInfo>([['sched-worker-fired', automation({ running: true })]]);
+    await loadSessionScheduleIndexThrottled(MAC, async () => running, { includeHistory: false, force: true });
+    getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, running);
+
+    remoteScheduleEventStore.apply(MAC, { type: 'fired', scheduleId: 'sched-other', runId: 'run-other' });
+
+    expect(collectHomeListSnapshot().inboxSignals?.get('sched-lead-fired')?.running).toBe(true);
+    disconnect();
+    const projected = projectOrcaLeadInboxSignals(
+      remoteSessionStore.getSessions(),
+      remoteSessionStore.getOfflineInboxSignals(),
+    );
+    expect(projected.get('sched-lead-fired')?.running).toBe(true);
+    clearSessionScheduleIndexCache();
+  });
 });
