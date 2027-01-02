@@ -3,18 +3,41 @@ import { setImmediate } from 'node:timers/promises';
 import path from 'node:path';
 
 const current = new AsyncLocalStorage<OperationBudget>();
-const uncertainGitDirectories = new Set<string>();
+type GitDirectoryCleanupProbe = () => boolean | Promise<boolean>;
+const uncertainGitDirectories = new Map<string, Set<GitDirectoryCleanupProbe | undefined>>();
 const directoryKey = (dir: string) =>
   process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir);
 
-export function quarantineGitDirectory(dir: string): void {
-  uncertainGitDirectories.add(directoryKey(dir));
+export function quarantineGitDirectory(dir: string, cleanupProbe?: GitDirectoryCleanupProbe): void {
+  const key = directoryKey(dir);
+  const probes = uncertainGitDirectories.get(key) ?? new Set<GitDirectoryCleanupProbe | undefined>();
+  probes.add(cleanupProbe);
+  uncertainGitDirectories.set(key, probes);
 }
 
 export function assertGitDirectoryReady(dir: string): void {
   if (uncertainGitDirectories.has(directoryKey(dir))) {
-    throw new Error('Git process cleanup unconfirmed; repository writes disabled until restart');
+    throw new Error('Git process cleanup unconfirmed; repository writes disabled until cleanup is verified');
   }
+}
+
+export async function ensureGitDirectoryReady(dir: string): Promise<void> {
+  const key = directoryKey(dir);
+  const probes = uncertainGitDirectories.get(key);
+  if (probes) {
+    for (const cleanupProbe of probes) {
+      if (!cleanupProbe) continue;
+      try {
+        if (await cleanupProbe()) probes.delete(cleanupProbe);
+      } catch {
+        continue;
+      }
+    }
+    if (probes.size === 0 && uncertainGitDirectories.get(key) === probes) {
+      uncertainGitDirectories.delete(key);
+    }
+  }
+  assertGitDirectoryReady(dir);
 }
 
 export class SnapshotOperationDeadlineError extends Error {
