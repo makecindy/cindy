@@ -25,6 +25,7 @@ html, body, #root, [data-plugin-ui-element="workspace"] { height: 100vh !importa
   [data-scroll-container] pre { overflow-wrap: anywhere; white-space: pre-wrap; }
 }`;
 
+const canvasProbeSize = 32;
 const browserCanvasAttribute = 'data-live-projection-browser-canvas';
 
 function isMirroredBrowserCanvas(node: Node) {
@@ -317,6 +318,23 @@ export function projectLiveView(host: Document, view: Document) {
   host.addEventListener('scroll', onScroll, true);
   host.addEventListener('input', onInput, true);
   const stopPanels = mirrorBrowserPanels(host, view);
+  let probe: HTMLCanvasElement | undefined;
+  function hasVisiblePixels(source: HTMLCanvasElement): boolean {
+    probe ??= view.createElement('canvas');
+    probe.width = canvasProbeSize;
+    probe.height = canvasProbeSize;
+    const context = probe.getContext('2d', { willReadFrequently: true });
+    if (!context) return false;
+    try {
+      context.clearRect(0, 0, canvasProbeSize, canvasProbeSize);
+      context.drawImage(source, 0, 0, source.width, source.height, 0, 0, canvasProbeSize, canvasProbeSize);
+      const { data } = context.getImageData(0, 0, canvasProbeSize, canvasProbeSize);
+      for (let index = 3; index < data.length; index += 4) if (data[index]) return true;
+    } catch {
+      return false;
+    }
+    return false;
+  }
   const tick = window.setInterval(() => {
     for (const canvas of canvases) {
       if (!canvas.isConnected) {
@@ -326,7 +344,7 @@ export function projectLiveView(host: Document, view: Document) {
       const copy = nodes.get(canvas) as HTMLCanvasElement;
       if (canvas.width && canvas.height && copy?.isConnected) {
         const context = copy.getContext('2d');
-        context?.clearRect(0, 0, copy.width, copy.height);
+        if (hasVisiblePixels(canvas)) context?.clearRect(0, 0, copy.width, copy.height);
         context?.drawImage(canvas, 0, 0);
       }
     }

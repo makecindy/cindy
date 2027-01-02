@@ -138,22 +138,66 @@ describe('projectLiveView', () => {
 });
 
 describe('canvas mirroring', () => {
-  it('clears the mirrored canvas before every repaint so transparent frames do not stack', async () => {
+  function canvasFixture() {
     const { host, view } = createDocuments('<canvas width="4" height="3"></canvas>');
+    const hostCanvas = host.querySelector('canvas')!;
+    const hostGetContext = vi.spyOn(Object.getPrototypeOf(hostCanvas), 'getContext');
     const calls: string[] = [];
-    const context = {
-      clearRect: vi.fn(() => calls.push('clearRect')),
-      drawImage: vi.fn(() => calls.push('drawImage')),
+    const probeAlpha = { value: 255 };
+    const contexts = new Map<unknown, Record<string, ReturnType<typeof vi.fn>>>();
+    const contextFor = (canvas: { width: number }) => {
+      if (!contexts.has(canvas)) {
+        const isProbe = canvas.width !== 4;
+        contexts.set(canvas, {
+          clearRect: vi.fn(() => { if (!isProbe) calls.push('clearRect'); }),
+          drawImage: vi.fn(() => { if (!isProbe) calls.push('drawImage'); }),
+          getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([0, 0, 0, probeAlpha.value]) })),
+        });
+      }
+      return contexts.get(canvas)!;
     };
     const canvasPrototype = Object.getPrototypeOf(view.createElement('canvas'));
-    vi.spyOn(canvasPrototype, 'getContext').mockReturnValue(context);
+    vi.spyOn(canvasPrototype, 'getContext').mockImplementation(function (this: { width: number }) {
+      return contextFor(this);
+    });
+    const mirroredContext = () => {
+      const mirrored = view.querySelector('canvas')!;
+      return contextFor(mirrored);
+    };
+    return { host, view, hostCanvas, hostGetContext, calls, probeAlpha, mirroredContext };
+  }
+
+  it('clears the mirrored canvas before every repaint so transparent frames do not stack', async () => {
+    const { host, view, calls, mirroredContext } = canvasFixture();
     stop = projectLiveView(host, view);
     await flushProjection();
     await vi.advanceTimersByTimeAsync(240);
+    const context = mirroredContext();
     expect(context.drawImage.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(context.clearRect).toHaveBeenCalledWith(0, 0, 4, 3);
     expect(calls.length % 2).toBe(0);
     calls.forEach((call, index) => expect(call).toBe(index % 2 === 0 ? 'clearRect' : 'drawImage'));
+  });
+
+  it('keeps the last mirrored frame when the source buffer reads back fully transparent', async () => {
+    const { host, view, probeAlpha, mirroredContext } = canvasFixture();
+    stop = projectLiveView(host, view);
+    await flushProjection();
+    await vi.advanceTimersByTimeAsync(120);
+    const context = mirroredContext();
+    expect(context.clearRect).toHaveBeenCalled();
+    context.clearRect.mockClear();
+    probeAlpha.value = 0;
+    await vi.advanceTimersByTimeAsync(360);
+    expect(context.clearRect).not.toHaveBeenCalled();
+  });
+
+  it('never requests a context on the source canvas', async () => {
+    const { host, view, hostCanvas, hostGetContext } = canvasFixture();
+    stop = projectLiveView(host, view);
+    await flushProjection();
+    await vi.advanceTimersByTimeAsync(360);
+    expect(hostGetContext.mock.contexts).not.toContain(hostCanvas);
   });
 });
 
