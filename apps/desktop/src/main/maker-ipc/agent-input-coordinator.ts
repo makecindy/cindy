@@ -17,6 +17,7 @@ import { compactDispatchReceipt, compactDispatchException, isSessionRunningError
 import type { UserReplayTarget } from './agentHandoff.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
+import { AcceptedInputRejected } from './acceptedCallbackRunner.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isStructuredUserContentObject } from '../../shared/messageContentShape.js';
@@ -114,6 +115,7 @@ import {
 } from './networkRecoveryAutoResume.js';
 import type { NetworkRecoverySnapshot } from './networkRecoveryStore.js';
 import { createLogger } from '../logger.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import {
   observeSendDiagnostic, recordSendDiagnostic, remoteSendFailureOf, sendDiagnosticRef, withRemoteSendDiagnosticScope, type RemoteSendFailure,
 } from '../remote-agent/sendDiagnostics.js';
@@ -824,6 +826,7 @@ interface ActiveTurn {
   liveQuotaSendPending?: boolean;
   reopenQuotaOfferCaptured?: boolean;
   schedulerAccepted?: boolean;
+  inputRejection?: string;
   stopped?: boolean;
   stoppedByUser?: boolean;
   stopPreservedQueue?: boolean;
@@ -10101,10 +10104,15 @@ export class AgentInputCoordinator {
               );
             }
             if (firstAcceptance) {
-              if (this.restoredQueueItems.has(item)) {
-                await this.deps.onAcceptedQueuedMessage?.(sessionId, item, true);
-              } else {
-                await this.deps.onAcceptedQueuedMessage?.(sessionId, item);
+              try {
+                if (this.restoredQueueItems.has(item)) {
+                  await this.deps.onAcceptedQueuedMessage?.(sessionId, item, true);
+                } else {
+                  await this.deps.onAcceptedQueuedMessage?.(sessionId, item);
+                }
+              } catch (error) {
+                if (error instanceof AcceptedInputRejected) active.inputRejection = error.message;
+                throw error;
               }
               acceptedClientIds?.add(item.clientId);
             }
@@ -10348,6 +10356,7 @@ export class AgentInputCoordinator {
           this.discardRevokedAppInput(sessionId, active, revokedBatchItem ?? head);
           return;
         }
+        if (active.inputRejection !== undefined && await this.discardRejectedPersistedInput(sessionId, active, head)) return;
         const rewound = await this.rewindSchedulerPreparationFailure(sessionId, active, head, result);
         if (this.discardOnStaleActiveTurn(sessionId, active, false, { cancelledBeforeDispatch: stoppedBeforePersist })) return;
         this.handleSendNotDispatched(
@@ -10655,6 +10664,7 @@ export class AgentInputCoordinator {
         this.settlePersistedAutoResumeSendFailure(sessionId, latest, head, err);
         return;
       }
+      if (active.inputRejection !== undefined && await this.discardRejectedPersistedInput(sessionId, active, head)) return;
       const rewound = await this.rewindSchedulerPreparationFailure(sessionId, active, head, err);
       if (this.discardOnStaleActiveTurn(sessionId, active)) return;
       const stopRequested = latest.queueAbortPending || active.stoppedByUser === true;
@@ -10793,6 +10803,42 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'mcp-app-grant-revoked');
     this.deps.onQueueEmptied?.(sessionId);
+  }
+
+  private async discardRejectedPersistedInput(
+    sessionId: string,
+    active: ActiveTurn,
+    item: AgentInputQueuedMessage,
+  ): Promise<boolean> {
+    const message = active.inputRejection;
+    if (message === undefined || !active.persisted || !this.deps.rewindPersistedUserMessageAfterClear) return false;
+    try {
+      await this.deps.rewindPersistedUserMessageAfterClear(sessionId, item.clientId, { discard: true });
+    } catch (err) {
+      log.warn('rejected input rollback failed; retaining failure presentation', {
+        sessionId, clientId: item.clientId, error: describeErrorChain(err),
+      });
+      return false;
+    }
+    if (this.discardOnStaleActiveTurn(sessionId, active)) return true;
+    this.discardDeferredResumableCandidate(sessionId, active);
+    const state = this.getState(sessionId);
+    state.activeTurn = null;
+    this.clearCredentialSwitchWait(state);
+    if (state.remoteStartupLease?.clientId === item.clientId) {
+      this.cancelRemoteStartupLease(state, { clearProjection: true });
+    }
+    state.error = message;
+    clearErrorProjectionSignals(state);
+    state.stickyError = null;
+    state.recovery = null;
+    this.notifyRejectedUserTurn(sessionId, item);
+    this.notifyUndispatchedUserTurn(sessionId, item, 'failed', message);
+    this.persistTerminalSendError(sessionId, message);
+    this.emit(sessionId);
+    this.scheduleDrain(sessionId, 'accepted-input-rejected');
+    this.deps.onQueueEmptied?.(sessionId);
+    return true;
   }
 
   private async rewindSchedulerPreparationFailure(

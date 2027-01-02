@@ -4,7 +4,7 @@ import { acquireHostAdmission } from '../../../../packages/maker-core/src/handov
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { createHostSessionReader } from '../agent/companion-assembly.js';
-import { createHostMessageStore } from '../message-store.js';
+import { createHostMessageRecovery, createHostMessageStore } from '../message-store.js';
 import {
   getPersistedInputClientIds, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
@@ -429,6 +429,7 @@ export async function boundTargetQueue(t: TestContext, extra: {
     statDirectory: (dir: string) => fs.stat(dir),
     readSession: createHostSessionReader(botId => extra.companions?.includes(botId) === true),
     persistMessage: createHostMessageStore({ getOwner, publish: hub.publish }),
+    ...createHostMessageRecovery({ getOwner, publish: hub.publish }),
     sent() {},
   });
   held = { profileHoldGeneration: () => queue.profileHoldGeneration(), isHeldForDesktop: () => queue.isHeldForDesktop() };

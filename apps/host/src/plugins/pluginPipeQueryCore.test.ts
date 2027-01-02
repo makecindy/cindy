@@ -996,10 +996,21 @@ test('targets-request queues and steers into a local task once, withdraws on can
   await waitUntil(() => live.sent.length === 4, 'a queued note must start its own turn after the request ended');
   live.emit({ type: 'done', data: { status: 'completed' } });
   await waitUntil(async () => (await get('queued')).settled === true
-    && (await f.queue.getProjection(f.taskId)).error === 'Plugin target delivery is no longer authorized',
+    && (await f.queue.getProjection(f.taskId)).error !== null && !f.queue.isTurnRunning(f.taskId),
   'the queued note settles with its own turn and the revoked note stops before the agent');
   assert.notDeepEqual((await get('queued')).result, settled.result);
-  assert.equal((await get('revoked')).settled, false);
+  assert.match((await f.queue.getProjection(f.taskId)).error!,
+    /^Message from plugin ".+" was not delivered: the plugin was updated or re-approved after it was queued$/);
+  await waitUntil(async () => (await get('revoked')).settled === true, 'the refused note must settle');
+  assert.equal((await get('revoked')).result?.outcome, 'failed');
+  const historyRows = (requestKey: string) => (f.db.prepare(`SELECT count(*) AS n FROM messages
+    WHERE rewind_at IS NULL AND client_id =
+      (SELECT id FROM plugin_task_requests WHERE operation = 'target' AND request_key = ?)`).get(requestKey) as { n: number }).n;
+  assert.deepEqual([historyRows('queued'), historyRows('revoked')], [1, 0]);
+  assert.equal((await f.queue.getProjection(f.taskId)).recovery, null);
+  await waitUntil(() => (f.db.prepare(`SELECT count(*) AS n FROM messages
+    WHERE rewind_at IS NULL AND role = 'error' AND content LIKE '%was not delivered: the plugin was updated%'`)
+    .get() as { n: number }).n === 1, 'the refusal reason must stay in history');
   assert.deepEqual([(await get('later')).status, (await get('later')).settled], ['cancelled', true]);
   const delivered = JSON.stringify(live.sent);
   assert.ok(['First note', 'Also check the logs', 'Queued note'].every(text => delivered.includes(text)), delivered);
@@ -1119,20 +1130,24 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
         WHERE operation = 'target' AND request_key = 'old'`).run();
     } : hold;
     live.emit({ type: 'done', data: { status: 'completed' } });
-    await waitUntil(async () => (await f.queue.getProjection(f.taskId)).error === 'Plugin target delivery is no longer authorized',
-      `${owner}: the cut must stop the acceptance`);
+    await waitUntil(async () => {
+      const error = (await f.queue.getProjection(f.taskId)).error;
+      return owner === 'revoked' ? /was not delivered: its authorization could not be verified$/.test(error ?? '')
+        : error === 'Plugin target delivery is no longer authorized';
+    }, `${owner}: the cut must stop the acceptance`);
     const cut = { instanceId: live.instanceId, generation: live.generation, outcome: 'failed' };
     await waitUntil(() => !f.queue.isTurnRunning(f.taskId), `${owner}: the held task must go idle`);
-    assert.equal(terminal(), undefined, owner);
     if (owner === 'revoked') {
+      await waitUntil(() => terminal() !== undefined, 'the refused note must settle');
       hold();
       assert.equal(await f.queue.releaseDesktopHold(), true, owner);
       assert.equal(await f.runtime.resumeAfterDesktop(), true, owner);
       for (let i = 0; i < 200; i++) await new Promise(resolve => setImmediate(resolve));
       await f.queue.dispose();
-      assert.deepEqual([terminal(), delivered()], [undefined, ['First note']], owner);
+      assert.deepEqual([terminal(), delivered()], [cut, ['First note']], owner);
       continue;
     }
+    assert.equal(terminal(), undefined, owner);
     if (owner === 'next') {
       commitVolatileAppSession('cloud', 'next-owner');
       f.state.generation++;
