@@ -10202,6 +10202,16 @@ describe('interval phase preservation and pr-status watch concurrency guard', ()
       await restarted.scheduler.stop();
     });
 
+    it('keeps a far-off date picked on a never-run schedule once older versions no longer move dates', async () => {
+      const { scheduler, storage, fireCalls } = await startAt('2027-01-06T12:00:00', {
+        cronExpr: '5 15 30 12 *', updatedAt: at('2027-01-05T09:00:00'), nextFireAt: at('2027-12-30T15:05:00'),
+      });
+      expect(fireCalls).toHaveLength(0);
+      expect(await storage.get('once')).toMatchObject({ status: 'active', nextFireAt: at('2027-12-30T15:05:00') });
+      expect(await storage.listRuns('once')).toEqual([]);
+      await scheduler.stop();
+    });
+
     it('keeps a deliberate next-year choice after the miss was reported', async () => {
       const { scheduler, storage, clock } = await startAt('2027-01-02T12:00:00');
       await scheduler.update('once', { cronExpr: '0 9 3 1 *' });

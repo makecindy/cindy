@@ -856,14 +856,16 @@ it('asks about a missed one-time run in the strip only when no task can show it'
     descriptionParams: { name: 'Check numbers' },
     action: { type: 'answer-missed-run', scheduleId: 'once', runId: missed.runId, plannedAt: 100 },
   });
-  expect(buildEnvironmentHealthAlerts({ scheduleRuns: [{ ...missed, sessionId: 'task' }] })).toEqual([]);
-  const openTask = [{ id: 'task' }];
+  const openTask = [{ id: 'task', archived: false }];
   expect(buildEnvironmentHealthAlerts({
     scheduleRuns: [{ ...missed, sessionId: 'task' }], scheduleSessions: openTask,
   })).toEqual([]);
   expect(buildEnvironmentHealthAlerts({
     scheduleRuns: [{ ...missed, sessionId: 'task' }],
     scheduleSessions: [{ ...openTask[0]!, archived: true }],
+  })).toHaveLength(1);
+  expect(buildEnvironmentHealthAlerts({
+    scheduleRuns: [{ ...missed, sessionId: 'task' }], scheduleSessions: [{ id: 'other', archived: false }],
   })).toHaveLength(1);
   expect(buildEnvironmentHealthAlerts({ scheduleRuns: [{ ...missed, status: 'skipped' }] })).toEqual([]);
 });

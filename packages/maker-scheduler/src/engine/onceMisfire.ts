@@ -27,8 +27,11 @@ export function isDatedCron(expr: string): boolean {
   return parts.length === 5 && /^\d+$/.test(parts[2]!) && /^\d+$/.test(parts[3]!) && parts[4] === '*';
 }
 
+const LEGACY_ROLL_FORWARD_ENDED_AT = Date.UTC(2027, 0, 3);
+
 function dateSkippedBefore(schedule: Schedule, next: number): number | undefined {
   const { cronExpr, timezone, createdAt, updatedAt } = schedule;
+  if (updatedAt >= LEGACY_ROLL_FORWARD_ENDED_AT) return undefined;
   if (schedule.intervalMs !== undefined || !isDatedCron(cronExpr)) return undefined;
   if (nextCronOrMonthlyFire(cronExpr, next - 1, timezone) !== next) return undefined;
   let slot = nextCronOrMonthlyFire(cronExpr, createdAt, timezone);

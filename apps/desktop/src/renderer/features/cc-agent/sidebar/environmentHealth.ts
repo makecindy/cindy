@@ -349,7 +349,7 @@ export function buildEnvironmentHealthAlerts(
         : null;
     for (const run of scheduleRuns) {
       if (run.status !== 'failed' || !isMissedOnceRunId(run.runId)) continue;
-      if (run.sessionId && !(scheduleSessionById?.get(run.sessionId)?.archived)) continue;
+      if (run.sessionId && scheduleSessionById?.get(run.sessionId)?.archived === false) continue;
       const plannedAt = run.firedAt ?? 0;
       alerts.push({
         id: `automation-missed:${run.runId}`,
