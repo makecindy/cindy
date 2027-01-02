@@ -15,6 +15,7 @@ import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import {
   chooseAutomaticComputer,
   rankUsageWidgetComputers,
+  resolveAutoUsageDeviceId,
   usageWidgetComputerReadings,
   usageWidgetDay,
   type UsageWidgetAutomaticChoice,
@@ -223,8 +224,9 @@ export function usageWidgetStoreForAccount(store: UsageWidgetStore | null, userI
 
 export function automaticUsageState(store: UsageWidgetStore | null, userId?: string) {
   const scoped = usageWidgetStoreForAccount(store, userId);
-  if (!scoped?.autoDeviceId || scoped.remoteControlOff?.includes(scoped.autoDeviceId)) return null;
-  return scoped.states[scoped.autoDeviceId] ?? null;
+  const deviceId = resolveAutoUsageDeviceId(scoped);
+  if (!deviceId) return null;
+  return scoped?.states[deviceId] ?? null;
 }
 
 export function readPinnedUsageWidgetDevices(): string[] {
