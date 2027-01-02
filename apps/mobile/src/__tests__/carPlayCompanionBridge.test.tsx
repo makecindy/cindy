@@ -1623,4 +1623,38 @@ describe('CarPlay recents', () => {
     expect(native.speak).not.toHaveBeenCalled();
     expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'noResult');
   });
+
+  it.each(['paused', 'error'] as const)('clears CarPlay reading state with busy when a phone call is in %s phase', async (phase) => {
+    await mountBoth();
+    if (phase === 'error') {
+      h.startVoiceCallAudio.mockRejectedValueOnce(new Error('audio failed'));
+    }
+    await act(async () => {
+      mobileVoiceCallStore.startCall({
+        deviceId: 'pc',
+        deviceName: 'Mac',
+        sessionId: 'phone-call',
+        kind: 'session',
+        botName: 'Work',
+      });
+      await Promise.resolve();
+    });
+    if (phase === 'paused') {
+      await emitAppState('background');
+      await emitConnection(false, false);
+      await emitAppState('active');
+      await emitConnection(true, true);
+    }
+    expect(mobileVoiceCallStore.getState().snapshot.phase).toBe(phase);
+    native.stopReading.mockClear();
+    native.configure.mockClear();
+    native.update.mockClear();
+
+    await emitCommand('read:1');
+
+    expect(native.speak).not.toHaveBeenCalled();
+    expect(native.stopReading).toHaveBeenCalledWith(h.scope);
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'busy');
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'unavailable');
+  });
 });

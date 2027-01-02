@@ -477,7 +477,16 @@ export function CarPlayCompanionBridge() {
     const start = async (target?: CarPlayTarget, read = false) => {
       if (!isConnected() || !foreground || !api.enabled || resolving || reading) return;
       if (!target && (!selected || reason !== 'ready')) return;
-      if (mobileVoiceCallStore.getState().target) return;
+      const existingCall = mobileVoiceCallStore.getState();
+      if (existingCall.target) {
+        if (read) void car.stopReading?.(scope).catch(() => undefined);
+        if (isLiveCallPhase(existingCall.snapshot.phase)) {
+          publish();
+        } else {
+          unavailable('busy');
+        }
+        return;
+      }
       if (!read && !isMobileVoiceCallAudioSupported()) {
         unavailable('voiceFailed');
         return;
@@ -745,11 +754,22 @@ export function CarPlayCompanionBridge() {
         return;
       }
       if (event.action.startsWith('read:') || event.action.startsWith('resume:')) {
-        if (reading || resolving || mobileVoiceCallStore.getState().target) return;
+        if (reading || resolving) return;
+        const read = event.action.startsWith('read:');
+        const currentCall = mobileVoiceCallStore.getState();
+        if (currentCall.target) {
+          if (read) void car.stopReading?.(scope).catch(() => undefined);
+          if (isLiveCallPhase(currentCall.snapshot.phase)) {
+            publish();
+          } else {
+            unavailable('busy');
+          }
+          return;
+        }
         const id = event.action.slice(event.action.indexOf(':') + 1);
         const target = recentTargets().find(({ row }) => row.id === id);
-        const read = event.action.startsWith('read:');
         if (!target || !canUseCarPlayRow(target.row, read)) {
+          if (read) void car.stopReading?.(scope).catch(() => undefined);
           unavailable(target?.row.status === 'phoneOnly' ? 'phoneOnly' : 'unavailableTask');
           return;
         }
