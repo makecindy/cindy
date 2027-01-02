@@ -4,6 +4,7 @@ import type {
   BoundedLineReader,
   CloseHandler,
   LineHandler,
+  RequestDelivery,
   StderrHandler,
   Transport,
 } from './transport.js';
@@ -271,10 +272,11 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
       return [...frames].slice(0, 96);
     },
     nativeSqliteInitializationFailed: () => nativeSqliteInitializationFailed,
-    writeLine(line: string): Promise<void> {
+    writeLine(line: string, delivery?: RequestDelivery): Promise<void> {
       if (closed || exited || !child.stdin.writable) {
         return Promise.reject(new Error('StdioTransport.writeLine after close'));
       }
+      if (delivery) delivery.awaitingReply = true;
       return new Promise<void>((resolve, reject) => {
         const ok = child.stdin.write(line + '\n', 'utf8', (err) => {
           if (err) reject(err);

@@ -5,7 +5,7 @@ import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.j
 export const SHARED_TASK_GUEST_DELEGATION_DENIED = {
   ok: false as const,
   errorCode: 'PERMISSION_DENIED' as const,
-  message: 'A shared session guest sent input in this turn, and the owner has not allowed guests to delegate work to other sessions. Do not retry. Tell the user the owner can turn on "Let Guests Delegate to Other Sessions" in Settings > Share Session.',
+  message: 'A shared session guest sent input in this turn, and the task owner has not allowed guests to delegate work to other sessions. Do not retry. Tell the user the task owner can turn on "Let Guests Delegate to Other Sessions" in Settings > Share Session.',
 };
 
 export interface SharedTaskDispatchPolicy {

@@ -148,15 +148,40 @@ export class VoiceKeyboardRunner {
     return armPromise;
   }
 
-  disarm(): void {
-    this.armGeneration += 1;
+  async disarm(): Promise<void> {
+    const disarmArmGeneration = ++this.armGeneration;
     this.inFlightArm = null;
+    this.lastTerminalState = null;
+    this.undeliveredTerminalState = null;
+    const cancelledCommandId = this.lifecycle.kind === 'idle'
+      ? ''
+      : this.lifecycle.kind === 'starting'
+        ? this.lifecycle.commandId
+        : this.lifecycle.capture.commandId;
+    const session = this.sessionFromLifecycle(this.lifecycle);
+    const disarmCaptureGeneration = ++this.captureGeneration;
+    this.lifecycle = { kind: 'idle' };
     this.deps.native.disarmBackgroundAudio();
-    this.publish(createVoiceKeyboardState({
-      armedUntilMs: 0,
-      phase: 'idle',
-      updatedAtMs: this.now(),
-    }));
+    if (session) {
+      await this.runTeardown(session);
+    } else if (this.pendingTeardown) {
+      await this.pendingTeardown;
+    }
+    if (this.captureGeneration === disarmCaptureGeneration && this.lifecycle.kind === 'idle') {
+      this.deps.native.setAudioCaptureActive(false);
+    }
+    if (
+      this.armGeneration === disarmArmGeneration
+      && this.captureGeneration === disarmCaptureGeneration
+      && this.lifecycle.kind === 'idle'
+    ) {
+      this.publish(createVoiceKeyboardState({
+        armedUntilMs: 0,
+        phase: 'idle',
+        commandId: cancelledCommandId,
+        updatedAtMs: this.now(),
+      }));
+    }
   }
 
   async handleLeaseExpired(): Promise<void> {

@@ -1100,4 +1100,57 @@ describe('VoiceKeyboardRunner', () => {
       setMobileDebugSink(undefined);
     }
   });
+
+  it('cancels and awaits an active recording when disarming the voice channel', async () => {
+    const { native, states, captureEvents } = createFakeNative();
+    let resolveCancel!: () => void;
+    let capturedOnDraftChanged: ((text: string) => void) | undefined;
+    const cancelSpy = vi.fn(() => new Promise<void>((resolve) => {
+      resolveCancel = resolve;
+    }));
+    const fakeSession: MobileVoiceControllerSession = {
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => ''),
+      cancel: cancelSpy,
+      currentDraft: vi.fn(() => '正在说的话'),
+    };
+
+    const runner = new VoiceKeyboardRunner({
+      native,
+      isAuthenticated: () => true,
+      getAccessToken: async () => 'token',
+      refreshAccessToken: async () => 'token',
+      apiFetch: vi.fn(),
+      createSession: (deps) => {
+        capturedOnDraftChanged = deps.onDraftChanged;
+        return fakeSession;
+      },
+      now: () => 1_000_000,
+    });
+
+    await runner.handleCommand({
+      id: 'utt-disarm-active',
+      action: 'start',
+      deliveryMode: 'refine',
+      targetLanguage: 'auto',
+      sentAtMs: 1_000_000,
+    });
+    expect(captureEvents).toEqual([true]);
+
+    const disarmPromise = runner.disarm();
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(native.disarmBackgroundAudio).toHaveBeenCalledTimes(1);
+    expect(captureEvents).toEqual([true]);
+
+    capturedOnDraftChanged?.('不应再广播的迟到草稿');
+    expect(states.some((s) => s.pending === '不应再广播的迟到草稿')).toBe(false);
+
+    resolveCancel();
+    await disarmPromise;
+
+    expect(captureEvents).toEqual([true, false]);
+    expect(states.at(-1)?.phase).toBe('idle');
+    expect(states.at(-1)?.commandId).toBe('utt-disarm-active');
+    expect(states.at(-1)?.armedUntilMs).toBe(0);
+  });
 });
