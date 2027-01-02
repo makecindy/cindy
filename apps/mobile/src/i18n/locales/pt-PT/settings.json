@@ -885,5 +885,34 @@
       "unknownOutcome": "Ligação interrompida antes da confirmação. Lista atualizada para mostrar o estado atual.",
       "actionFailed": "Não foi possível atualizar o servidor MCP. Tente novamente."
     }
+  },
+  "voiceKeyboard": {
+    "label": "Teclado de voz",
+    "screenTitle": "Teclado de voz",
+    "openAccessibility": "Abrir definições do teclado de voz",
+    "statusAdded": "Adicionado",
+    "statusNotAdded": "Não adicionado",
+    "statusSetup": "Configurar",
+    "unavailable": "Apenas no TestFlight interno",
+    "step1Title": "Passo 1 · Adicionar teclado",
+    "systemStatusLabel": "Teclado do sistema",
+    "step1Line1": "Toque em “Abrir Definições do iOS” abaixo e abra “Teclados”",
+    "step1Line2": "Ative “Cindy” e “Permitir Acesso Total”",
+    "openSettings": "Abrir Definições do iOS",
+    "step1Footer": "“Permitir Acesso Total” sincroniza apenas o áudio e o texto afinado com a Cindy. Nenhuma outra escrita é registada.",
+    "step2Title": "Passo 2 · Ativar canal de voz",
+    "channelStatusLabel": "Canal de voz",
+    "channelArmed": "Ativo · {{minutes}} min restantes",
+    "channelIdle": "Inativo",
+    "enableChannel": "Ativar canal de voz",
+    "extendChannel": "Prolongar 15 min",
+    "disableChannel": "Desativar canal de voz",
+    "armFailed": "Não foi possível ativar o canal de voz. Permita o acesso ao microfone para a Cindy nas Definições do iOS e tente novamente.",
+    "openSettingsForMic": "Abrir Definições do iOS para Microfone",
+    "step2Footer": "O iOS exige que a Cindy mantenha o canal de áudio ativo. Depois de ativado, fica pronto durante 15 minutos em qualquer app.",
+    "tryTitle": "Passo 3 · Experimente aqui",
+    "tryPlaceholder": "Toque aqui, mantenha premida a tecla do globo para mudar para “Cindy” e diga uma frase…",
+    "tryFooter": "Mantenha premido para ditar com melhoria de IA, toque para mãos livres ou deslize para a direita para traduzir.",
+    "clearDraft": "Limpar"
   }
 }

@@ -85,6 +85,36 @@
 - 取值固定：`engine_configuration_changed` 音频引擎配置变化、`input_route_lost` 输入设备断开、`system_interruption` 系统中断、`system_resume_failed` 中断后恢复失败、`capture_overflow` 采集积压、`capture_interrupted` 安卓读取中断、`playback_failed` 播放失败（iOS 引擎已停时，播放可能先于配置变化报错，所以不能排除后者）、`audio_session_failed` 音频会话激活失败、`audio_engine_failed` 引擎启动失败、`permission` 预检通过后，音频错误被归类为权限相关、`watch_unavailable` 手表断开、`other` 未识别。
 - `capturedAudioMs` 是通话最近一次请求打开采集之后收到的音频时长，静音期间收到的也算。每次请求都从零计，请求后因静音没有真正启动的也会清零；原生层自行恢复的不清零。为 0 表示那次请求之后没有收到声音，也可能是一直静音。
 
+#### 手机附件上传停在哪一步
+
+手机上传失败（`category=media-error`）的 `code` 只分大类，`phase` 是失败时所在的步骤，`reason` 是固定清单内的原因。两者都不含文件名、路径、地址和报错原文。
+
+| `phase` | 停在哪里 |
+| --- | --- |
+| `token` | 取登录凭证 |
+| `source` | 打开选择器、从相册或文件取出内容、读取大小。iPhone 照片的取出和格式转换也在这一步 |
+| `preprocess` | 压缩图片、复核大小 |
+| `upload` | 已交给上传函数，但它没有提供更细的步骤，例如群聊的自定义上传 |
+| `connection` | 上传开始前核对账号、线路和大小限制 |
+| `snapshot` | 为上传复制一份本地文件，并核对大小 |
+| `digest` | 读取本地文件计算摘要 |
+| `peer` | 直接传给电脑，含开始前对账号和线路的复核 |
+| `encrypted` | 加密媒体通道 |
+| `presign` | 向服务端申请上传地址 |
+| `oss` | 把文件传到中转存储，或恢复之前没传完的中转上传 |
+| `retain` | 上传完成后保存本地副本、加入输入框 |
+| `unknown` | 上报处没有提供步骤 |
+
+- 先直传再改走中转时，只记录最后失败的那一步，看不到直传为什么中断，也看不出有没有试过直传。加密通道失败后会再试一次直传：直传没有报错但仍没送达的，记 `encrypted`；直传自己报错的，记 `peer` 或 `digest`。
+- `SOURCE_SIZE_CHANGED` 只说明复制出来的文件与上传前记录的大小不一致，此时没有发出上传请求。记录的大小可能来自选择器、格式转换或重新读取。`OSS_SIZE_LIMIT` 是文件超过中转上限，又没能直接传给电脑。
+- `ENOENT`、`EACCES`、`ERR_PHOTO_*`、`ERR_FILE_NOT_EXISTS` 和 `ERR_FILE_NOT_READABLE` 指向本地文件读不到，`ERR_FILE_NOT_WRITABLE` 和 `ENOSPC` 指向写不进去。
+- `IO_ERROR` 是安卓上传时的读写失败，连接断开和读不到本地文件都会报，不能单凭它认定是网络。报错里能认出系统错误时，会改记 `ECONNRESET` 等更具体的值。
+- `*_OWNER_CHANGED` 是上传途中账号、线路或相关设置变了，这次上传因此失效。
+- `UNLISTED_CODE` 是错误带了清单外的代码，`UNCODED` 是没有可识别的代码。两者增多时补清单，不要放行原文。
+- 10 秒内相邻的两条只有 `phase` 和 `reason` 等都相同才会合并。页面、文件类型和大小不参与比较，合并后保留第一条的，所以不能用条数推断失败次数，要看 `repeatCount`。
+- 没有 `sizeBucket` 表示这条记录没有可用的大小，不代表上传时也不知道。旧版本会把这种情况记成 `<1MB`，不能当作小文件的证据。
+- 已经交给任务页发件箱的上传，失败时不经过这里，没有这条记录。
+
 #### 远程桌面为什么退回截图画面
 
 `RTC_MEDIA_FALLBACK` 的 `reason` 只取固定值：`transport` 连接失败或关闭、`candidates` 候选地址交换失败、`answer-timeout` 限时内没有完成应答处理（电脑没有应答，或手机收到后没能及时处理完）、`first-frame-timeout` 已连接但没有画面、`setup` 手机端建立连接时出错、`unsupported` 系统网页组件不支持、`capture-pending` 电脑还在等待屏幕采集就绪（只有网页查看器会报；iOS 原生查看器把它作为 `host` 返回，不记录）。`other` 是没有带原因或未识别的值。`transport` 与旧值 `failed` 同类，但保留原错误码，方便和之前的记录对照。电脑主动拒绝（`host`）和切后台不记录。

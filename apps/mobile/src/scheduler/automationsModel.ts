@@ -33,6 +33,13 @@ export interface HostedAutomationItem {
   schedule: RemoteSchedule;
 }
 
+export type PendingAutomationStatuses = ReadonlyMap<string, 'active' | 'paused'>;
+
+export function withPendingStatus<T extends HostedAutomationItem | null>(item: T, pending: PendingAutomationStatuses): T {
+  const status = item && pending.get(item.key);
+  return item && status ? { ...item, schedule: { ...item.schedule, status } } : item;
+}
+
 export interface AutomationCadenceState {
   preset: AutomationCadencePreset;
   clock: string;

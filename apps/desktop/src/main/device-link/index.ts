@@ -356,7 +356,7 @@ import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, 
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   refreshAgentNetLocalCandidates,
   agentNetPeerRoute, agentNetRelayStalled, agentNetDirectStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
-import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
+import { AgentNetSessionLinks, RETURN_TRAFFIC_LOG_SCOPE, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import {
   ensureInvokeLinkReady,
   invokeWithClosedLinkRecovery,
@@ -380,6 +380,7 @@ import {
 export { setBusyProbe };
 
 const log = createLogger('device-link');
+const returnTrafficLog = createLogger(RETURN_TRAFFIC_LOG_SCOPE);
 let linkedShareUpgrade: LinkedShareUpgradeController | null = null;
 const pendingShareSwitches = new Map<string, Set<symbol>>();
 let offLinkedShareSocketState: (() => void) | null = null;
@@ -1323,6 +1324,10 @@ function isDelegatedToLiveDaemon(): boolean {
   return delegatedToDaemon && isRemoteDesktopDelegatedToDaemon();
 }
 
+export function canCheckRemoteInvokeBeforeSend(): boolean {
+  return !isDelegatedToLiveDaemon() || getActiveRemoteDaemonBridge()?.supportsOutboundPreSendCheck === true;
+}
+
 export function retainGuardedProviderShareInvoke(shareId: string): (() => void) | undefined {
   const share = findReceivedShare(shareId);
   if (share?.status !== 'active') return undefined;
@@ -1819,10 +1824,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     taskActivityPublisher.dispose();
     startupNotice?.dispose();
   });
-  remoteCredentialHost.currentIdentity = () => {
-    const membership = authManager.getCurrentUserId();
-    return membership ? { realm: authManager.getActiveAuthRealm(), membership, authDevice: authManager.getDeviceId() } : null;
-  };
+  remoteCredentialHost.currentIdentity = () => authManager.getSignedInAccountDevice();
   const accountToken = async (): Promise<string | null> => {
     const token = authManager.getAccessToken();
     if (token) return token;
@@ -1975,6 +1977,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       log.info(`re-opening control link for ${shortDeviceRef(deviceId)} on its new Agent-Net session`);
       transportTimeoutReopen.trigger(deviceId);
     },
+    onReturnTraffic: (line) => returnTrafficLog.info(line),
     log,
   });
   const noteSharedTaskHostSession = createSharedTaskHostSessionNotifier({
@@ -4175,8 +4178,16 @@ export async function remoteBackgroundInvoke(
   agentDeviceId: string,
   channel: string,
   args: unknown[],
-  options?: BackgroundInvokeOptions,
+  requested?: BackgroundInvokeOptions,
 ): Promise<InvokeResultPayload> {
+  let withdrawn = false;
+  const options = requested?.preSend ? { ...requested, preSend: () => {
+    try { requested.preSend?.(); }
+    catch (error) {
+      withdrawn = error instanceof Error && error.name === 'AbortError';
+      throw error;
+    }
+  } } : requested;
   const owner = activeOwnerScopeKey();
   const current = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
   const assertCurrent = () => { if (!current()) throw new DeviceLinkError('NOT_CONNECTED', 'remote read account changed'); };
@@ -4268,7 +4279,7 @@ export async function remoteBackgroundInvoke(
         : PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
     } };
   } catch (error) {
-    if (!current()) throw error;
+    if (!current() || withdrawn) throw error;
     if (error instanceof DeviceLinkError && isProviderShareRefusal(error.code, error.message)) {
       noteProviderShareAccessFailure(refusedOwnerShare);
       if (emptyOnRefusal) return { ok: true, result: [] };
@@ -4526,7 +4537,8 @@ export function sendMobileSessionNotify(payload: {
     : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) {
     mobileNotifyDeduper.recordSent(payload.sessionId, payload.kind, now, payload.eventId);
-    log.debug(`mobile notify sent: session=${payload.sessionId.slice(0, 8)} kind=${payload.kind}`);
+    const portrait = notifyPayload.sender ? notifyPayload.sender.avatar?.kind ?? 'id-only' : 'no-sender';
+    log.debug(`mobile notify sent: session=${payload.sessionId.slice(0, 8)} kind=${payload.kind} inputPortrait=${portrait}`);
   }
   return sent;
 }

@@ -55,6 +55,7 @@ import {
 } from '@cindy/device-link';
 import type { Maker } from '@cindy/maker-core';
 import { createRemoteAgentHost, type RemoteAgentHost, type RemoteAgentHostDeps } from '../../desktop/src/main/remote-agent/host/runHost.js';
+import { readRemoteAgentLimitsState } from '../../desktop/src/main/remote-agent/host/limitsStore.js';
 import {
   createRemotePluginCallService,
   type RemotePluginCallService,
@@ -74,7 +75,7 @@ import { createDeviceShareGuest } from './agent/wave4/deviceShareGuestCore.js';
 import { createDeviceShareOwner } from './agent/wave4/deviceShareOwnerCore.js';
 import { agentNetNodeSharingView, createAgentNetNode, type AgentNetNodePorts } from '../../desktop/src/main/device-link/agentNetNode.js';
 import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRejoin.js';
-import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
+import { AgentNetSessionLinks, RETURN_TRAFFIC_LOG_SCOPE, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import {
   PROJECT_IMPORTS_CANCEL_CHANNEL,
@@ -563,6 +564,7 @@ const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUnt
 
 export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const log = createLogger('host-device-link');
+  const returnTrafficLog = createLogger(RETURN_TRAFFIC_LOG_SCOPE);
   const rejoinCommand = deps.unattended ? 'cindy-host unattended remote rejoin' : 'cindy-host remote rejoin';
   const serviceLoginHint = 'Disable the boot service before signing in again. Run cindy-host help unattended for instructions.';
   const loginHint = deps.unattended ? serviceLoginHint : 'Sign in with cindy-host login to register an independent Host device.';
@@ -2323,7 +2325,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     remoteDesktop: {
       stop: async (peer, lockScreen, reason) => { await deps.remoteDesktop?.stop(peer, lockScreen, reason); },
-      signalingLost: () => deps.remoteDesktop?.signalingLost(),
+      signalingLost: peer => deps.remoteDesktop?.signalingLost(peer),
     },
     requestRemoteDesktop: async (peer, value) => {
       if (!deps.remoteDesktop) throw new Error('[NOT_SUPPORTED] requestRemoteDesktop is not available on this Host');
@@ -2884,7 +2886,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return current() && deps.canRegister() ? deps.getToken() : null;
   };
   let announcedDesktop = false;
-  const desktopIdentityRefused = () => issue === 'device-removed' || agentNet?.identityRefused() === true;
+  let compatibilityIssue: string | null = null;
+  const desktopIdentityRefused = () => issue === 'device-removed' || agentNet?.identityRefused() === true
+    || (compatibilityIssue === 'device-removed' && agentNet?.active() === true);
   const desktopOffered = () => deps.remoteDesktop !== undefined && current() && !desktopIdentityRefused()
     && settings.readDeviceLinkSettings().remoteDesktopEnabled;
   const announceDesktop = () => announcedDesktop = desktopOffered();
@@ -2939,7 +2943,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   let canStartOnSession: (peer: string) => boolean = () => false;
   let primaryEncrypted = () => false;
-  let compatibilityIssue: string | null = null;
   const compatibility: {
     watch: ((cb: (value: { kind: string } | null) => void) => () => void) | null;
     watchStatus: ((cb: (carriedBy: (id: string) => boolean, status: string) => void) => () => void) | null;
@@ -3021,6 +3024,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       connect: node.connect,
       agentNetPeer: node.agentNetPeer,
       invokeEpoch: (deviceId) => dispatch.remoteInvokeEpoch(deviceId),
+      onReturnTraffic: (line) => returnTrafficLog.info(line),
       log,
     });
     node.useSessions({ laneFor: agentNetSessionLane, handlers: (peer) => sessionLinks.handlers(peer) });
@@ -3039,6 +3043,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
     const builtin = deps.remoteAgentBuiltinHosting;
     remoteAgentHost = createRemoteAgentHost({
+      readLimits: () => readRemoteAgentLimitsState().value,
       ...(builtin ? {
         ...builtin,
         runtimeSelectionDeviceId: () => (current() && deps.canRegister() ? client.getSelfDeviceId() ?? null : null),
@@ -3375,6 +3380,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       agentNet.noteIdentityRefused('relay closed 4410');
       setTimeout(() => { client.stop(); client.start(); }, 0);
     }
+    if (value?.kind === 'device-removed') syncRemoteDesktop(settings.readDeviceLinkSettings());
     if (value?.kind === 'auth-failed' && current() && deps.refreshToken && !authRecovery) {
       if (deps.maintenance?.closed) deps.maintenance.invalidate();
       authRecovery = deps.refreshToken().catch(() => { issue = 'auth-failed'; currentConnectionIssue = { kind: 'auth-failed', at: Date.now() }; }).finally(() => { authRecovery = null; });
@@ -3383,6 +3389,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offCompatibilityIssue = compatibility.watch?.((value) => {
     compatibilityIssue = value?.kind ?? null;
     if (value) log.warn(`compatibility connection issue: ${value.kind}`);
+    if (value?.kind === 'device-removed') syncRemoteDesktop(settings.readDeviceLinkSettings());
     if (value?.kind === 'auth-failed' && current() && deps.refreshToken && !authRecovery) {
       if (deps.maintenance?.closed) deps.maintenance.invalidate();
       authRecovery = deps.refreshToken().catch(() => undefined).finally(() => { authRecovery = null; });

@@ -13,7 +13,7 @@ import {
 } from '../mainConfirmation.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
-  checkManagedRetirement, hasManagedRetirement, postponeManagedSwitch, requestManagedRetirement,
+  checkManagedRetirement, hasManagedRetirement, managedSwitchPostponedReason, postponeManagedSwitch, requestManagedRetirement,
 } from '../profileHandoverLauncher.js';
 import { pluginSignInActive } from '../pluginSignInActivity.js';
 import { evaluateRelaunchBusyActivity, type RelaunchBusyActivitySources } from '../relaunchBusyActivity.js';
@@ -30,7 +30,13 @@ export function createDesktopRoutineHandover(
   inVoiceCall: () => boolean,
 ) {
   const withdrawn = () => installedHandoverSwitch()?.withdrawn() === true;
+  const postponedNotInApplications = () => !withdrawn() && managedSwitchPostponedReason() === 'not-in-applications';
   const switching = () => hasManagedRetirement() && !withdrawn();
+  const cliHandover = () => app.isPackaged && process.argv.includes('--handover-to-host');
+  const notInApplications = () =>
+    (switching() || postponedNotInApplications() || cliHandover())
+    && installedHandoverSwitch()?.started?.() !== true
+    && installedHandoverSwitch()?.outsideApplications() === true;
   const selfHostedRelay = () => {
     if (!switching()) return 'none' as const;
     try { return readSelfHostedRelayActivity(getUserDataDir()); }
@@ -41,7 +47,7 @@ export function createDesktopRoutineHandover(
     return relay === 'none' ? null : relay === 'active' ? 'self-hosted-relay' as const : 'check' as const;
   };
   return createRoutineHandoverGate({
-    handingOver: () => (hasManagedRetirement() && !withdrawn()) || (app.isPackaged && process.argv.includes('--handover-to-host')),
+    handingOver: () => switching() || postponedNotInApplications() || cliHandover(),
     working: async () => (await evaluateRelaunchBusyActivity(activity())).reasons,
     unsent: async () => {
       if (!hasManagedRetirement() || withdrawn()) return [];
@@ -52,13 +58,14 @@ export function createDesktopRoutineHandover(
         ...(pluginSignInActive() ? ['plugin-sign-in'] : []),
       ];
     },
+    notInApplications,
     sharing: async () => {
       if (!switching()) return 'none';
       const sharing = await readProviderShareActivity();
       return switching() ? sharing : 'none';
     },
     selfHostedRelay,
-    stayNow: () => !switching() ? null : providerShareOpenedSinceCheck() ? 'sharing' : stayForRelayNow(),
+    stayNow: () => notInApplications() ? 'not-in-applications' : !switching() ? null : providerShareOpenedSinceCheck() ? 'sharing' : stayForRelayNow(),
     ownerRoot: () => ownerScopedUserDataPath(),
     waiting: async () => buddiesWithUnconvertedRoutines(ownerScopedUserDataPath(), await localBuddies()),
     check: async () => withdrawn() ? undefined : checkManagedRetirement(),

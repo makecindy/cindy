@@ -15,6 +15,7 @@ import { createLogger } from './lib/logger';
 import { installScrollbarAutoHide } from './lib/scrollbarAutoHide';
 import { installIpcErrorToastText } from './lib/ipcErrorToastText';
 import { installUnsentWorkResponder } from './lib/unsentWork';
+import { installRendererMemorySampleResponder } from './lib/rendererMemorySample';
 import { installNetworkFileKeyTransferFilter } from './lib/networkFileKeyTransfer';
 import { bootstrapMemorySettingsFromMain } from './lib/memorySettingsStore';
 import {
@@ -57,6 +58,10 @@ installScrollbarAutoHide();
 installIpcErrorToastText();
 const disposeUnsentWorkResponder = installUnsentWorkResponder();
 import.meta.hot?.dispose(disposeUnsentWorkResponder);
+const disposeRendererMemorySampleResponder = isSecondaryWindow()
+  ? () => {}
+  : installRendererMemorySampleResponder();
+import.meta.hot?.dispose(disposeRendererMemorySampleResponder);
 const disposeNetworkFileKeyTransferFilter = installNetworkFileKeyTransferFilter();
 import.meta.hot?.dispose(disposeNetworkFileKeyTransferFilter);
 const disposeForegroundRecoveryDiagnostics = installForegroundRecoveryDiagnostics();

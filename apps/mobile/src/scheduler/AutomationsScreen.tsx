@@ -56,6 +56,7 @@ import {
   countHostedAutomationsByStatus,
   isHydratedScheduleFresh,
   mergeHydratedSchedule,
+  withPendingStatus,
   selectHostedAutomations,
   type AutomationsStatusFilter,
   type HostedAutomationItem,
@@ -177,6 +178,11 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
     [visibleItems, visibleLimit],
   );
   const hasMoreListItems = visibleItems.length > pagedItems.length;
+  const shownItems = useMemo(
+    () => data.pendingStatuses.size === 0
+      ? pagedItems : pagedItems.map((item) => withPendingStatus(item, data.pendingStatuses)),
+    [data.pendingStatuses, pagedItems],
+  );
 
   const rawSelectedItem = useMemo(
     () => data.items.find((item) => item.key === selectedKey) ?? null,
@@ -192,8 +198,11 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const selectedDetailState = rawSelectedItem ? data.detailByKey[rawSelectedItem.key] : undefined;
 
   const selectedItem = useMemo(
-    () => (rawSelectedItem ? mergeHydratedSchedule(rawSelectedItem, selectedDetailState?.schedule) : null),
-    [rawSelectedItem, selectedDetailState?.schedule],
+    () => withPendingStatus(
+      rawSelectedItem ? mergeHydratedSchedule(rawSelectedItem, selectedDetailState?.schedule) : null,
+      data.pendingStatuses,
+    ),
+    [data.pendingStatuses, rawSelectedItem, selectedDetailState?.schedule],
   );
 
   useEffect(() => {
@@ -631,7 +640,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
           statusFilter={statusFilter}
           counts={counts}
           query={query}
-          pagedItems={pagedItems}
+          pagedItems={shownItems}
           totalFilteredCount={visibleItems.length}
           hasMoreListItems={hasMoreListItems}
           scopedTotalItems={scopedTotalItems}

@@ -528,7 +528,7 @@ async function warmLocalAccounts(
   await Promise.all([
     ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId), desktopModelGroupRuntime.refreshLocalAccounts)),
     ...pluginWarms.map(({ providerId, statusOnly }) => warmOne(
-      () => (statusOnly ? warmPluginEnginePoolAccounts(providerId, { statusOnly: true }) : warmPluginEnginePoolAccounts(providerId)),
+      () => (statusOnly ? warmPluginEnginePoolAccounts(providerId, { statusOnly: true }) : warmPluginEnginePoolAccounts(providerId, { background: true })),
       desktopModelGroupRuntime.refreshLocalPluginEngines,
     )),
   ]);
@@ -769,7 +769,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   localPluginEngineAvailable: (providerId, model, accountId, options) =>
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
   taskAccount: readDesktopModelGroupTaskAccount,
-  pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
+  pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails({ allowStaleModels: true }),
   refreshPluginEngineModels: (providerId, model) => pluginEnginesIpc.refreshPluginEngineModelsForAdmission(providerId, model),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {

@@ -417,7 +417,13 @@ export function SchedulerPage() {
     return list;
   }, [scopedByDir, searchQuery, statusFilter]);
 
+  const [pendingStatuses, setPendingStatuses] = useState<ReadonlyMap<string, Schedule['status']>>(() => new Map());
+  const togglingKeysRef = useRef(new Set<string>());
   const sorted = useMemo(() => sortByStatusThenLastRun(filtered), [filtered]);
+  const shownItems = useMemo(() => pendingStatuses.size === 0 ? sorted : sorted.map((item) => {
+    const status = pendingStatuses.get(item.key);
+    return status ? { ...item, schedule: { ...item.schedule, status } } : item;
+  }), [pendingStatuses, sorted]);
 
   useEffect(() => {
     if (sorted.length === 0) {
@@ -479,17 +485,19 @@ export function SchedulerPage() {
 
   const selectedSchedule = useMemo(() => {
     if (!selected) return null;
-    if (!selected.summaryOnly) return selected.schedule;
     const cacheKey = `${selected.key}:${selected.schedule.updatedAt}`;
-    return hydratedSelected?.cacheKey === cacheKey ? hydratedSelected.schedule : selected.schedule;
-  }, [hydratedSelected, selected]);
+    const schedule = selected.summaryOnly && hydratedSelected?.cacheKey === cacheKey
+      ? hydratedSelected.schedule : selected.schedule;
+    const status = pendingStatuses.get(selected.key);
+    return status ? { ...schedule, status } : schedule;
+  }, [hydratedSelected, pendingStatuses, selected]);
 
   const unreadRunCounts = useMultiDeviceScheduleUnreadRunCounts(items);
 
   const deviceSections = useMemo<TaskListDeviceSection[] | undefined>(() => {
     if (effectiveScope !== ALL_SCHEDULE_DEVICES) return undefined;
     const byDeviceKey = new Map<string, ScopedSchedule[]>();
-    for (const item of sorted) {
+    for (const item of shownItems) {
       const k = item.deviceId ?? LOCAL_SCHEDULE_DEVICE;
       const bucket = byDeviceKey.get(k);
       if (bucket) bucket.push(item);
@@ -527,7 +535,7 @@ export function SchedulerPage() {
       });
     }
     return sections;
-  }, [effectiveScope, localDevice, localError, localLoading, remoteDevices, sorted, t]);
+  }, [effectiveScope, localDevice, localError, localLoading, remoteDevices, shownItems, t]);
 
   const visualOrderKeys = useMemo(
     () =>
@@ -742,14 +750,24 @@ export function SchedulerPage() {
         return;
       }
       const s = item.schedule;
+      if (togglingKeysRef.current.has(item.key)) return;
+      togglingKeysRef.current.add(item.key);
+      const showStatus = (status: Schedule['status'] | null) => setPendingStatuses((prev) => {
+        const next = new Map(prev);
+        if (status) next.set(item.key, status);
+        else next.delete(item.key);
+        return next;
+      });
       try {
+        showStatus(s.status === 'paused' ? 'active' : 'paused');
         if (s.status === 'paused') {
           await resumeScheduleOnDevice(item.deviceId, s.id);
-          void refreshDevice(item.deviceId);
+          await refreshDevice(item.deviceId);
           return;
         }
         const inflight = await getScheduleInflightCountOnDevice(item.deviceId, s.id).catch(() => 0);
         if (inflight > 0) {
+          showStatus(null);
           const ok = await confirm({
             title: t('scheduler.confirm.pause.title', { name: s.name }),
             description: t('scheduler.confirm.pause.withInflight', { count: inflight }),
@@ -757,13 +775,17 @@ export function SchedulerPage() {
             cancelText: t('scheduler.confirm.pause.cancel'),
           });
           if (!ok) return;
+          showStatus('paused');
         }
         await pauseScheduleOnDevice(item.deviceId, s.id);
-        void refreshDevice(item.deviceId);
+        await refreshDevice(item.deviceId);
       } catch (e) {
         toast.error(
           t('scheduler.toast.actionFailed', { error: e instanceof Error ? e.message : String(e) }),
         );
+      } finally {
+        togglingKeysRef.current.delete(item.key);
+        showStatus(null);
       }
     },
     [confirm, refreshDevice, t],
@@ -1224,7 +1246,7 @@ export function SchedulerPage() {
           !isEmpty && (
             <div className={cn('flex h-full', isResizing && 'cursor-col-resize select-none')}>
               <TaskListPane
-                items={sorted}
+                items={shownItems}
                 showDeviceHeaders={effectiveScope === ALL_SCHEDULE_DEVICES}
                 deviceSections={deviceSections}
                 selectedKey={selectedKey}

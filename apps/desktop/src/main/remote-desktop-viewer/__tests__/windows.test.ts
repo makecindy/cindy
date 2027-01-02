@@ -537,6 +537,41 @@ it.each([
   );
   expect(preventDefault).toHaveBeenCalledOnce();
 });
+it.each([true, false])('bounds first-use Windows prewarming and preserves an opened window (open=%s)', async (open) => {
+  vi.useFakeTimers();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const sender: any = { id: 100 };
+    manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+    manager.register();
+    const prepare = fixture.handlers.get(REMOTE_VIEWER.PREPARE)!;
+    prepare({ sender: { id: 101 } });
+    fixture.canUseDeviceLink = false;
+    prepare({ sender });
+    fixture.canUseDeviceLink = true;
+    expect(fixture.windows).toHaveLength(0);
+    prepare({ sender });
+    prepare({ sender });
+    expect(fixture.windows).toHaveLength(1);
+    const spare = fixture.windows[0];
+    call(REMOTE_VIEWER.READY, spare);
+    call(REMOTE_VIEWER.PRESENTED, spare);
+    expect(spare.isVisible()).toBe(false);
+    expect(spare.focus).not.toHaveBeenCalled();
+    expect(fixture.calls).toHaveLength(0);
+    if (open) manager.open(sender, { deviceId: 'a', name: 'A' });
+    await vi.advanceTimersByTimeAsync(15_001);
+    expect(spare.isDestroyed()).toBe(!open);
+    prepare({ sender });
+    expect(fixture.windows).toHaveLength(1);
+    expect(fixture.calls).toHaveLength(0);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    vi.useRealTimers();
+  }
+});
+
 it('prewarms without network or focus, reuses the target window and cleans only its lease', async () => {
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);

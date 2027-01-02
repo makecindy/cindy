@@ -48,16 +48,25 @@ const library = vi.hoisted(() => {
     { id: 'screenshot', uri: 'ph://screenshot', filename: 'screen.png' },
     { id: 'other', uri: 'ph://other', filename: 'other.png' },
   ];
-  return { photos, media: { status: 'ready', assets: photos } };
+  return {
+    photos,
+    media: { status: 'ready', assets: photos },
+    gone: new Set<string>(),
+    check: undefined as ((asset: { id: string }) => Promise<boolean>) | undefined,
+  };
 });
 vi.mock('@/session/useContextSheetMediaAssets', () => ({
   useContextSheetMediaAssets: () => library.media,
+  isContextSheetMediaAssetAvailable: async (asset: { id: string }) =>
+    library.check ? library.check(asset) : !library.gone.has(asset.id),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   cleanups.splice(0).forEach(cleanup => cleanup());
   library.media = { status: 'ready', assets: library.photos };
+  library.gone.clear();
+  library.check = undefined;
 });
 
 type AddAssets = React.ComponentProps<typeof ContextSheetMediaAddButton>['onAddAssets'];
@@ -132,7 +141,8 @@ function setup(pendingCount = 0) {
   const limit = () => bindings.setAttachmentError(bindings.t('session.common.maxAttachments'));
   return { ...mount(select, () => bindings.MOBILE_MAX_ATTACHMENTS - pendingCount, limit),
     bindings, frames, keyboardVisible: () => keyboardVisible,
-    finishFrame: () => act(() => frames.splice(0).forEach(frame => frame())) };
+    finishFrame: () => act(() => frames.splice(0).forEach(frame => frame())),
+    settle: () => act(async () => { await Promise.resolve(); await Promise.resolve(); }) };
 }
 
 it('enqueues immediately and restores typing only after native dismissal, clearing stale focus', () => {
@@ -227,29 +237,46 @@ it('keeps the centre of a thumbnail outside the select-ring hit area', () => {
   expect(selectHitClearsThumbCentre(thumbSize, hit.width)).toBe(true);
 });
 
-it('drops only the picked photos that a library refresh removed, and frees their slots', () => {
+it('drops only the picked photos that were deleted, and frees their slots', async () => {
   const screen = setup(18);
   screen.pick('screenshot');
   screen.pick('other');
+  library.gone.add('screenshot');
   library.media = { status: 'ready', assets: [
     { id: 'added', uri: 'ph://added', filename: 'added.png' }, library.photos[1],
   ] };
   screen.render(true);
+  await screen.settle();
   screen.pick('added');
   screen.addPicked();
   const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
   expect(candidates.map((item: any) => item.sourceId)).toEqual(['other', 'added']);
 });
 
+it('keeps a picked photo that new photos pushed out of the recent strip while it still exists', async () => {
+  const screen = setup();
+  screen.pick('screenshot');
+  library.media = { status: 'ready', assets: [
+    { id: 'added', uri: 'ph://added', filename: 'added.png' }, library.photos[1],
+  ] };
+  screen.render(true);
+  await screen.settle();
+  screen.addPicked();
+  const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
+  expect(candidates.map((item: any) => item.sourceId)).toEqual(['screenshot']);
+});
+
 it.each([
   ['every picked photo was removed', { status: 'ready', assets: [] }],
   ['photo access was revoked', { status: 'denied', assets: library.photos }],
   ['the library became unavailable', { status: 'unavailable', assets: library.photos }],
-])('hides the add button when %s', (_label, media) => {
+])('hides the add button when %s', async (_label, media) => {
   const screen = setup();
   screen.pick('other');
+  library.gone.add('other');
   library.media = media;
   screen.render(true);
+  await screen.settle();
   expect(screen.canAddPicked()).toBe(false);
 });
 
@@ -258,5 +285,40 @@ it('keeps picked photos while the library is still loading', () => {
   screen.pick('other');
   library.media = { status: 'loading', assets: [] };
   screen.render(true);
+  expect(screen.canAddPicked()).toBe(true);
+});
+
+it('ignores a stale unavailable result after the sheet closes and reopens', async () => {
+  let resolveCheck!: (available: boolean) => void;
+  library.check = () => new Promise<boolean>((resolve) => { resolveCheck = resolve; });
+  const screen = setup();
+  screen.pick('screenshot');
+  library.media = { status: 'ready', assets: [library.photos[1]] };
+  screen.render(true);
+  screen.render(false);
+  library.check = undefined;
+  library.media = { status: 'ready', assets: library.photos };
+  screen.render(true);
+  screen.pick('screenshot');
+  resolveCheck(false);
+  await screen.settle();
+  expect(screen.canAddPicked()).toBe(true);
+  screen.addPicked();
+  const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
+  expect(candidates.map((item: any) => item.sourceId)).toEqual(['screenshot']);
+});
+
+it('ignores a stale unavailable result when a newer refresh brings the photo back', async () => {
+  let resolveCheck!: (available: boolean) => void;
+  library.check = () => new Promise<boolean>((resolve) => { resolveCheck = resolve; });
+  const screen = setup();
+  screen.pick('screenshot');
+  library.media = { status: 'ready', assets: [library.photos[1]] };
+  screen.render(true);
+  library.check = undefined;
+  library.media = { status: 'ready', assets: library.photos };
+  screen.render(true);
+  resolveCheck(false);
+  await screen.settle();
   expect(screen.canAddPicked()).toBe(true);
 });

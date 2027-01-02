@@ -24,6 +24,7 @@ import {
 } from '@/session/inputProjection';
 import { createQueueEditDraftScope } from '@/session/queueEditDraft';
 import { discardComposerAnnotationSnapshot } from '@/session/composerAnnotationSnapshot';
+import { createSessionStopRequests } from '@/session/sessionStopRequest';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
 import type { QueuedRemoteMessage, RemoteSerializedAttachment, RemoteSession } from '@/session/types';
 
@@ -95,6 +96,8 @@ function editPage() {
     composerAnnotationsRef: { current: null }, syncedComposerDraftRef: { current: null }, voiceDictionaryLearningTrackerRef: { current: null },
     composerInputRef: { current: { blur: noop, applyDocumentAndSetSelection: noop, applyDocumentAndSetSelectionToEnd: noop } },
     pendingSkillSelectionRef: { current: null }, sendInFlightRef: { current: false },
+    sendingClientIdRef: { current: null }, setSendingMessage: vi.fn(), createOutboxClientId: () => 'edit-send',
+    sessionStopRequests: createSessionStopRequests(),
     voiceDictationMarks: { clear: noop, has: () => false, mark: noop }, voiceDictationScope: () => 'task',
     applyComposerDocument: (value: ComposerDocument) => { composerDocumentRef.current = value; },
     composerDocumentHasContent, composerDocumentProjectedText, composerDocumentsEqual, normalizeComposerDocument,

@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as childProcess from 'node:child_process';
@@ -4449,6 +4450,29 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
 
     await boundedAgent.dispose();
     expect(boundedAny.subagentRunnerExitErrors.size).toBe(0);
+  });
+
+  it('dispose() returns only after a stopped Subagent runner has its failure on record', async () => {
+    const runId = '00000000-0000-4000-8000-000000000001';
+    const runDir = path.join(agentHome, 'runtime', 'pi-subagent-runs', 's1', runId);
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(path.join(runDir, 'config.json'), JSON.stringify({
+      version: 1, runId, taskId: 'task', parentSessionId: 's1', cwd: agentHome, binary: 'pi',
+      tasks: [{ childId: 'child', sessionId: 'child-session', agent: 'scout' }],
+    }));
+    const runner = new EventEmitter();
+    const depsWithRunner = buildDeps();
+    depsWithRunner.spawnPiSubagentRunner = vi.fn(() => {
+      queueMicrotask(() => runner.emit('spawn'));
+      return Object.assign(runner, { kill: () => queueMicrotask(() => runner.emit('exit', null, 'SIGKILL')) }) as never;
+    });
+    const agent = new PiAgent(depsWithRunner);
+    await (agent as unknown as { launchSubagentRunner(request: { runId: string; runDir: string }): Promise<void> })
+      .launchSubagentRunner({ runId, runDir });
+    await agent.dispose();
+    expect(JSON.parse(readFileSync(path.join(runDir, 'status.json'), 'utf8'))).toMatchObject({
+      state: 'failed', tasks: [{ error: 'Durable runner exited with signal SIGKILL' }],
+    });
   });
 
   it('uses adaptive idle poll scheduling instead of a 500ms interval and clears it when RPC startup fails', async () => {

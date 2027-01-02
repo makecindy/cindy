@@ -242,7 +242,8 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       ) => Array<{ replyCount: number; lastReplySeq: string; lastReplyAt: string; root: Message; latestReply: Message }> | undefined;
       onPostMessage?: (roomId: string, payload: Record<string, unknown>) => { id: string; seq: string } | void;
       uploadMedia?: ChatServerAgentToolsPorts['uploadMedia'];
-      attachments?: ChatServerAgentToolsPorts['attachments'];
+      attachments?: Omit<NonNullable<ChatServerAgentToolsPorts['attachments']>, 'translate'>
+        & Partial<Pick<NonNullable<ChatServerAgentToolsPorts['attachments']>, 'translate'>>;
     } = {},
   ) {
     let supportsMessageSearch = opts.supportsMessageSearch ?? true;
@@ -488,7 +489,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         card1: { roomId: ROOM_BETA, taskId: 'card-opened-task', deviceId: null },
       }),
       ...(opts.uploadMedia ? { uploadMedia: opts.uploadMedia } : {}),
-      ...(opts.attachments ? { attachments: opts.attachments } : {}),
+      ...(opts.attachments ? { attachments: { translate: key => key, ...opts.attachments } } : {}),
     });
 
     const callbacks = createGroupChatToolCallbacks({

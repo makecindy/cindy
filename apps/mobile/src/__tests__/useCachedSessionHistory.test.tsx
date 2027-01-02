@@ -6,10 +6,11 @@ import type { HistoryViewPage, HistoryViewSnapshot } from '@cindy/maker-shared/m
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { cacheSessionMessages, clearCachedSessionMessages } from '@/session/mobileSessionMessageCache';
-import { clearHistoryDisk, historyDiskAuthority, prefetchHistoryDiskIndex, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, prefetchHistoryDiskIndex, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { clearRemoteHistoryViews, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { forgetCachedSessionHistory, useCachedSessionHistory } from '@/session/useCachedSessionHistory';
-import type { RemoteMessage } from '@/session/types';
+import type { RemoteMessage, RemoteSession } from '@/session/types';
 
 const state = vi.hoisted(() => ({
   userId: 'user-1',
@@ -191,5 +192,38 @@ describe('useCachedSessionHistory', () => {
       root.render(<Probe deviceId="device-a" sessionId="s1" enabled={false} />);
     });
     expect(container.textContent).toBe('miss');
+  });
+  it.each(['device removal', 'task deletion'] as const)('does not write a mounted history view back to disk after %s', async (removal) => {
+    const page: HistoryViewPage<RemoteMessage> = {
+      version: 1,
+      items: [{ type: 'messages', key: 'm1', messages: [makeMessage('m1')] }],
+      hasMore: false,
+      nextCursor: null,
+    };
+    const reader = {
+      readHistoryView: vi.fn(async () => page),
+      readWorkDetails: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+      setHistoryExpanded: vi.fn(async () => undefined),
+    };
+    const session = { id: 's1', status: 'active' } as RemoteSession;
+    if (removal === 'task deletion') remoteSessionStore.setDeviceSessions('device-a', 'Mac', [session]);
+    const entry = getRemoteHistoryView('device-a', 's1', reader);
+    const release = mountRemoteHistoryView(entry, reader, true);
+    try {
+      await entry.view.refresh();
+      expect(entry.view.getSnapshot().ready).toBe(true);
+      const persisted = () => [...state.diskFiles.keys()].filter(key => key !== 'history-views-v1/index.json');
+      await vi.waitFor(() => expect(persisted()).not.toEqual([]), { timeout: 5000 });
+
+      if (removal === 'device removal') remoteSessionStore.removeDevice('device-a');
+      else remoteSessionStore.applySessionPatch('device-a', 's1', { status: 'deleted' });
+      await flushParkedHistoryDiskWrites();
+      await clearHistoryDisk('device-b', 'unrelated');
+
+      expect(persisted()).toEqual([]);
+    } finally {
+      release();
+      remoteSessionStore.clear();
+    }
   });
 });

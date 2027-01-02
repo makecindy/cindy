@@ -1971,6 +1971,7 @@ function createChatServer(
           else {
             const readChanges = new Map<string, unknown[]>();
             const roomUpdates = new Map<string, { dissolved: boolean; archived?: boolean }>();
+            const ownDepartures = new Map<string, boolean>();
             for (const change of event.changes ?? []) {
               if (change.type === 'work.available' && Array.isArray(change.data?.work)) {
                 const targets: string[] = [];
@@ -2012,6 +2013,9 @@ function createChatServer(
                     if (changeState !== 'left') kickedAt.set(change.entityId, next);
                     void cleanupDetachedRoom(change.entityId, 'left');
                   } else if (changeState === 'joined' || changeState === 'join') noteRoomTouched(change.entityId);
+                } else if (typeof change.entityId === 'string' && changeActorId === undefined && event.scope === `actor:${selfId}`) {
+                  if (['left', 'removed', 'banned'].includes(String(changeState ?? ''))) ownDepartures.set(change.entityId, true);
+                  else if (changeState === 'joined') ownDepartures.set(change.entityId, false);
                 }
                 membershipChanged(change.entityId);
               }
@@ -2020,6 +2024,10 @@ function createChatServer(
                 const reads = readChanges.get(change.entityId) ?? [];
                 reads.push(change.data); readChanges.set(change.entityId, reads);
               }
+            }
+            for (const [roomId, departed] of ownDepartures) if (!departed) noteRoomTouched(roomId);
+            if ([...ownDepartures].some(([roomId, departed]) => departed && personalList.hidden(roomId))) {
+              void (reconcileInFlight ?? Promise.resolve()).then(() => reconcileRoomsOnSync());
             }
             for (const [roomId, state] of roomUpdates) {
               if (state.dissolved) void cleanupDetachedRoom(roomId, 'dissolved');

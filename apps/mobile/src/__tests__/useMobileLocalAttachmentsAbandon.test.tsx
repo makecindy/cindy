@@ -657,7 +657,7 @@ it.each([
   runtime.pickDocument.mockRejectedValueOnce(error);
   await act(async () => { await harness.first.addDocument(); });
   expect(harness.options.onError).toHaveBeenLastCalledWith(message);
-  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'file', stage: 'composer' });
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'file', stage: 'composer', at: { phase: 'source' } });
   expect(harness.latest().pendingUploads).toHaveLength(0);
 });
 
@@ -675,7 +675,7 @@ it.each(['library', 'camera'] as const)('keeps image picker paths out of the com
   }
   await act(async () => { await harness.first.addImages(source); });
   expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
-  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'image', stage: 'composer' });
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'image', stage: 'composer', at: { phase: 'source' } });
   expect(harness.latest().pendingUploads).toHaveLength(0);
 });
 
@@ -689,7 +689,7 @@ it('maps image picker copy failures without dropping localized picker errors', a
   runtime.pickLibrary.mockRejectedValueOnce(copyError);
   await act(async () => { await harness.first.addImages('library'); });
   expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.copyFailed');
-  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error: copyError, uploadKind: 'image', stage: 'composer' });
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error: copyError, uploadKind: 'image', stage: 'composer', at: { phase: 'source' } });
   runtime.recordFailure.mockReset();
   runtime.pickLibrary.mockRejectedValueOnce(new Error(i18n.t('composer.upload.noImageRead')));
   await act(async () => { await harness.first.addImages('library'); });
