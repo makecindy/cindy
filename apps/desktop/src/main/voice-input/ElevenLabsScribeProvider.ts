@@ -65,7 +65,6 @@ export class ElevenLabsScribeProvider implements AsrProvider {
   private uncommittedAudioMs = 0;
   private stableResolvers: Array<(text: string | undefined) => void> = [];
   private recoveryPromise?: Promise<void>;
-  private replayPending = false;
   private stopRequested = false;
   private startResolve?: () => void;
   private startReject?: (error: Error) => void;
@@ -200,7 +199,7 @@ export class ElevenLabsScribeProvider implements AsrProvider {
   appendAudio(chunk: ArrayBuffer, trace?: AudioTrace): void {
     const pcm = Buffer.from(chunk);
     const durationMs = trace?.durationMs ?? estimatePcm16kDurationMs(chunk.byteLength);
-    if (!this.connected || !this.socket || this.replayPending) {
+    if (!this.connected || !this.socket) {
       if (this.socket || this.recoveryPromise) this.addUncommittedAudio(pcm, durationMs);
       return;
     }
@@ -295,12 +294,7 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     this.teardownSocketForReconnect();
     this.sendTail = Promise.resolve();
     this.recoveryPartialPrefix = partialPrefix;
-    this.replayPending = true;
-    try {
-      await this.openSocket();
-    } finally {
-      this.replayPending = false;
-    }
+    await this.openSocket();
     if (this.stopRequested) {
       this.teardownSocketForReconnect();
       return;
