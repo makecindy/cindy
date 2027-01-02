@@ -1441,7 +1441,15 @@ interface ActiveBackgroundCheckout {
   done: Promise<void>;
 }
 
+interface ActiveBackgroundCheckoutRetry {
+  path: string;
+  done: Promise<void>;
+  outcome: 'pending' | 'succeeded' | 'failed' | 'aborted';
+  error?: unknown;
+}
+
 const activeBackgroundCheckouts = new Map<string, ActiveBackgroundCheckout>();
+const activeBackgroundCheckoutRetries = new Map<string, ActiveBackgroundCheckoutRetry>();
 
 function createAbortError(reason?: unknown): Error {
   if (reason instanceof Error) return reason;
@@ -1450,12 +1458,33 @@ function createAbortError(reason?: unknown): Error {
   return err;
 }
 
+async function awaitWithAbortSignal(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    await promise;
+    return;
+  }
+  if (signal.aborted) throw createAbortError(signal.reason);
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(createAbortError(signal.reason));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export function hasActiveBackgroundCheckout(sessionId: string): boolean {
-  return activeBackgroundCheckouts.has(sessionId);
+  return activeBackgroundCheckouts.has(sessionId) || activeBackgroundCheckoutRetries.has(sessionId);
 }
 
 export async function awaitBackgroundCheckout(sessionId: string): Promise<void> {
   await activeBackgroundCheckouts.get(sessionId)?.done;
+  await activeBackgroundCheckoutRetries.get(sessionId)?.done;
 }
 
 async function retryBackgroundCheckout(
@@ -1545,25 +1574,82 @@ export async function ensureBackgroundCheckoutReady(
   signal?: AbortSignal,
   readOptions: { assertWriteAllowed?: () => void; localTurnDir?: string } = {},
 ): Promise<void> {
-  if (signal?.aborted) throw createAbortError(signal.reason);
-  const active = activeBackgroundCheckouts.get(sessionId);
-  const meta = active ? null : readAfterWait(sessionId, readOptions);
-  if (readOptions.localTurnDir) {
-    const root = pathKey(active?.path ?? meta?.path);
-    if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) {
-      await awaitActiveWorktreeBaseRefresh({ workDir: readOptions.localTurnDir }, signal);
+  for (;;) {
+    if (signal?.aborted) throw createAbortError(signal.reason);
+    const active = activeBackgroundCheckouts.get(sessionId);
+    if (active) {
+      if (readOptions.localTurnDir) {
+        const root = pathKey(active.path);
+        if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) {
+          await awaitActiveWorktreeBaseRefresh({ workDir: readOptions.localTurnDir }, signal);
+          return;
+        }
+      }
+      await awaitWithAbortSignal(active.promise, signal);
+      await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? active.path }, signal);
       return;
     }
-  }
-  if (!active) {
+    const inFlightRetry = activeBackgroundCheckoutRetries.get(sessionId);
+    if (inFlightRetry) {
+      if (readOptions.localTurnDir) {
+        const root = pathKey(inFlightRetry.path);
+        if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) {
+          await awaitActiveWorktreeBaseRefresh({ workDir: readOptions.localTurnDir }, signal);
+          return;
+        }
+      }
+      await awaitWithAbortSignal(inFlightRetry.done, signal);
+      if (inFlightRetry.outcome === 'failed') {
+        const latestMeta = readAfterWait(sessionId, readOptions);
+        if (inFlightRetry.error instanceof GitExecError) throw inFlightRetry.error;
+        const latestFailure = getBackgroundCheckoutFailure(sessionId);
+        if (latestFailure) throw latestFailure;
+        if (latestMeta?.backgroundCheckoutPending) {
+          throw new Error(
+            `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
+          );
+        }
+        await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? latestMeta?.path }, signal);
+        return;
+      }
+      continue;
+    }
+    const meta = readAfterWait(sessionId, readOptions);
+    if (readOptions.localTurnDir) {
+      const root = pathKey(meta?.path);
+      if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) {
+        await awaitActiveWorktreeBaseRefresh({ workDir: readOptions.localTurnDir }, signal);
+        return;
+      }
+    }
     const priorFailure = getBackgroundCheckoutFailure(sessionId);
     if (meta?.backgroundCheckoutPending && meta.sessionId === sessionId
-      && (canRetryLongPathCheckout(meta, priorFailure) || canRevalidateCheckoutTimeout(meta, priorFailure))
-      && await retryBackgroundCheckout(meta, signal, readOptions)) {
-      await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? meta.path }, signal);
-      return;
+      && (canRetryLongPathCheckout(meta, priorFailure) || canRevalidateCheckoutTimeout(meta, priorFailure))) {
+      const entry: ActiveBackgroundCheckoutRetry = {
+        path: meta.path,
+        done: Promise.resolve(),
+        outcome: 'pending',
+      };
+      const run = retryBackgroundCheckout(meta, signal, readOptions);
+      const finishRetry = (outcome: ActiveBackgroundCheckoutRetry['outcome'], error?: unknown) => {
+        entry.outcome = outcome;
+        entry.error = error;
+        if (activeBackgroundCheckoutRetries.get(sessionId) === entry) {
+          activeBackgroundCheckoutRetries.delete(sessionId);
+        }
+      };
+      entry.done = run.then(
+        (restored) => finishRetry(restored ? 'succeeded' : 'failed'),
+        (error) => finishRetry(signal?.aborted ? 'aborted' : 'failed', error),
+      );
+      activeBackgroundCheckoutRetries.set(sessionId, entry);
+      if (await run) {
+        await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? meta.path }, signal);
+        return;
+      }
     }
-    if (priorFailure) throw priorFailure;
+    const currentFailure = getBackgroundCheckoutFailure(sessionId);
+    if (currentFailure) throw currentFailure;
     if (meta?.backgroundCheckoutPending) {
       throw new Error(
         `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
@@ -1572,24 +1658,6 @@ export async function ensureBackgroundCheckoutReady(
     await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? meta?.path }, signal);
     return;
   }
-  if (!signal) {
-    await active.promise;
-    await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? active.path }, signal);
-    return;
-  }
-  let onAbort: (() => void) | undefined;
-  try {
-    await Promise.race([
-      active.promise,
-      new Promise<never>((_, reject) => {
-        onAbort = () => reject(createAbortError(signal.reason));
-        signal.addEventListener('abort', onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort);
-  }
-  await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? active.path }, signal);
 }
 
 export async function ensureLocalTurnCheckoutReady(
@@ -1617,6 +1685,7 @@ export async function ensureLocalTurnCheckoutReady(
 
 export function _resetInMemoryBackgroundCheckoutStateForTests(): void {
   activeBackgroundCheckouts.clear();
+  activeBackgroundCheckoutRetries.clear();
   _clearAllBackgroundCheckoutFailuresForTests();
 }
 
@@ -2642,7 +2711,6 @@ export async function removeWorktreeForSession(
   sessionId: string,
   options: RemoveWorktreeOptions = {},
 ): Promise<void> {
-  await awaitBackgroundCheckout(sessionId);
   if (!options.preserveDirty && !options.canRemove) {
     options = { ...options, preserveDirty: true, canRemove: async () => {
       try {
@@ -2652,8 +2720,19 @@ export async function removeWorktreeForSession(
       } catch { return false; }
     } };
   }
-  const prepared = store.get(sessionId);
-  if (prepared && (!options.canRemove || await options.canRemove())) await removeWorktreeDependencyPrep(prepared.path);
+  const cancelDependencyPrep = async () => {
+    const prepared = store.get(sessionId);
+    if (prepared && (!options.canRemove || await options.canRemove())) {
+      await removeWorktreeDependencyPrep(prepared.path);
+    }
+  };
+  await cancelDependencyPrep();
+  const activeCheckout = activeBackgroundCheckouts.get(sessionId);
+  if (activeCheckout) {
+    await activeCheckout.done;
+    await cancelDependencyPrep();
+  }
+  await awaitBackgroundCheckout(sessionId);
   if (!options.preserveDirty && !store.get(sessionId)?.pendingCommit) {
     const meta = store.get(sessionId);
     if (!meta) return;

@@ -6,9 +6,28 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WorktreeMeta } from '../worktree/types';
 
-const state = vi.hoisted(() => ({ root: '', registry: new Map<string, WorktreeMeta>() }));
+const state = vi.hoisted(() => ({
+  root: '',
+  registry: new Map<string, WorktreeMeta>(),
+  sessionStatus: undefined as string | undefined,
+}));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.root, getAppDataDir: () => state.root }));
-vi.mock('../localDb/client/current', () => ({ getDbClient: () => ({ readLocalWorktreeReferences: async () => [] }) }));
+vi.mock('../localDb/client/current', () => ({
+  getDbClient: () => ({ readLocalWorktreeReferences: async () => [] }),
+  getCurrentDbClientSnapshot: () => ({
+    client: {
+      drizzle: {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => (state.sessionStatus ? [{ status: state.sessionStatus }] : []),
+            }),
+          }),
+        }),
+      },
+    },
+  }),
+}));
 vi.mock('../worktree/worktreeStore', () => ({
   get: (id: string) => state.registry.get(id) ?? null,
   getForRead: (id: string) => state.registry.get(id) ?? null,
@@ -18,12 +37,17 @@ vi.mock('../worktree/worktreeStore', () => ({
   set: async (id: string, meta: WorktreeMeta, guard?: () => void) => { guard?.(); state.registry.set(id, meta); },
 }));
 
+import * as appSessionState from '../appSessionState';
 import { configureWorktreeManagerPorts } from '../worktree/WorktreeManagerPorts';
 import {
   _resetInMemoryBackgroundCheckoutStateForTests, awaitBackgroundCheckout, createWorktree,
-  ensureBackgroundCheckoutReady, ensureLocalTurnCheckoutReady,
+  ensureBackgroundCheckoutReady, ensureLocalTurnCheckoutReady, hasActiveBackgroundCheckout,
+  removeWorktreeForSession,
 } from '../worktree/WorktreeManager';
 import { getBackgroundCheckoutFailure, recordBackgroundCheckoutFailure } from '../worktree/backgroundCheckoutFailure';
+import {
+  _resetWorktreeDependencyPrepForTests, scheduleWorktreeDependencyPrep,
+} from '../worktree/dependencyPrepCore';
 import * as commands from '../worktree/gitExec';
 import * as store from '../worktree/worktreeStore';
 import * as leases from '../worktree/runtimeLeases';
@@ -57,9 +81,11 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await _resetWorktreeDependencyPrepForTests();
   await awaitBackgroundCheckout(sessionId);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  state.sessionStatus = undefined;
   state.registry.clear();
   _resetInMemoryBackgroundCheckoutStateForTests();
   await fs.rm(state.root, { recursive: true, force: true });
@@ -414,4 +440,235 @@ it('rolls back retryBlocked after cancellation so a later retry still recovers',
   await ensureBackgroundCheckoutReady(sessionId);
   expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
   expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});
+
+it('waits for an in-flight timeout revalidation instead of failing concurrent callers while retryBlocked is set', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const run = commands.gitExec;
+  let hookCalls = 0;
+  let enteredHook!: () => void;
+  const hookEntered = new Promise<void>(resolve => { enteredHook = resolve; });
+  let releaseHook!: () => void;
+  const hookGate = new Promise<void>(resolve => { releaseHook = resolve; });
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    if (args[0] === 'hook') {
+      hookCalls += 1;
+      enteredHook();
+      await hookGate;
+    }
+    return run(args, cwd, options);
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId);
+  await hookEntered;
+  expect(state.registry.get(sessionId)?.checkoutTimeoutRecovery?.retryBlocked).toBe(true);
+
+  const second = ensureBackgroundCheckoutReady(sessionId);
+  releaseHook();
+  await Promise.all([first, second]);
+  expect(hookCalls).toBe(1);
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});
+
+it('allows a waiting concurrent caller to recover after the first caller aborts mid-revalidation', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const controller1 = new AbortController();
+  const run = commands.gitExec;
+  let enteredFirst = false;
+  let entered!: () => void;
+  const firstEntered = new Promise<void>(resolve => { entered = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    const result = await run(args, cwd, options);
+    if (!enteredFirst && args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+      enteredFirst = true;
+      entered();
+      await gate;
+      controller1.abort(new Error('cancelled-first'));
+    }
+    return result;
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId, controller1.signal);
+  await firstEntered;
+  expect(state.registry.get(sessionId)?.checkoutTimeoutRecovery?.retryBlocked).toBe(true);
+
+  const second = ensureBackgroundCheckoutReady(sessionId);
+  release();
+  await expect(first).rejects.toThrow('cancelled-first');
+  await expect(second).resolves.toBeUndefined();
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});
+
+it('does not fail a concurrent caller between clearing backgroundCheckoutPending and clearing priorFailure', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const setMeta = store.set;
+  let publishedClear!: () => void;
+  const clearPublished = new Promise<void>(resolve => { publishedClear = resolve; });
+  let releaseClear!: () => void;
+  const clearGate = new Promise<void>(resolve => { releaseClear = resolve; });
+  vi.spyOn(store, 'set').mockImplementation(async (id, meta, guard, options) => {
+    await setMeta(id, meta, guard, options);
+    if (!meta.backgroundCheckoutPending) {
+      publishedClear();
+      await clearGate;
+    }
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId);
+  await clearPublished;
+  expect(state.registry.get(sessionId)?.backgroundCheckoutPending).toBeUndefined();
+
+  const second = ensureBackgroundCheckoutReady(sessionId);
+  releaseClear();
+  await Promise.all([first, second]);
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+});
+
+it('lets a waiting concurrent caller abort independently without cancelling the active revalidation', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const run = commands.gitExec;
+  let enteredHook!: () => void;
+  const hookEntered = new Promise<void>(resolve => { enteredHook = resolve; });
+  let releaseHook!: () => void;
+  const hookGate = new Promise<void>(resolve => { releaseHook = resolve; });
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    if (args[0] === 'hook') {
+      enteredHook();
+      await hookGate;
+    }
+    return run(args, cwd, options);
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId);
+  await hookEntered;
+
+  const controller2 = new AbortController();
+  const second = ensureBackgroundCheckoutReady(sessionId, controller2.signal);
+  controller2.abort(new Error('cancelled-waiter'));
+  await expect(second).rejects.toThrow('cancelled-waiter');
+
+  releaseHook();
+  await expect(first).resolves.toBeUndefined();
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});
+
+it('propagates a failing post-checkout hook error to waiting concurrent callers before cached timeout failure and recovers once fixed', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  const hookPath = path.join(repo, '.git', 'hooks', 'post-checkout');
+  await fs.writeFile(hookPath, '#!/bin/sh\necho "post-checkout-failed" >&2\nexit 1\n', { mode: 0o755 });
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const run = commands.gitExec;
+  let hookCalls = 0;
+  let enteredHook!: () => void;
+  const hookEntered = new Promise<void>(resolve => { enteredHook = resolve; });
+  let releaseHook!: () => void;
+  const hookGate = new Promise<void>(resolve => { releaseHook = resolve; });
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    if (args[0] === 'hook') {
+      hookCalls += 1;
+      if (hookCalls === 1) {
+        enteredHook();
+        await hookGate;
+      }
+    }
+    return run(args, cwd, options);
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId);
+  await hookEntered;
+  expect(state.registry.get(sessionId)?.checkoutTimeoutRecovery?.retryBlocked).toBe(true);
+
+  const second = ensureBackgroundCheckoutReady(sessionId);
+  const settled = Promise.allSettled([first, second]);
+  releaseHook();
+  const [firstResult, secondResult] = await settled;
+
+  expect(firstResult.status).toBe('rejected');
+  expect(secondResult.status).toBe('rejected');
+  if (firstResult.status === 'rejected' && secondResult.status === 'rejected') {
+    expect(firstResult.reason).toBeInstanceOf(commands.GitExecError);
+    expect(secondResult.reason).toBeInstanceOf(commands.GitExecError);
+    expect(firstResult.reason).toMatchObject({ timedOut: false, exitCode: 1 });
+    expect(secondResult.reason).toMatchObject({ timedOut: false, exitCode: 1 });
+    expect((firstResult.reason as commands.GitExecError).stderr).toContain('post-checkout-failed');
+    expect((secondResult.reason as commands.GitExecError).stderr).toContain('post-checkout-failed');
+  }
+  expect(hookCalls).toBe(1);
+  expect(state.registry.get(sessionId)?.backgroundCheckoutPending).toBe(true);
+  expect(state.registry.get(sessionId)?.checkoutTimeoutRecovery?.retryBlocked).toBeUndefined();
+
+  await fs.writeFile(hookPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await ensureBackgroundCheckoutReady(sessionId);
+  expect(hookCalls).toBe(2);
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});
+
+it('cancels dependency-prep owned checkout retry before awaiting it during worktree removal', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  const meta = {
+    ...state.registry.get(sessionId)!,
+    checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' as const },
+  };
+  state.registry.set(sessionId, meta);
+  state.sessionStatus = 'active';
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  vi.spyOn(appSessionState, 'getActiveDataOwnerPushStamp').mockReturnValue({ dataOwnerId: 'fixture-owner', ownerGeneration: 1 });
+  const recycled = vi.fn(async () => {});
+  configureWorktreeManagerPorts({
+    withPrecreatedSessionOperationLock: async (_id, run) => run(),
+    assertPrecreatedSessionNotCancelled: () => {}, sealPrecreatedSessionCancellation: () => {},
+    recycleManagedWorktree: recycled,
+  });
+
+  const run = commands.gitExec;
+  let retryEntered!: () => void;
+  const entered = new Promise<void>(resolve => { retryEntered = resolve; });
+  let retryAborted = false;
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    if (args[0] === 'hook') {
+      retryEntered();
+      await new Promise<never>((_, reject) => {
+        const onAbort = () => {
+          retryAborted = true;
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        };
+        if (options?.signal?.aborted) onAbort();
+        else options?.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+    return run(args, cwd, options);
+  });
+
+  scheduleWorktreeDependencyPrep(meta, (signal) => ensureBackgroundCheckoutReady(sessionId, signal));
+  await entered;
+  expect(hasActiveBackgroundCheckout(sessionId)).toBe(true);
+
+  await removeWorktreeForSession(sessionId, { canRemove: async () => true });
+
+  expect(retryAborted).toBe(true);
+  expect(hasActiveBackgroundCheckout(sessionId)).toBe(false);
+  expect(recycled).toHaveBeenCalledTimes(1);
 });
