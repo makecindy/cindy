@@ -67,7 +67,8 @@ describe('cloneMarketplace', () => {
     );
     expect(calls[0]?.args).toEqual(expect.arrayContaining(['clone']));
     expect(calls[0]?.args).not.toContain('--branch');
-    expect(calls[1]?.args).toEqual(['checkout', '--detach', 'v1.2']);
+    expect(calls[1]?.args).toEqual(['rev-parse', '--verify', '--quiet', 'v1.2^{commit}']);
+    expect(calls[2]?.args).toEqual(['checkout', '--detach', 'abc123']);
   });
 
   it('uses blobless clone + sparse-checkout when sparse paths are given', async () => {
@@ -80,7 +81,48 @@ describe('cloneMarketplace', () => {
     expect(calls[0]?.args).toContain('--filter=blob:none');
     expect(calls[0]?.args).toContain('--no-checkout');
     expect(calls[1]?.args).toEqual(['sparse-checkout', 'set', '--', 'plugins/a', 'plugins/b']);
-    expect(calls[2]?.args).toEqual(['checkout', '--detach', 'main']);
+    expect(calls[2]?.args).toEqual(['rev-parse', '--verify', '--quiet', 'main^{commit}']);
+    expect(calls[3]?.args).toEqual(['checkout', '--detach', 'abc123']);
+  });
+
+  it('resolves non-default remote branch short names via refs/remotes/origin when direct rev-parse misses', async () => {
+    const { executor, calls } = fakeExecutor((args) => {
+      if (args[0] === 'rev-parse' && args[3] === 'dev^{commit}') {
+        throw new Error('unknown revision');
+      }
+      if (args[0] === 'rev-parse' && args[3] === 'refs/remotes/origin/dev^{commit}') {
+        return { stdout: 'deadbeef\n' };
+      }
+      return { stdout: 'deadbeef\n' };
+    });
+    const revision = await cloneMarketplace(
+      { url: 'https://x.test/r.git', ref: 'dev', sparsePaths: ['plugins/a'] },
+      destPath(),
+      executor,
+    );
+    expect(revision).toBe('deadbeef');
+    expect(calls.map((call) => call.args)).toContainEqual([
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      'refs/remotes/origin/dev^{commit}',
+    ]);
+    expect(calls.map((call) => call.args)).toContainEqual(['checkout', '--detach', 'deadbeef']);
+  });
+
+  it('does not fall back to origin/<ref> when detached checkout itself fails after direct resolution', async () => {
+    const { executor, calls } = fakeExecutor((args) => {
+      if (args[0] === 'checkout') {
+        throw Object.assign(new Error('checkout failed'), { stderr: 'fatal: unable to read tree' });
+      }
+      return { stdout: 'abc123\n' };
+    });
+    await expect(
+      cloneMarketplace({ url: 'https://x.test/r.git', ref: 'main', sparsePaths: [] }, destPath(), executor),
+    ).rejects.toMatchObject({ code: 'MARKET_CLONE_FAILED' });
+    expect(
+      calls.some((call) => call.args[0] === 'rev-parse' && String(call.args[3]).startsWith('refs/remotes/origin/')),
+    ).toBe(false);
   });
 
   it('checks out the default branch for sparse clones without an explicit ref', async () => {
