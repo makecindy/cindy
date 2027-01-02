@@ -195,6 +195,26 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopRenderer.git_integration, false);
 	assert.equal(desktopRenderer.verify_deep_history, false);
 	assert.equal(desktopRenderer.runner_full, false);
+	assert.equal(desktopRenderer.perf_renderer_bundle, true);
+	assert.equal(desktopRenderer.perf_long_session_memory, true);
+	assert.equal(desktopRenderer.perf_transfer_baseline, false);
+	for (const file of [
+		"apps/desktop/src/shared/ghost.ts",
+		"apps/desktop/src/shared/forwardedRequest.ts",
+		"apps/desktop/src/shared/locale.ts",
+	]) {
+		assert.equal(classifyCiChanges([file]).perf_renderer_bundle, true, file);
+	}
+
+	const desktopMainTestPerf = classifyCiChanges(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]);
+	assert.equal(desktopMainTestPerf.perf_renderer_bundle, false);
+	assert.equal(desktopMainTestPerf.perf_long_session_memory, false);
+	assert.equal(desktopMainTestPerf.perf_transfer_baseline, false);
+
+	const longSessionTest = classifyCiChanges(["apps/desktop/src/renderer/__tests__/localHistoryViewUserEcho.test.ts"]);
+	assert.equal(longSessionTest.perf_long_session_memory, true);
+	assert.equal(longSessionTest.perf_renderer_bundle, false);
+	assert.equal(longSessionTest.perf_transfer_baseline, false);
 
 	const desktopToMobile = classifyCiChanges(["apps/desktop/src/renderer/components/sidebar/VendorIcon.tsx"]);
 	assert.equal(desktopToMobile.desktop_unit_mode, "scoped");
@@ -208,6 +228,19 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopDeviceLink.host, true);
 	assert.equal(desktopDeviceLink.device_link_smoke, true);
 	assert.equal(desktopDeviceLink.git_integration, true);
+	assert.equal(desktopDeviceLink.perf_transfer_baseline, true);
+	assert.equal(desktopDeviceLink.perf_renderer_bundle, false);
+
+	const sharedTransferPayload = classifyCiChanges(["apps/desktop/src/shared/toolResultPersistCap.ts"]);
+	assert.equal(sharedTransferPayload.perf_transfer_baseline, true);
+
+	for (const file of [
+		"apps/desktop/src/main/localDb/mapper.ts",
+		"apps/desktop/src/main/localDb/latestMessageText.ts",
+		"apps/desktop/src/main/localDb/sessionQueries.ts",
+	]) {
+		assert.equal(classifyCiChanges([file]).perf_transfer_baseline, true, file);
+	}
 
 	const rendererToHost = classifyCiChanges(["apps/desktop/src/renderer/lib/userPreferences.types.ts"]);
 	assert.equal(rendererToHost.desktop_unit_mode, "scoped");

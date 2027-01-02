@@ -308,105 +308,134 @@ export async function startBaselineHost(options: {
   }
 
   setRemoteBotSessionLookup(readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch);
-  await writeDeviceLinkSetting('remoteControlEnabled', true);
-  if (hostWeakNetState) await writeDeviceLinkSetting('remoteDesktopEnabled', true);
-  const client = new DeviceLinkClient({
-    getWsUrl: () => options.wsUrl,
-    getToken: async () => options.credential,
-    authorizationScheme: 'CindyRelay',
-    getHello: () => ({
-      capabilities: [SHARED_TASK_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY],
-      deviceName: 'Baseline host',
-      platform: 'darwin',
-      appVersion: '0.0.0-baseline',
-      remoteControlEnabled: true,
-      busy: false,
-    }),
-    transferCodec: desktopTransferCodec,
-    peerResetReadRetry: true,
-    timing: { ...QUIET_TIMING, ...options.timing },
-    logger: quietLogger,
-    createWebSocket: (url, headers) => options.meter.tap(
-      new WebSocket(url, { headers, ...pmdOption(readHarnessSwitches().pmdHost) }), 'host'),
-  });
-  const unbind = dispatch.wireInboundDispatch(client);
-  const offStatus = client.onStatusChange((status) => {
-    if (status !== 'online') {
-      dispatch.deactivateAllControllers('relay-disconnected');
-      clearControllerPlatforms();
-    } else {
-      dispatch.flushMakerEventBatchesOnReconnect();
-      dispatch.flushRemoteInvokeResultOutboxOnReconnect();
-    }
-  });
-  const offlineEvents = new Map<string, number>();
-  const offPresence = client.onPresenceChanged((presence) => {
-    if (presence.online === false) offlineEvents.set(presence.deviceId, (offlineEvents.get(presence.deviceId) ?? 0) + 1);
-    if (presence.online) {
-      setControllerPlatform(presence.deviceId, presence.platform ?? null);
-      if (presence.deviceName) dispatch.setControllerDisplayName(presence.deviceId, presence.deviceName);
-    } else {
-      setControllerPlatform(presence.deviceId, null);
-      dispatch.handleControllerOffline(presence.deviceId);
-    }
-  });
-  client.start();
-  const broadcast = (channel: string, payload: unknown) => {
-    const scope = captureDataOwnerBroadcastScope();
-    tapWindowBroadcast(channel, payload, scope.ownerStamp);
-  };
-  return {
-    client,
-    deviceId: options.deviceId,
-    setRunning(sessionId, running) {
-      if (running) runningSessions.add(sessionId);
-      else runningSessions.delete(sessionId);
-    },
-    broadcast,
-    makerEvent(sessionId, event, persistId) {
-      broadcast(MAKER_PUSH.EVENT, { sessionId, event, ...(persistId ? { persistId } : {}) });
-    },
-    async persist(sessionId, row) {
-      return createMessage(sessionId, {
-        clientId: row.clientId,
-        role: row.role,
-        content: row.content,
-        ...(row.toolUseId ? { toolUseId: row.toolUseId } : {}),
-        ...(row.agentMeta ? { agentMeta: row.agentMeta as never } : {}),
-        agentKind: 'cc',
-        createdAt: row.createdAt,
-      });
-    },
-    patchSession(sessionId, patch) {
-      broadcast('local-db:sessions:patched', { sessionId, patch });
-    },
-    noteToolName(toolUseId, toolName) {
-      toolNames.set(toolUseId, toolName);
-    },
-    mutateWeakNet(step) {
-      if (!hostWeakNetState) return;
-      hostWeakNetState.scheduleIndex = mutateScheduleSidebarIndex(hostWeakNetState.scheduleIndex, step);
-      hostWeakNetState.composerPlugins = mutateComposerPlugins(hostWeakNetState.composerPlugins, step);
-      hostWeakNetState.remoteResources = mutateRemoteResources(hostWeakNetState.remoteResources, step);
-    },
-    peerOfflineCount: (deviceId) => offlineEvents.get(deviceId) ?? 0,
-    async close() {
-      if (patchedRemoteDesktop) {
-        remoteDesktop.request = originalRemoteDesktopRequest;
-        await writeDeviceLinkSetting('remoteDesktopEnabled', false);
+  let client: DeviceLinkClient | null = null;
+  let offStatus: (() => void) | undefined;
+  let offPresence: (() => void) | undefined;
+  let unbind: (() => void) | undefined;
+  let closed = false;
+  const close = async (disableRemoteDesktop: boolean) => {
+    if (closed) return;
+    closed = true;
+    if (patchedRemoteDesktop) remoteDesktop.request = originalRemoteDesktopRequest;
+    try {
+      if (disableRemoteDesktop && patchedRemoteDesktop) await writeDeviceLinkSetting('remoteDesktopEnabled', false);
+    } finally {
+      try {
+        if (activeWeakNetState === hostWeakNetState) activeWeakNetState = null;
+        setRemoteBotSessionLookup(null);
+        offStatus?.();
+        offPresence?.();
+        unbind?.();
+        if (client) {
+          dispatch.dropAllControllers(client, 'shutdown');
+          client.stop();
+        }
+        dispatch.__testing.reset();
+        runningSessions.clear();
+        toolNames.clear();
+      } finally {
+        clearCurrentDbClient(dbClient);
+        try {
+          db.close();
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
       }
-      if (activeWeakNetState === hostWeakNetState) activeWeakNetState = null;
-      offStatus();
-      offPresence();
-      unbind();
-      dispatch.dropAllControllers(client, 'shutdown');
-      client.stop();
-      dispatch.__testing.reset();
-      runningSessions.clear();
-      toolNames.clear();
-      clearCurrentDbClient(dbClient);
-      db.close();
-      await rm(dir, { recursive: true, force: true });
-    },
+    }
   };
+
+  try {
+    await writeDeviceLinkSetting('remoteControlEnabled', true);
+    if (hostWeakNetState) await writeDeviceLinkSetting('remoteDesktopEnabled', true);
+    const activeClient = new DeviceLinkClient({
+      getWsUrl: () => options.wsUrl,
+      getToken: async () => options.credential,
+      authorizationScheme: 'CindyRelay',
+      getHello: () => ({
+        capabilities: [SHARED_TASK_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY],
+        deviceName: 'Baseline host',
+        platform: 'darwin',
+        appVersion: '0.0.0-baseline',
+        remoteControlEnabled: true,
+        busy: false,
+      }),
+      transferCodec: desktopTransferCodec,
+      peerResetReadRetry: true,
+      timing: { ...QUIET_TIMING, ...options.timing },
+      logger: quietLogger,
+      createWebSocket: (url, headers) => options.meter.tap(
+        new WebSocket(url, { headers, ...pmdOption(readHarnessSwitches().pmdHost) }), 'host'),
+    });
+    client = activeClient;
+    unbind = dispatch.wireInboundDispatch(activeClient);
+    offStatus = activeClient.onStatusChange((status) => {
+      if (status !== 'online') {
+        dispatch.deactivateAllControllers('relay-disconnected');
+        clearControllerPlatforms();
+      } else {
+        dispatch.flushMakerEventBatchesOnReconnect();
+        dispatch.flushRemoteInvokeResultOutboxOnReconnect();
+      }
+    });
+    const offlineEvents = new Map<string, number>();
+    offPresence = activeClient.onPresenceChanged((presence) => {
+      if (presence.online === false) offlineEvents.set(presence.deviceId, (offlineEvents.get(presence.deviceId) ?? 0) + 1);
+      if (presence.online) {
+        setControllerPlatform(presence.deviceId, presence.platform ?? null);
+        if (presence.deviceName) dispatch.setControllerDisplayName(presence.deviceId, presence.deviceName);
+      } else {
+        setControllerPlatform(presence.deviceId, null);
+        dispatch.handleControllerOffline(presence.deviceId);
+      }
+    });
+    activeClient.start();
+    const broadcast = (channel: string, payload: unknown) => {
+      const scope = captureDataOwnerBroadcastScope();
+      tapWindowBroadcast(channel, payload, scope.ownerStamp);
+    };
+    return {
+      client: activeClient,
+      deviceId: options.deviceId,
+      setRunning(sessionId, running) {
+        if (running) runningSessions.add(sessionId);
+        else runningSessions.delete(sessionId);
+      },
+      broadcast,
+      makerEvent(sessionId, event, persistId) {
+        broadcast(MAKER_PUSH.EVENT, { sessionId, event, ...(persistId ? { persistId } : {}) });
+      },
+      async persist(sessionId, row) {
+        return createMessage(sessionId, {
+          clientId: row.clientId,
+          role: row.role,
+          content: row.content,
+          ...(row.toolUseId ? { toolUseId: row.toolUseId } : {}),
+          ...(row.agentMeta ? { agentMeta: row.agentMeta as never } : {}),
+          agentKind: 'cc',
+          createdAt: row.createdAt,
+        });
+      },
+      patchSession(sessionId, patch) {
+        broadcast('local-db:sessions:patched', { sessionId, patch });
+      },
+      noteToolName(toolUseId, toolName) {
+        toolNames.set(toolUseId, toolName);
+      },
+      mutateWeakNet(step) {
+        if (!hostWeakNetState) return;
+        hostWeakNetState.scheduleIndex = mutateScheduleSidebarIndex(hostWeakNetState.scheduleIndex, step);
+        hostWeakNetState.composerPlugins = mutateComposerPlugins(hostWeakNetState.composerPlugins, step);
+        hostWeakNetState.remoteResources = mutateRemoteResources(hostWeakNetState.remoteResources, step);
+      },
+      peerOfflineCount: (deviceId) => offlineEvents.get(deviceId) ?? 0,
+      close: () => close(true),
+    };
+  } catch (error) {
+    try {
+      await close(false);
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Transfer baseline host initialization and cleanup failed');
+    }
+    throw error;
+  }
 }

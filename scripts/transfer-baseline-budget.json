@@ -1,0 +1,82 @@
+{
+  "description": "Device Link v1 transfer wire-bytes and message count budgets enforced in CI",
+  "scope": "v1",
+  "profiles": {
+    "phone": {
+      "connect": {
+        "upWireBytes": 3700,
+        "downWireBytes": 2250,
+        "downMessages": 8,
+        "downRetransmitFrames": 0
+      },
+      "connect_cold": {
+        "upWireBytes": 3700,
+        "downWireBytes": 2250,
+        "downMessages": 8,
+        "downRetransmitFrames": 0
+      },
+      "open_long_task": {
+        "upWireBytes": 4900,
+        "downWireBytes": 16000,
+        "downMessages": 15,
+        "downRetransmitFrames": 0
+      },
+      "live_turn": {
+        "upWireBytes": 10500,
+        "downWireBytes": 38000,
+        "downMessages": 52,
+        "downRetransmitFrames": 0
+      },
+      "reconnect": {
+        "upWireBytes": 15000,
+        "downWireBytes": 42000,
+        "downMessages": 46,
+        "downRetransmitFrames": 0
+      },
+      "sidebar_refresh": {
+        "upWireBytes": 5600,
+        "downWireBytes": 34000,
+        "downMessages": 17,
+        "downRetransmitFrames": 0
+      }
+    },
+    "desktop": {
+      "connect": {
+        "upWireBytes": 3800,
+        "downWireBytes": 2250,
+        "downMessages": 8,
+        "downRetransmitFrames": 0
+      },
+      "connect_cold": {
+        "upWireBytes": 3800,
+        "downWireBytes": 2250,
+        "downMessages": 8,
+        "downRetransmitFrames": 0
+      },
+      "open_long_task": {
+        "upWireBytes": 8500,
+        "downWireBytes": 24000,
+        "downMessages": 21,
+        "downRetransmitFrames": 0
+      },
+      "live_turn": {
+        "upWireBytes": 11000,
+        "downWireBytes": 38500,
+        "downMessages": 53,
+        "downRetransmitFrames": 0
+      },
+      "reconnect": {
+        "upWireBytes": 14500,
+        "downWireBytes": 39000,
+        "downMessages": 43,
+        "downRetransmitFrames": 0
+      },
+      "sidebar_refresh": {
+        "upWireBytes": 6800,
+        "downWireBytes": 35000,
+        "downMessages": 21,
+        "downRetransmitFrames": 0
+      }
+    }
+  }
+}

@@ -369,6 +369,12 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $HOST_MODE: 'full',
     $HOST_REGRESSIONS_RESULT: 'success',
     $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
+    $PERF_RENDERER_BUNDLE_REQUIRED: 'true',
+    $PERF_RENDERER_BUNDLE_RESULT: 'success',
+    $PERF_LONG_SESSION_MEMORY_REQUIRED: 'true',
+    $PERF_LONG_SESSION_MEMORY_RESULT: 'success',
+    $PERF_TRANSFER_BASELINE_REQUIRED: 'true',
+    $PERF_TRANSFER_BASELINE_RESULT: 'success',
     $HOST_DIRECTION_RESULT: 'success',
   };
   const renderVerify = (overrides) =>
@@ -386,6 +392,9 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
       '$LINUX_MOBILE_UNIT_RESULT',
       '$LINUX_PACKAGES_UNIT_RESULT',
       '$HOST_REGRESSIONS_RESULT',
+      '$PERF_RENDERER_BUNDLE_RESULT',
+      '$PERF_LONG_SESSION_MEMORY_RESULT',
+      '$PERF_TRANSFER_BASELINE_RESULT',
       '$HOST_DIRECTION_RESULT',
     ]) {
       const aggregate = runBash(renderVerify({ [target]: result }));
@@ -562,6 +571,9 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     'linux-packages-unit',
     'host-regressions',
     'host-regressions-targeted',
+    'perf-renderer-bundle',
+    'perf-long-session-memory',
+    'perf-transfer-baseline',
     'host-direction',
   ]);
   const host = workflow.jobs['host-regressions'];
@@ -709,6 +721,12 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $HOST_MODE: 'none',
     $HOST_REGRESSIONS_RESULT: 'skipped',
     $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
+    $PERF_RENDERER_BUNDLE_REQUIRED: 'false',
+    $PERF_RENDERER_BUNDLE_RESULT: 'skipped',
+    $PERF_LONG_SESSION_MEMORY_REQUIRED: 'false',
+    $PERF_LONG_SESSION_MEMORY_RESULT: 'skipped',
+    $PERF_TRANSFER_BASELINE_REQUIRED: 'false',
+    $PERF_TRANSFER_BASELINE_RESULT: 'skipped',
     $HOST_DIRECTION_RESULT: 'success',
   };
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {})).status, 0);
@@ -717,6 +735,28 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   }
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $VERIFY_GUARDS_RESULT: 'failure' })).status, 0);
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $RUNNER_FULL_REQUIRED: 'true', $LINUX_RUNNER_TESTS_RESULT: 'skipped' })).status, 0);
+  for (const [requiredKey, resultKey] of [
+    ['$PERF_RENDERER_BUNDLE_REQUIRED', '$PERF_RENDERER_BUNDLE_RESULT'],
+    ['$PERF_LONG_SESSION_MEMORY_REQUIRED', '$PERF_LONG_SESSION_MEMORY_RESULT'],
+    ['$PERF_TRANSFER_BASELINE_REQUIRED', '$PERF_TRANSFER_BASELINE_RESULT'],
+  ]) {
+    assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+      [requiredKey]: 'true',
+      [resultKey]: 'success',
+    })).status, 0);
+    assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+      [requiredKey]: 'true',
+      [resultKey]: 'failure',
+    })).status, 0);
+    assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+      [requiredKey]: 'false',
+      [resultKey]: 'skipped',
+    })).status, 0);
+    assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+      [requiredKey]: 'false',
+      [resultKey]: 'failure',
+    })).status, 0);
+  }
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
     $DESKTOP_UNIT_MODE: 'targeted',
     $LINUX_UNIT_SHARDS_RESULT: 'skipped',

@@ -1,0 +1,10 @@
+{
+  "description": "Desktop renderer production bundle size budgets enforced in CI",
+  "budgets": {
+    "entryGzipBytes": 640000,
+    "entryRawBytes": 2200000,
+    "largestJsChunkGzipBytes": 960000,
+    "totalJsGzipBytes": 18000000,
+    "totalCssGzipBytes": 800000
+  }
+}
