@@ -1764,13 +1764,13 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const target = tasks[0];
     const deviceId = getSelfDeviceId();
     const recipientId = authManager.getCurrentUserId();
-    if (!target || !deviceId || !recipientId) return;
+    if (!target || !deviceId || !recipientId || !client) return false;
     const payload = buildSessionNotifyPayload({
       sessionId: target.sessionId, selfDeviceId: deviceId, kind: 'needs-reply',
       title: tasks.length === 1 && target.title.trim() ? target.title : t('chat.interruptedResumeDialog.title'),
       fallbackBody: tCount('chat.interruptedResumeDialog.continueFailed', tasks.length),
     });
-    if (client) sendNotifyToPhones(client, { ...payload, notificationId: id, collapseId: id, recipientId });
+    return sendNotifyToPhones(client, { ...payload, notificationId: id, collapseId: id, recipientId });
   }, async (account, finish) => {
     if (account !== noticeAccount() || client?.getStatus() !== 'online') return;
     const db = getCurrentDbClientSnapshot();

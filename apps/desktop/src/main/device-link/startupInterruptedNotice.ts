@@ -33,34 +33,74 @@ const storage = createOverrideSettingsFile<{ notices: Notice[] }>({
 
 type FinishNotice = (activity: StartupInterruptedActivity, eligible: (task: StartupInterruptedTask) => boolean) => void;
 
+function readStoredNotices(): Notice[] | null {
+  try {
+    return storage.readStrict({ logFailure: true }).notices;
+  } catch {
+    return null;
+  }
+}
+
 export function createStartupInterruptedNotice(
-  send: (id: string, tasks: readonly StartupInterruptedTask[]) => void,
+  send: (id: string, tasks: readonly StartupInterruptedTask[]) => boolean | void,
   refresh: (account: string, finish: FinishNotice) => void | Promise<void>,
-  read = () => storage.read().notices,
+  read: () => Notice[] | null = readStoredNotices,
   save = (notices: Notice[]) => storage.writePatch({ notices }),
   retire = retireMobileNotification,
 ) {
   const boots = new Map<string, { deadline: number; closed: boolean; timer?: ReturnType<typeof setTimeout> }>();
-  function reconcile(activity: StartupInterruptedActivity, eligible?: Parameters<FinishNotice>[1]) {
+  const pendingNotices = new Map<string, Notice[]>();
+  function reconcile(
+    account: string,
+    activity: StartupInterruptedActivity,
+    eligible?: Parameters<FinishNotice>[1],
+    onSent?: () => void,
+  ): boolean {
     const now = Date.now();
     const unresolved = activity.unresolved && new Set(activity.unresolved);
     const stored = read();
-    let dirty = false;
-    const notices = stored.filter(notice => notice.retiredAt === undefined || now - notice.retiredAt < RETENTION_MS).map(notice => {
-      if (!unresolved || notice.retiredAt !== undefined || notice.interruptions.some(key => unresolved.has(key))) return notice;
-      retire(notice.id);
-      dirty = true;
-      return { ...notice, retiredAt: now };
-    });
-    if (dirty || notices.length !== stored.length) save(notices);
-    if (!eligible || notices.length >= MAX_NOTICES) return;
+    if (stored === null) {
+      return Boolean(eligible && !activity.tasks.some(task => eligible(task) && task.interruptions.length > 0));
+    }
+    const storedIds = new Set(stored.map(item => item.id));
+    const pending = (pendingNotices.get(account) ?? []).filter(item => !storedIds.has(item.id));
+    const pendingIds = new Set(pending.map(item => item.id));
+    if (pending.length === 0) pendingNotices.delete(account);
+    const merged = pending.length ? [...stored, ...pending] : stored;
+    let dirty = pending.length > 0;
+    const notices = merged
+      .filter(notice => notice.retiredAt === undefined || now - notice.retiredAt < RETENTION_MS)
+      .map(notice => {
+        if (!unresolved || notice.retiredAt !== undefined || notice.interruptions.some(key => unresolved.has(key))) {
+          return notice;
+        }
+        retire(notice.id);
+        dirty = true;
+        return { ...notice, retiredAt: now };
+      });
+    if (pendingIds.size > 0) {
+      const updatedPending = notices.filter(notice => pendingIds.has(notice.id));
+      if (updatedPending.length > 0) pendingNotices.set(account, updatedPending);
+      else pendingNotices.delete(account);
+    }
+    if (dirty || notices.length !== stored.length) {
+      save(notices);
+      pendingNotices.delete(account);
+    }
+    if (!eligible || notices.length >= MAX_NOTICES) return true;
     const seen = new Set(notices.flatMap(notice => notice.interruptions));
     const unseen = (task: StartupInterruptedTask) => task.interruptions.map(key => JSON.stringify(key)).filter(key => !seen.has(key));
     const tasks = activity.tasks.filter(task => eligible(task) && unseen(task).length);
-    if (!tasks.length) return;
+    if (!tasks.length) return true;
     const id = randomUUID();
-    save([...notices, { id, interruptions: tasks.flatMap(unseen) }]);
-    send(id, tasks);
+    const keys = tasks.flatMap(unseen);
+    if (send(id, tasks) === false) return false;
+    const created: Notice = { id, interruptions: keys };
+    pendingNotices.set(account, [...(pendingNotices.get(account) ?? []), created]);
+    onSent?.();
+    save([...notices, created]);
+    pendingNotices.delete(account);
+    return true;
   }
   return {
     online(account: string | null = '') {
@@ -69,7 +109,7 @@ export function createStartupInterruptedNotice(
       const timer = setTimeout(() => {
         boot.closed = true;
         void Promise.resolve().then(() => refresh(account, (activity, eligible) => {
-          if (activity.unresolved !== null && Date.now() < boot.deadline + NOTICE_READ_TIMEOUT_MS) reconcile(activity, eligible);
+          if (activity.unresolved !== null && Date.now() < boot.deadline + NOTICE_READ_TIMEOUT_MS) reconcile(account, activity, eligible);
         })).catch(() => undefined);
       }, NOTICE_WINDOW_MS);
       timer.unref?.();
@@ -80,8 +120,14 @@ export function createStartupInterruptedNotice(
       const boot = boots.get(account);
       if (!boot) return;
       const ready = !boot.closed && Date.now() < boot.deadline && !activity.waiting;
-      if (ready) { boot.closed = true; clearTimeout(boot.timer); }
-      reconcile(activity, ready ? eligible : undefined);
+      const closeBoot = () => {
+        if (ready) {
+          boot.closed = true;
+          clearTimeout(boot.timer);
+        }
+      };
+      const settled = reconcile(account, activity, ready ? eligible : undefined, closeBoot);
+      if (ready && settled) closeBoot();
     },
   };
 }

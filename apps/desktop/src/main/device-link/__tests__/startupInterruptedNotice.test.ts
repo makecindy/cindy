@@ -1,13 +1,30 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createStartupInterruptedNotice } from '../startupInterruptedNotice';
 import type { StartupInterruptedActivity, StartupInterruptedTask } from '../taskActivity';
 
+const storageFixture = vi.hoisted(() => ({
+  scope: 'fixture-owner',
+  filePath: 'fixture-notices.json',
+  warn: vi.fn(),
+  info: vi.fn(),
+}));
+
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => 'fixture-owner',
-  ownerScopedUserDataPath: () => 'fixture-notices.json',
+  activeOwnerScopeKey: () => storageFixture.scope,
+  ownerScopedUserDataPath: () => storageFixture.filePath,
+}));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({
+    info: storageFixture.info,
+    warn: storageFixture.warn,
+    debug: vi.fn(),
+    error: vi.fn(),
+  }),
 }));
 vi.mock('../notificationDismissalHost.js', () => ({ retireMobileNotification: vi.fn() }));
-vi.mock('../../maker-host/override-settings-file.js', () => ({ createOverrideSettingsFile: vi.fn() }));
 
 afterEach(() => vi.useRealTimers());
 
@@ -224,4 +241,157 @@ it('keeps the interruption notice unchanged when a startup question is also wait
   notice.online();
   notice.update({ ...activity([broken]), awaitingAnswer: [task('asked', 'asked:1')] }, allowed);
   expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(String), [broken]);
+});
+
+it('does not persist a notice or close the boot window when sending to phones returns false', () => {
+  const { send, make } = harness();
+  send.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const notice = make();
+  const broken = task('broken', 'broken:1');
+  notice.online();
+  notice.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(1);
+
+  notice.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(2);
+
+  const nextBoot = make();
+  nextBoot.online();
+  nextBoot.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('retains a pending notice when persisting fails after send, retries save on recovery, and still retires it', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const send = vi.fn((_id: string, _tasks: readonly StartupInterruptedTask[]) => true);
+  const retire = vi.fn();
+  let stored: ReturnType<NonNullable<Parameters<typeof createStartupInterruptedNotice>[2]>> = [];
+  let failSave = true;
+  const make = () =>
+    createStartupInterruptedNotice(
+      send,
+      vi.fn(),
+      () => stored,
+      next => {
+        if (failSave) throw new Error('disk write failed');
+        stored = next;
+      },
+      retire,
+    );
+  const broken = task('broken-save', 'broken-save:1');
+  const firstBoot = make();
+  firstBoot.online();
+  expect(() => firstBoot.update(activity([broken]), allowed)).toThrow('disk write failed');
+  expect(send).toHaveBeenCalledTimes(1);
+  const sentId = send.mock.calls[0][0];
+  expect(stored).toEqual([]);
+
+  failSave = false;
+  firstBoot.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(stored).toEqual([{ id: sentId, interruptions: [JSON.stringify(['broken-save', 1])] }]);
+  expect(retire).not.toHaveBeenCalled();
+
+  const restarted = make();
+  restarted.online();
+  restarted.update(activity([broken]), allowed);
+  expect(send).toHaveBeenCalledTimes(1);
+  restarted.update(activity([]), allowed);
+  expect(retire).toHaveBeenCalledExactlyOnceWith(sentId);
+
+  const send2 = vi.fn((_id: string, _tasks: readonly StartupInterruptedTask[]) => true);
+  const retire2 = vi.fn();
+  let stored2: ReturnType<NonNullable<Parameters<typeof createStartupInterruptedNotice>[2]>> = [];
+  let failSave2 = true;
+  const directRetire = createStartupInterruptedNotice(
+    send2,
+    vi.fn(),
+    () => stored2,
+    next => {
+      if (failSave2) throw new Error('disk write failed');
+      stored2 = next;
+    },
+    retire2,
+  );
+  const broken2 = task('broken-save-2', 'broken-save-2:1');
+  directRetire.online();
+  expect(() => directRetire.update(activity([broken2]), allowed)).toThrow('disk write failed');
+  const sentId2 = send2.mock.calls[0][0];
+
+  expect(() => directRetire.update(activity([]), allowed)).toThrow('disk write failed');
+  expect(retire2).toHaveBeenCalledExactlyOnceWith(sentId2);
+
+  failSave2 = false;
+  directRetire.update(activity([]), allowed);
+  expect(retire2).toHaveBeenCalledTimes(1);
+  expect(stored2).toEqual([{ id: sentId2, interruptions: [JSON.stringify(['broken-save-2', 1])], retiredAt: 1_000 }]);
+});
+
+it('keeps the boot window open when the persisted notice file is temporarily unreadable and avoids duplicates on recovery', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  storageFixture.warn.mockClear();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-interrupted-notice-'));
+  const filePath = path.join(tmpDir, 'startup-interrupted-notices.json');
+  storageFixture.scope = `scope-${tmpDir}`;
+  storageFixture.filePath = filePath;
+  try {
+    const send = vi.fn((_id: string, _tasks: readonly StartupInterruptedTask[]) => true);
+    const alreadySent = task('already-sent', 'already-sent:1');
+    const fresh = task('fresh', 'fresh:1');
+
+    const firstBoot = createStartupInterruptedNotice(send, vi.fn());
+    firstBoot.online('acct');
+    firstBoot.update(activity([alreadySent]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(1);
+    const savedRaw = fs.readFileSync(filePath, 'utf-8');
+
+    fs.writeFileSync(filePath, '{corrupted-json', 'utf-8');
+
+    const secondBoot = createStartupInterruptedNotice(send, vi.fn());
+    secondBoot.online('acct');
+    secondBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
+    secondBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(filePath, 'utf-8')).toBe('{corrupted-json');
+    expect(storageFixture.warn).toHaveBeenCalledTimes(1);
+    expect(storageFixture.warn).toHaveBeenLastCalledWith(
+      'startup interrupted notices settings portable read failed',
+      expect.objectContaining({ stage: 'parse' }),
+    );
+    expect(JSON.stringify(storageFixture.warn.mock.calls)).not.toContain(tmpDir);
+
+    fs.writeFileSync(filePath, savedRaw, 'utf-8');
+    secondBoot.update(activity([alreadySent]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(1);
+
+    const thirdBoot = createStartupInterruptedNotice(send, vi.fn());
+    fs.writeFileSync(filePath, '{corrupted-json', 'utf-8');
+    thirdBoot.online('acct');
+    thirdBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(storageFixture.warn).toHaveBeenCalledTimes(2);
+
+    fs.writeFileSync(filePath, savedRaw, 'utf-8');
+    thirdBoot.update(activity([alreadySent, fresh]), allowed, 'acct');
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][1]).toEqual([fresh]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+it('closes the boot window when the dedupe file is unreadable and the ready batch has no eligible tasks', () => {
+  const send = vi.fn((_id: string, _tasks: readonly StartupInterruptedTask[]) => true);
+  let stored: ReturnType<NonNullable<Parameters<typeof createStartupInterruptedNotice>[2]>> = null;
+  const notice = createStartupInterruptedNotice(send, vi.fn(), () => stored, vi.fn(), vi.fn());
+  const current = activity([task('suppressed', 'suppressed:1')]);
+  notice.online();
+  notice.update(current, () => false);
+  expect(send).not.toHaveBeenCalled();
+
+  stored = [];
+  notice.update(current, allowed);
+  expect(send).not.toHaveBeenCalled();
 });
