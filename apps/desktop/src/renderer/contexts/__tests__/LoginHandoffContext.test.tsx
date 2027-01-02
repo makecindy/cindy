@@ -780,7 +780,7 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('local cold start uses the entered-app handoff branch', async () => {
+  it('local cold start begins the full entered-app handoff as soon as the app is ready', async () => {
     svc.service.initialize.mockResolvedValue({
       isAuthenticated: false,
       mode: 'local',
@@ -795,10 +795,11 @@ describe('冷启动集成(resolved snapshot,禁 mock-reject)', () => {
     await flush();
 
     loadBrandAssets();
-    await act(async () => {
-      vi.advanceTimersByTime(3_000);
-    });
     expect(probe.current!.branch).toBe('authenticated');
     expect(probe.current!.phase).toBe('brand-exit');
+    act(() => vi.advanceTimersByTime(LOGIN_HANDOFF_TIMINGS.brandExitMs - 1));
+    expect(probe.current!.phase).toBe('brand-exit');
+    act(() => vi.advanceTimersByTime(1));
+    expect(probe.current!.phase).toBe('done');
   });
 });
