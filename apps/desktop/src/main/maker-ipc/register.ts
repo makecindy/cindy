@@ -20107,7 +20107,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return true;
         }),
       isBusy: taskId => Boolean(readExecution(taskId))
-        || inputCoordinator.getQueueControlSnapshot(taskId).pendingQueue.length > 0,
+        || inputCoordinator.hasDispatchableQueuedWork(taskId),
       revealPluginTasks: async pluginId => {
         await revealAllPluginHiddenTasks(snapshot.client, pluginId, taskId =>
           setSessionHidden({ sessionId: taskId, hidden: false, db: snapshot.client, assertCurrent }));

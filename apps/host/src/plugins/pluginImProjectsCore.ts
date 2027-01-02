@@ -270,7 +270,7 @@ export function preparePluginImProjectFollow(input: HostPluginTaskControlInput &
   if (request.imOverride?.route && !isLocalTaskRoute(request.imOverride.route)) needsDesktop();
   const writer = hostTaskRouteWriter(input.control, client, check);
   const service = createImProjectService(input, {
-    isBusy: id => !input.tasks.idle(id),
+    isBusy: id => !input.tasks.readyForInput(id),
     async resolveRoute(_id, route) {
       if (!route) return needsDesktop();
       return verifyLocalTaskRoute(route, input.modelRouteSources, check);

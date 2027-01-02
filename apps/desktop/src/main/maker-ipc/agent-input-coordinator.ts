@@ -3042,6 +3042,13 @@ export class AgentInputCoordinator {
     );
   }
 
+  hasDispatchableQueuedWork(sessionId: string): boolean {
+    const state = this.getState(sessionId);
+    return state.pendingCompacts.length > 0 || state.pendingQueue.some((item) =>
+      item.held !== true && !isUncertainIsolatedQueueItem(item),
+    );
+  }
+
   hasActiveTurn(sessionId: string): boolean {
     return this.states.get(sessionId)?.activeTurn != null;
   }

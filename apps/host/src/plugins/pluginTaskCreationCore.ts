@@ -41,6 +41,7 @@ export interface HostPluginTaskExecutionPorts {
   team?: HostPluginTaskTeamPorts & { available?(): boolean };
   tasks?: {
     idle(id: string): boolean;
+    readyForInput(id: string): boolean;
     drain(id: string): Promise<void>;
     queue(): PluginTaskQueue;
     bind(hooks: HostPluginTaskLifecycleHooks): () => void;

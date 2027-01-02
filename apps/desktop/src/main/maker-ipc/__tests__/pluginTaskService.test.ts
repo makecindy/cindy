@@ -142,6 +142,42 @@ it('restores an archived IM task through followImProject and applies updated pro
   expect(f.deps.dispatch).toHaveBeenCalledTimes(1);
 });
 
+it('continues an IM task past a held message but still waits for one that will be sent', async () => {
+  const f = fixture();
+  f.deps.readPermissionMode = () => undefined;
+  f.deps.resolveImProject = async () => ({ route: f.route, permissionMode: 'auto', assertCurrent: () => {}, matches: () => true });
+  const task = await f.create();
+  Object.assign(f.tasks.get(task.taskId)!, { permissionMode: 'auto' });
+  const inputCoordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {}, isTurnRunning: () => true, hasPendingInteraction: () => false,
+    getAgentKind: () => 'codex', getSdkSessionId: async () => undefined, createUserMessage: vi.fn(), touchUserSend: async () => {},
+    sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), emitProjection: vi.fn(),
+    loadQueueSnapshot: async () => [], persistQueueSnapshot: () => {},
+  } as AgentInputCoordinatorDeps);
+  await inputCoordinator.ensureQueueRestored(task.taskId);
+  const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('      isBusy: taskId => Boolean(readExecution(taskId))');
+  const js = ts.transpileModule(`return {${source.slice(start, source.indexOf('      revealPluginTasks:', start))}};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  f.deps.isBusy = new Function('readExecution', 'inputCoordinator', js)(() => null, inputCoordinator).isBusy;
+  const enqueue = (clientId: string) => inputCoordinator.enqueue(task.taskId, {
+    clientId, text: clientId, persistedContent: clientId, model: 'model', effort: 'medium', permissionMode: 'default', workingDir: '/fixture',
+    chatMessage: { clientId, role: 'user', content: clientId, isStreaming: false, createdAt: new Date(0).toISOString() },
+    createOpts: { agentKind: 'codex', model: 'model', effort: 'medium', permissionMode: 'default',
+      workingDir: '/fixture', userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+  });
+  const follow = () => f.service.followImProject('p', { taskId: task.taskId, expectedRevision: task.revision, imProject: 'chat' });
+
+  enqueue('held');
+  await expect(follow()).rejects.toMatchObject({ code: 'TASK_BUSY' });
+  inputCoordinator.hold(task.taskId, 'held');
+  await expect(follow()).resolves.toMatchObject({ status: 'unchanged', task: { taskId: task.taskId } });
+  expect(inputCoordinator.hasPendingQueuedWork(task.taskId)).toBe(true);
+  enqueue('next');
+  await expect(follow()).rejects.toMatchObject({ code: 'TASK_BUSY' });
+});
+
 it('keeps an archived IM task archived when project, grant, revision or directory checks fail', async () => {
   const f = fixture();
   f.deps.readPermissionMode = () => undefined;

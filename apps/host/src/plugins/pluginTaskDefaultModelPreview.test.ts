@@ -295,6 +295,7 @@ async function setupFixture(t: TestContext, opts: {
     ...(defaultRoute ? { defaultRoute } : {}),
     tasks: {
       idle: id => !activeExecutions.has(id) && (pendingInputs.get(id)?.length ?? 0) === 0,
+      readyForInput: id => !activeExecutions.has(id) && (pendingInputs.get(id)?.length ?? 0) === 0,
       drain: async () => {},
       queue: makeQueue,
       bind: next => {

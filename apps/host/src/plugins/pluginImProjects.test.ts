@@ -226,6 +226,24 @@ test('a shared project task stops at the next message once its project, permissi
   assertSlowFsObserved(t);
 });
 
+test('a held message stays in the queue while the chat keeps asking and getting answers', async t => {
+  const f = await sharedProjects(t);
+  const task = value<PluginTaskView>(await f.create('held', { imProject: f.alpha }));
+  const first = value<PluginTaskRun>(await f.say(task.taskId, 'first'));
+  await waitUntil(() => f.maker.getSession(task.taskId)?.running === true, 'first must start its turn');
+  value<PluginTaskRun>(await f.say(task.taskId, 'held'));
+  const waiting = () => f.queue.projection(task.taskId).pendingQueue as Array<{ clientId: string; held?: boolean }>;
+  const [held] = waiting();
+  await f.queue.setHold(task.taskId, held!.clientId);
+  assert.equal(refused(await f.follow(task.taskId, { imProject: f.alpha })).code, 'TASK_BUSY');
+  f.maker.getSession(task.taskId)!.emit({ type: 'done', data: { status: 'completed' } });
+  await waitUntil(async () => (await f.runs(task.taskId)).find(item => item.runId === first.runId)?.status === 'completed', 'first must settle');
+  assert.equal(value<{ status: string }>(await f.follow(task.taskId, { imProject: f.alpha })).status, 'unchanged');
+  await f.turn(task.taskId, 'next');
+  assert.deepEqual(waiting().map(item => [item.clientId, item.held]), [[held!.clientId, true]]);
+  assertSlowFsObserved(t);
+});
+
 test('full access given to the task itself does not get past the limit of its shared project', async t => {
   const f = await sharedProjects(t);
   const task = value<PluginTaskView>(await f.create('raised', { imProject: f.alpha }));
