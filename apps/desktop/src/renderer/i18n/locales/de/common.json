@@ -17974,6 +17974,8 @@
         "quota": "Kontingent oder Guthaben aufgebraucht. Prüfe dein Anbieterkonto oder wechsle zu einem anderen Modell.",
         "send": "Diese Nachricht wurde nicht angenommen. Dein Text bleibt unten erhalten.",
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
+        "liveRequestRejected": "GPT Live hat die Anfrage abgelehnt und den Anruf beendet.",
+        "liveFrameTooLarge": "GPT Live hat den Anruf beendet, weil eine Nachricht zu groß war.",
         "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
         "speechTimeout": "Zeitüberschreitung bei der Sprachantwort",
         "companionSpeechUnsupported": "Die aktuelle Engine deines Freundes unterstützt keine Anrufe mit Sprachsynthese. Wähle in den Spracheinstellungen Echtzeit-Audio oder wechsle die Engine und versuche es erneut.",

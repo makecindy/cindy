@@ -2,6 +2,13 @@ export const OPENAI_LIVE_MAX_FRAME_BYTES = 4 * 1024 * 1024;
 export const OPENAI_LIVE_TIMEOUT_MS = 30_000;
 export const OPENAI_LIVE_CLOSE_TIMEOUT_MS = 4_500;
 
+export const OPENAI_LIVE_TEXT_MAX_BYTES = 480;
+
+export function openAILiveProtocolFailure(code: unknown, closeCode?: number) {
+  if (code === 'request_too_large' || closeCode === 1009) return 'live_frame_too_large';
+  if (code === 'unsupported_delegation' || closeCode === 1008) return 'live_request_rejected';
+}
+
 const CAPTION_PAUSE_MS = 800;
 const OUTPUT_PAUSE_MS = 800;
 

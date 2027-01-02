@@ -17864,6 +17864,8 @@
         "quota": "配額或餘額不足，請檢查供應商帳戶或切換其他模型。",
         "send": "這則訊息未被接收，文字已保留。",
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
+        "liveRequestRejected": "GPT Live 拒絕了這次請求，通話已結束。",
+        "liveFrameTooLarge": "訊息超過 GPT Live 的大小限制，通話已結束。",
         "guideOutdated": "模型的語音設定已變更，請開啟語音設定後再試一次。",
         "speechTimeout": "語音回應逾時",
         "companionSpeechUnsupported": "目前的夥伴引擎不支援語音合成通話。請在語音設定中選擇即時語音，或切換夥伴引擎後重試。",

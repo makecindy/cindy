@@ -429,8 +429,8 @@ export class VoiceConversationService {
           if (session.isStopped()) {
             const stoppedInfo = session.getLastDisconnect();
             throw new Error(
-              stoppedInfo?.reason === 'realtime_guide_outdated'
-                ? 'realtime_guide_outdated'
+              stoppedInfo?.reason === 'realtime_guide_outdated' || stoppedInfo?.reason === 'live_request_rejected' || stoppedInfo?.reason === 'live_frame_too_large'
+                ? stoppedInfo.reason
                 : stoppedInfo?.quotaExceeded
                   ? 'quota_exceeded'
                   : 'realtime_unavailable',
@@ -473,8 +473,8 @@ export class VoiceConversationService {
           if (!canRetry) {
             if (this.call === call && this.deps.owner() === call.owner) {
               const errorText =
-                failure?.reason === 'realtime_guide_outdated'
-                  ? 'realtime_guide_outdated'
+                failure?.reason === 'realtime_guide_outdated' || failure?.reason === 'live_request_rejected' || failure?.reason === 'live_frame_too_large'
+                  ? failure.reason
                   : failure?.quotaExceeded
                     ? 'quota'
                     : '';

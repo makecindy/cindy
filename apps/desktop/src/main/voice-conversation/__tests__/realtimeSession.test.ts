@@ -153,22 +153,56 @@ it('uses Live sessions for audio, captions, client delegation and graceful shutd
   await vi.waitFor(() => expect(handoff).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^live-input-/), ''), { timeout: 2_000 });
   expect(f.turns).toContainEqual([handoff.mock.calls[0]?.[0], 'user', 'Check the test results.', true]);
   await vi.waitFor(() => expect(f.received).toContainEqual({
-    type: 'session.commentary.append', delegation_id: 'delegate-1', content: 'The application accepted the task.',
+    type: 'session.commentary.append',
+    event_id: expect.any(String),
+    delegation_id: 'delegate-1',
+    content: 'The application accepted the task.',
   }));
   expect(f.session.deliverResult('task-live', 'The tests passed.')).toBe(true);
-  expect(f.session.sendTextTurn('External send')).toBeNull();
+  expect(f.session.sendTextTurn('What passed?')).toMatch(/^txt_/);
+  expect(f.session.sendTextTurn('x'.repeat(500))).toBeNull();
   f.session.setMuted(true);
   f.session.setMuted(false);
+  await vi.waitFor(() => expect(f.received).toContainEqual({
+    type: 'session.thinking.append',
+    event_id: expect.stringMatching(/^txt_/),
+    delegation_id: null,
+    content: JSON.stringify({ typed_user_message: 'What passed?' }),
+  }));
+  expect(f.received[3]).toEqual({
+    type: 'session.commentary.append',
+    event_id: expect.any(String),
+    delegation_id: 'delegate-1',
+    content: 'The tests passed.',
+  });
+  expect(f.received[3]?.event_id).not.toBe(f.received[2]?.event_id);
   const closed = f.awaitPeerClose();
   f.session.stop();
   await closed;
   expect(f.received.slice(2).map(e => e.type)).toEqual([
     'session.commentary.append',
     'session.commentary.append',
+    'session.thinking.append',
     'session.input_audio.mute',
     'session.input_audio.unmute',
     'session.close',
   ]);
+});
+
+it.each([
+  { frame: { type: 'error', error: { code: 'unsupported_delegation' } }, expected: 'live_request_rejected' },
+  { closeCode: 1008, expected: 'live_request_rejected' },
+  { closeCode: 1009, expected: 'live_frame_too_large' },
+  { frame: { type: 'session.output_audio.delta', delta: 'A'.repeat(4 * 1024 * 1024) }, expected: 'live_frame_too_large' },
+])('ends a rejected Live session with $expected', async ({ frame, closeCode, expected }) => {
+  const onDisconnect = vi.fn(() => true);
+  const f = await fixture('openai-live', { modelId: 'openai/gpt-live-1' }, { onDisconnect });
+  if (frame) f.send(frame);
+  else f.closePeer(closeCode);
+  await vi.waitFor(() => expect(f.events).toContainEqual({ type: 'error', text: expected }));
+  expect(f.session.isStopped()).toBe(true);
+  expect(f.session.getLastDisconnect()).toMatchObject({ reason: expected, recoverable: false });
+  expect(onDisconnect).not.toHaveBeenCalled();
 });
 
 it('reports a Live budget cutoff without reconnecting', async () => {
