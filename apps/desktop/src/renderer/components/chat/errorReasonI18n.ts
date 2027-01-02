@@ -39,6 +39,7 @@ import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
   CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON,
 } from '../../../shared/claudeGatewayError';
+import { isProviderClientAdmissionRejectedText } from '../../../shared/providerErrors';
 import { UPSTREAM_OVERLOAD_REASON } from '@/utils/overloadError';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
@@ -181,6 +182,9 @@ export function errorReasonI18nKey(
   }
   if (isProviderSafetyRefusalError(message, reason)) {
     return 'chat.errorBanner.providerSafetyRefusal';
+  }
+  if (isProviderClientAdmissionRejectedText(message)) {
+    return 'chat.errorBanner.providerClientAdmissionRejected';
   }
   if (isClaudeSessionOwnerRefusedError(message, reason)) {
     return 'chat.errorBanner.claudeSessionLoginMismatch';

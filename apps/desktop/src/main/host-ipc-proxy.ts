@@ -1001,20 +1001,32 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       }
     }
-    if (entry.channel === 'maker:provider:test-connection' && args[0] && typeof args[0] === 'object'
-        && 'kind' in args[0] && args[0].kind === 'adhoc' && 'savedProviderId' in args[0]) {
+    if (entry.channel === 'maker:provider:test-connection') {
+      const latest = findHostIpcEntry(`${entry.channel}:v3`)!;
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
-      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+      const hasSavedReference = args[0] && typeof args[0] === 'object'
+        && 'kind' in args[0] && args[0].kind === 'adhoc' && 'savedProviderId' in args[0];
+      const compatible = (candidate: HostIpcEntry) =>
+        offered.get(candidate.channel) === hostIpcFingerprint(candidate) && !mismatched.has(candidate.channel);
+      if (hasSavedReference) {
+        if (compatible(latest)) entry = latest;
+        else if (compatible(extended)) entry = extended;
+        else {
+          const legacy = { ...(args[0] as Record<string, unknown>) };
+          delete legacy.savedProviderId;
+          delete legacy.savedModelsUrl;
+          args = [legacy];
+        }
+      } else if (offered.has(latest.channel)) {
+        entry = latest;
+      } else if (offered.has(extended.channel)) {
         entry = extended;
-      } else {
-        const legacy = { ...args[0] } as Record<string, unknown>;
-        delete legacy.savedProviderId;
-        delete legacy.savedModelsUrl;
-        args = [legacy];
       }
     }
     if (entry.channel === 'maker:provider:detect' || entry.channel === 'maker:provider:models-fetch') {
-      const channel = [`${entry.channel}:v3`, `${entry.channel}:v2`].find(name => offered.has(name));
+      const offeredVersions = [`${entry.channel}:v4`, `${entry.channel}:v3`, `${entry.channel}:v2`].filter(name => offered.has(name));
+      const channel = offeredVersions.find(name =>
+        offered.get(name) === hostIpcFingerprint(findHostIpcEntry(name)!) && !mismatched.has(name)) ?? offeredVersions[0];
       if (channel) entry = findHostIpcEntry(channel)!;
     }
     if (FEISHU_CHAT_SETTINGS.includes(entry.channel)) {

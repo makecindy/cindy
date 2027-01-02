@@ -323,15 +323,16 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
     if (modality === 'speech') return Response.json({ data: [row('voice', ['speech'])] });
     return Response.json({ data: [row('chat', ['text']), row('mixed', ['text'])] });
   });
-  for (const version of [1, 2, 3]) {
+  for (const version of [1, 2, 3, 4]) {
     const extended = version >= 2;
     const client = createHostIpcProxy({ ...f.proxyOptions, fetch: async (url, init) => {
       const pathname = decodeURIComponent(new URL(url).pathname);
       paths.push(pathname);
       const response = await fetch(url, init);
-      if (version !== 2 || pathname !== '/control/ipc-manifest') return response;
+      if (version === 1 || pathname !== '/control/ipc-manifest') return response;
       const manifest = await response.json();
-      manifest.entries = manifest.entries.filter(entry => entry.channel !== detect + ':v3' && entry.channel !== list + ':v3');
+      manifest.entries = manifest.entries.filter(entry => ![detect, list].some(channel =>
+        [3, 4].some(v => v > version && entry.channel === `${channel}:v${v}`)));
       return Response.json(manifest);
     } });
     for (const baseUrl of ['https://ordinary.test/v1', 'https://openrouter.ai/api/v1']) {
@@ -354,6 +355,41 @@ test('provider catalog contracts preserve legacy results and negotiate image dis
         assert.equal(catalog.models[1].discoveredMetadata?.mode, official && extended ? 'image_generation' : undefined);
         assert.equal(requests.filter(url => url.endsWith('output_modalities=image')).length, official && extended ? 1 : 0);
       }
+    }
+  }
+});
+
+test('legacy provider channels keep the original failure code while negotiated contracts report the admission rejection', { timeout: 60000 }, async t => {
+  const f = await fixture(t);
+  const legacyWindow = await f.open('legacy-admission');
+  const document = new AbortController();
+  t.after(() => document.abort());
+  const client = createHostIpcProxy({ ...f.proxyOptions, fetch: (url, init) => fetch(url, init) });
+  const baseUrl = await listen(f.t, createServer((req, res) => {
+    res.writeHead(422, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'This account only allows Codex official clients' } }));
+  }));
+  const probeInput = { kind: 'adhoc', requestId: 'probe', spec: { baseUrl, agent: 'pi', authMethod: 'apiKey',
+    apiKey: 'synthetic', modelId: 'model', wireProtocol: 'openai-chat' } };
+  const legacyResult = await legacyWindow.run(probe, [probeInput]);
+  assert.equal(legacyResult.ok, false);
+  assert.equal(legacyResult.code, 'UNKNOWN');
+  assert.ok(!JSON.stringify(legacyResult).includes('PROVIDER_CLIENT_ADMISSION_REJECTED'));
+  const negotiated = await client.invoke(entries.find(entry => entry.channel === probe), [probeInput], { id: 'current-admission', signal: document.signal });
+  assert.equal(negotiated.ok, false);
+  assert.equal(negotiated.code, 'PROVIDER_CLIENT_ADMISSION_REJECTED');
+  assert.equal(negotiated.decision, 'blocked');
+  for (const attempt of negotiated.attempts) assert.equal(attempt.code, 'PROVIDER_CLIENT_ADMISSION_REJECTED');
+  const catalogInput = { baseUrl, agent: 'pi', authMethod: 'apiKey' };
+  for (const channel of [detect, list]) {
+    const input = channel === detect ? { ...catalogInput, requestId: 'catalog-admission' } : catalogInput;
+    const codeOf = result => (channel === detect ? result.catalog : result).code;
+    const legacyCatalog = await legacyWindow.run(channel, [input]);
+    assert.equal(codeOf(legacyCatalog), 'UNKNOWN', channel);
+    for (const [version, expected] of [[3, 'UNKNOWN'], [4, 'PROVIDER_CLIENT_ADMISSION_REJECTED']]) {
+      const entry = entries.find(entry => entry.channel === channel + ':v' + version);
+      const result = await client.invoke(entry, [input], { id: 'catalog-admission-' + version, signal: document.signal });
+      assert.equal(codeOf(result), expected, channel + ':v' + version);
     }
   }
 });
@@ -406,9 +442,9 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   assert.equal(f.pushes.length, 1);
   assert.deepEqual(f.pushes[0].ownerStamp, f.owner);
   const cases = [[scan, []], [edit, [id, changes]], [preview, [id]], [cancel, [id]], [probe, [connection]],
-    [probe + ':v2', [{ ...connection, savedProviderId: 'fixture' }]],
-    [list, [spec]], [list + ':v2', [spec]], [list + ':v3', [spec]],
-    [detect, [detection]], [detect + ':v2', [detection]], [detect + ':v3', [detection]],
+    [probe + ':v2', [{ ...connection, savedProviderId: 'fixture' }]], [probe + ':v3', [connection]],
+    [list, [spec]], [list + ':v2', [spec]], [list + ':v3', [spec]], [list + ':v4', [spec]],
+    [detect, [detection]], [detect + ':v2', [detection]], [detect + ':v3', [detection]], [detect + ':v4', [detection]],
     [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands, ...quotaCommands];
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);

@@ -49,6 +49,18 @@ const PROXY_FIELDS: ReadonlyArray<{ key: string; pattern: RegExp }> = [
   { key: 'attempt', pattern: /\battempt:\s*(\d{1,4})\b/ },
 ];
 
+const CODEX_UPSTREAM_REJECTION_MARKER = 'codex upstream rejected request';
+
+const CODEX_UPSTREAM_REJECTION_FIELDS: ReadonlyArray<{ key: string; pattern: RegExp }> = [
+  { key: 'reqId', pattern: /^ {2}reqId +: (\d{1,12})$/m },
+  { key: 'providerId', pattern: /^ {2}providerId +: ([A-Za-z0-9_.:/@+-]{1,128})$/m },
+  { key: 'providerSource', pattern: /^ {2}providerSource +: (builtin|user|organization|unknown)$/m },
+  { key: 'model', pattern: /^ {2}model +: ([A-Za-z0-9_.:/@+-]{1,200})$/m },
+  { key: 'originator', pattern: /^ {2}originator +: (absent|cindy|codex_cli_rs|other)$/m },
+  { key: 'status', pattern: /^ {2}status +: (\d{3})$/m },
+  { key: 'code', pattern: /^ {2}code +: ([A-Z][A-Z0-9_]{1,63})$/m },
+];
+
 function rebuildProxyMsg(msg: string, homeDir?: string): string {
   const markerEnd = msg.search(/[\n{]/);
   const markerRaw = (markerEnd >= 0 ? msg.slice(0, markerEnd) : msg).trim();
@@ -57,6 +69,12 @@ function rebuildProxyMsg(msg: string, homeDir?: string): string {
   for (const { key, pattern } of PROXY_FIELDS) {
     const m = pattern.exec(msg);
     if (m) fields.push(`${key}=${m[1]}`);
+  }
+  if (markerRaw === CODEX_UPSTREAM_REJECTION_MARKER) {
+    for (const { key, pattern } of CODEX_UPSTREAM_REJECTION_FIELDS) {
+      const m = pattern.exec(msg);
+      if (m) fields.push(`${key}=${m[1]}`);
+    }
   }
   return fields.length > 0 ? `${marker} ${fields.join(' ')}`.trim() : marker;
 }

@@ -74,6 +74,43 @@ for (const channel of Object.keys(legacy) as (keyof typeof legacy)[]) {
     } finally { f.close(); }
   });
 
+  it('negotiates ' + channel + ':v4 when the Host offers the admission rejection code', async () => {
+    const v2 = findHostIpcEntry(channel + ':v2')!;
+    const v3 = findHostIpcEntry(channel + ':v3')!;
+    const latest = findHostIpcEntry(channel + ':v4')!;
+    const catalog = { ok: true, complete: false, models: [{ id: 'chat', name: 'Chat' }] };
+    const f = fixture(channel, new Map([[channel, legacy[channel]], [v2.channel, hostIpcFingerprint(v2)],
+      [v3.channel, hostIpcFingerprint(v3)], [latest.channel, hostIpcFingerprint(latest)]]), catalog);
+    try {
+      await expect(f.invoke('https://ordinary.test/v1')).resolves.toEqual(f.result);
+      expect(f.calls).toEqual([latest.channel]);
+    } finally { f.close(); }
+  });
+
+  it('keeps ' + channel + ':v3 against a Host that predates the admission rejection code', async () => {
+    const v2 = findHostIpcEntry(channel + ':v2')!;
+    const v3 = findHostIpcEntry(channel + ':v3')!;
+    const catalog = { ok: true, complete: false, models: [{ id: 'chat', name: 'Chat' }] };
+    const f = fixture(channel, new Map([[channel, legacy[channel]], [v2.channel, hostIpcFingerprint(v2)],
+      [v3.channel, hostIpcFingerprint(v3)]]), catalog);
+    try {
+      await expect(f.invoke('https://ordinary.test/v1')).resolves.toEqual(f.result);
+      expect(f.calls).toEqual([v3.channel]);
+    } finally { f.close(); }
+  });
+
+  it('keeps ' + channel + ':v3 when a newer Host advertises an unknown v4 contract', async () => {
+    const v2 = findHostIpcEntry(channel + ':v2')!;
+    const v3 = findHostIpcEntry(channel + ':v3')!;
+    const catalog = { ok: true, complete: false, models: [{ id: 'chat', name: 'Chat' }] };
+    const f = fixture(channel, new Map([[channel, legacy[channel]], [v2.channel, hostIpcFingerprint(v2)],
+      [v3.channel, hostIpcFingerprint(v3)], [channel + ':v4', 'unknown']]), catalog);
+    try {
+      await expect(f.invoke('https://ordinary.test/v1')).resolves.toEqual(f.result);
+      expect(f.calls).toEqual([v3.channel]);
+    } finally { f.close(); }
+  });
+
   it('never replays ' + channel + ' on the legacy route after the Host rejects a negotiated contract', async () => {
     const extended = findHostIpcEntry(channel + ':v2')!;
     const f = fixture(channel, new Map([[channel, legacy[channel]], [extended.channel, hostIpcFingerprint(extended)]]), {}, true);
