@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { MemoryError } from '@cindy/maker-core';
+import { MemoryError, type MakerMemoryStore } from '@cindy/maker-core';
 
 import { availableScopes, memoryReadScopeArg, withStore, type MemoryScopeName, type ReadScopeName } from './_shared.js';
 import type { MemoryMcpDeps, MemoryProviderHit } from '../types.js';
@@ -37,10 +37,24 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
         else opts.excludeTypes = ['digest'];
         if (limit) opts.limit = limit;
         const max = limit ?? 10;
+        const shadowed = new Set<string>();
+        if (ctx.parents.length) {
+          const project = await ctx.open('project', { createIfMissing: false }).catch(() => null);
+          if (project) for (const record of await project.list()) shadowed.add(record.filename);
+        }
         const searchScope = async (target: ReadScopeName) => {
-          const stores = target === 'parent' ? ctx.parents : [await ctx.open(target, { createIfMissing: false })];
-          return Promise.all(stores.map(async (store) =>
-            (store ? await store.search(query, opts) : []).map((hit) => ({ ...hit, scope: target }))));
+          if (target !== 'parent') {
+            const store = await ctx.open(target, { createIfMissing: false });
+            return [(store ? await store.search(query, opts) : []).map((hit) => ({ ...hit, scope: target }))];
+          }
+          const queues: Array<Array<Awaited<ReturnType<MakerMemoryStore['search']>>[number] & { scope: ReadScopeName }>> = [];
+          for (const store of ctx.parents) {
+            const own = (await store.list()).map((record) => record.filename);
+            const hits = await store.search(query, opts);
+            queues.push(hits.filter((hit) => !shadowed.has(hit.filename)).map((hit) => ({ ...hit, scope: target })));
+            for (const name of own) shadowed.add(name);
+          }
+          return queues;
         };
         const scopes: readonly ReadScopeName[] = scope ? [scope as ReadScopeName] : ['project', 'user', 'parent'];
         const queues: Awaited<ReturnType<typeof searchScope>> = [];
