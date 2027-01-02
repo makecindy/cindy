@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Image, Pressable, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
+import { Dimensions, Image, Platform, Pressable, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Svg, { Circle, Line, Polyline, Rect } from "react-native-svg";
 import { useTranslation } from "react-i18next";
@@ -34,20 +34,23 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [stageWidth, setStageWidth] = useState(0);
   const [zoom, setZoom] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [draft, setDraft] = useState<RichMark | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [past, setPast] = useState<RichMark[][]>([]);
   const [future, setFuture] = useState<RichMark[][]>([]);
   const start = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
-  const live = useRef({ tool, marks, draft, offset, width: 0, height: 0 });
+  const live = useRef({ tool, marks, draft, offset: panOffset, offsetScale: 1, width: 0, height: 0 });
 
   const { height: windowHeight } = useWindowDimensions();
   const stageHeight = richStageHeight(natural, stageWidth, Math.max(240, Math.min(640, windowHeight * 0.6)));
   const fit = natural && stageWidth ? Math.min(1, stageWidth / natural.w, stageHeight / natural.h) : 1;
   const scale = fit * zoom;
   const width = natural ? natural.w * scale : 0, height = natural ? natural.h * scale : 0;
-  live.current = { tool, marks, draft, offset, width, height };
+  const screen = Platform.OS === "android" ? Dimensions.get("screen") : null;
+  const offsetScale = screen && Math.min(screen.width, screen.height) >= 600 ? fit : 1;
+  const offset = { x: panOffset.x * offsetScale, y: panOffset.y * offsetScale };
+  live.current = { tool, marks, draft, offset, offsetScale, width, height };
 
   const commit = (next: RichMark[]) => {
     setPast((list) => [...list.slice(-49), live.current.marks]);
@@ -88,7 +91,10 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
   const begin = (x: number, y: number) => {
     const current = live.current;
     if (current.tool === "pan") {
-      start.current = { x: 0, y: 0, ox: current.offset.x, oy: current.offset.y };
+      start.current = {
+        x: 0, y: 0,
+        ox: current.offset.x / current.offsetScale, oy: current.offset.y / current.offsetScale,
+      };
       return;
     }
     const p = at(x, y);
@@ -102,7 +108,10 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
   const move = (x: number, y: number, dx: number, dy: number) => {
     const current = live.current;
     if (current.tool === "pan") {
-      setOffset({ x: start.current.ox + dx, y: start.current.oy + dy });
+      setPanOffset({
+        x: start.current.ox + dx / current.offsetScale,
+        y: start.current.oy + dy / current.offsetScale,
+      });
       return;
     }
     const d = current.draft, p = at(x, y);
@@ -183,7 +192,7 @@ export function RichAnnotate({ node, url, load, value, onChange }: {
         {control("zoomOut", () => zoomBy(-1))}
         <Text style={styles.zoom}>{natural ? `${Math.round(scale * 100)}%` : "—"}</Text>
         {control("zoomIn", () => zoomBy(1))}
-        {control("fit", () => { setZoom(1); setOffset({ x: 0, y: 0 }); })}
+        {control("fit", () => { setZoom(1); setPanOffset({ x: 0, y: 0 }); })}
       </View>
       <GestureDetector gesture={pan}>
       <View style={[styles.stage, { height: stageHeight }]} onLayout={(e: LayoutChangeEvent) => setStageWidth(e.nativeEvent.layout.width)}>
